@@ -3,6 +3,7 @@
 
 #include "json.h"
 
+#include <bit>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -478,8 +479,8 @@ namespace {
 // overlong forms; surrogates and values above U+10FFFF are not characters.
 std::size_t utf8CharacterLength(const std::string_view text) {
     const auto lead = static_cast<unsigned char>(text[0]);
-    const std::size_t length = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 0;
-    if (length == 0 || text.size() < length) return 0;
+    const auto length = static_cast<std::size_t>(std::countl_one(lead));
+    if (length < 2 || length > 4 || text.size() < length) return 0;
     std::uint32_t code_point = lead & (0x7fU >> length);
     for (const char byte : text.substr(1, length - 1)) {
         if ((static_cast<unsigned char>(byte) & 0xc0) != 0x80) return 0;
