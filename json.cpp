@@ -471,13 +471,37 @@ std::expected<std::vector<std::string_view>, std::string> jsonArrayElements(cons
     return std::unexpected("Unterminated JSON array");
 }
 
+namespace {
+
+// Return the length of the UTF-8 character at the start of text, or 0 when it
+// is not valid UTF-8. Re-encoding must give the same bytes, which rejects
+// overlong forms; surrogates and values above U+10FFFF are not characters.
+std::size_t utf8CharacterLength(const std::string_view text) {
+    const auto lead = static_cast<unsigned char>(text[0]);
+    const std::size_t length = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 0;
+    if (length == 0 || text.size() < length) return 0;
+    std::uint32_t code_point = lead & (0x7fU >> length);
+    for (const char byte : text.substr(1, length - 1)) {
+        if ((static_cast<unsigned char>(byte) & 0xc0) != 0x80) return 0;
+        code_point = (code_point << 6) | (static_cast<unsigned char>(byte) & 0x3f);
+    }
+    std::string encoded;
+    appendUtf8(encoded, code_point);
+    const bool surrogate = code_point >= 0xd800 && code_point <= 0xdfff;
+    return encoded == text.substr(0, length) && !surrogate && code_point <= 0x10ffff ? length : 0;
+}
+
+}  // namespace
+
 // Append a JSON-quoted string, escaping quotes, backslashes, and control bytes.
+// A byte that is not part of valid UTF-8, such as one from a binary file,
+// becomes U+FFFD, because the API rejects a request that is not UTF-8.
 // Example: appending "a\nb" produces "\"a\\nb\"" in the JSON output.
 void appendJsonString(std::string& json, const std::string_view value) {
     constexpr std::string_view hex = "0123456789abcdef";
     json += '"';
-    for (const char byte : value) {
-        const auto character = static_cast<unsigned char>(byte);
+    for (std::size_t position = 0; position < value.size(); ++position) {
+        const auto character = static_cast<unsigned char>(value[position]);
         switch (character) {
             case '"': json += "\\\""; break;
             case '\\': json += "\\\\"; break;
@@ -491,8 +515,13 @@ void appendJsonString(std::string& json, const std::string_view value) {
                     json += "\\u00";
                     json += hex[character >> 4];
                     json += hex[character & 0x0f];
-                } else {
+                } else if (character < 0x80) {
                     json += static_cast<char>(character);
+                } else if (const std::size_t length = utf8CharacterLength(value.substr(position)); length > 0) {
+                    json += value.substr(position, length);
+                    position += length - 1;
+                } else {
+                    json += "\\ufffd";
                 }
         }
     }
