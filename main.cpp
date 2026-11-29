@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Paolo Anzani
 // SPDX-License-Identifier: Apache-2.0
 
-#include <pthread.h>
-
 #include <signal.h>  // NOLINT(modernize-deprecated-headers): POSIX declares sigwait here.
 
 #include <algorithm>
@@ -25,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 #include "agent.h"
@@ -68,27 +67,25 @@ void printUsage(const std::string_view executable) {
               << "  MICROCODEX_EFFORT selects the effort when --effort is absent.\n";
 }
 
-struct AgentRequest {
-    std::string model;
-    bool model_explicit;
-    std::optional<std::string> prompt;
-    std::optional<std::string> resume_id;
-    std::string reasoning_effort;
-    bool reasoning_effort_explicit = false;
-    bool serve = false;
-};
+// Prints the message to stderr and returns the failure exit status.
+int fail(const std::string_view message) {
+    std::cerr << message << '\n';
+    return 1;
+}
 
-struct AgentOptions {
+struct AgentRequest {
     std::string model{default_model};
     bool model_explicit = false;
     std::string reasoning_effort{default_reasoning_effort};
     bool reasoning_effort_explicit = false;
+    bool serve = false;
+    std::optional<std::string> resume_id;
+    std::optional<std::string> prompt;
 };
 
 // Parse the leading --model and --effort options, advancing argument past them.
-std::expected<AgentOptions, std::string> parseAgentOptions(const std::span<char* const> arguments,
-                                                           std::size_t& argument) {
-    AgentOptions options;
+std::expected<void, std::string> parseAgentOptions(const std::span<char* const> arguments, std::size_t& argument,
+                                                   AgentRequest& request) {
     while (argument < arguments.size()) {
         const std::string_view flag(arguments[argument]);
         if (flag == "--model") {
@@ -102,9 +99,9 @@ std::expected<AgentOptions, std::string> parseAgentOptions(const std::span<char*
             if (value.empty() || value.starts_with("--")) {
                 return std::unexpected("--model requires a model name");
             }
-            options.model = value;
+            request.model = value;
             ++argument;
-            options.model_explicit = true;
+            request.model_explicit = true;
         } else if (flag == "--effort") {
             ++argument;
             if (argument == arguments.size()) {
@@ -113,30 +110,30 @@ std::expected<AgentOptions, std::string> parseAgentOptions(const std::span<char*
             }
             auto valid = microcodex::validateReasoningEffort(arguments[argument], "--effort");
             if (!valid) return std::unexpected(valid.error());
-            options.reasoning_effort = arguments[argument];
+            request.reasoning_effort = arguments[argument];
             ++argument;
-            options.reasoning_effort_explicit = true;
+            request.reasoning_effort_explicit = true;
         } else {
             break;
         }
     }
-    return options;
+    return {};
 }
 
 std::expected<AgentRequest, std::string> parseAgentRequest(const std::span<char* const> arguments) {
+    AgentRequest request;
     std::size_t argument = 1;
-    auto options = parseAgentOptions(arguments, argument);
+    auto options = parseAgentOptions(arguments, argument, request);
     if (!options) return std::unexpected(options.error());
 
-    const bool serve = argument < arguments.size() && std::string_view(arguments[argument]) == "serve";
-    if (serve) ++argument;
-    std::optional<std::string> resume_id;
+    request.serve = argument < arguments.size() && std::string_view(arguments[argument]) == "serve";
+    if (request.serve) ++argument;
     if (argument < arguments.size() && std::string_view(arguments[argument]) == "resume") {
         ++argument;
         if (argument == arguments.size() || std::string_view(arguments[argument]).empty()) {
             return std::unexpected("resume requires a conversation ID");
         }
-        resume_id = arguments[argument];
+        request.resume_id = arguments[argument];
         ++argument;
     }
 
@@ -147,16 +144,9 @@ std::expected<AgentRequest, std::string> parseAgentRequest(const std::span<char*
         }
         prompt += word;
     }
-    if (serve && !prompt.empty()) return std::unexpected("serve does not take a prompt");
-    return AgentRequest{
-        .model = std::move(options->model),
-        .model_explicit = options->model_explicit,
-        .prompt = prompt.empty() ? std::nullopt : std::optional<std::string>(std::move(prompt)),
-        .resume_id = std::move(resume_id),
-        .reasoning_effort = std::move(options->reasoning_effort),
-        .reasoning_effort_explicit = options->reasoning_effort_explicit,
-        .serve = serve,
-    };
+    if (request.serve && !prompt.empty()) return std::unexpected("serve does not take a prompt");
+    if (!prompt.empty()) request.prompt = std::move(prompt);
+    return request;
 }
 
 std::expected<std::filesystem::path, std::string> conversationPath(const std::string_view id) {
@@ -177,15 +167,9 @@ std::expected<std::filesystem::path, std::string> conversationPath(const std::st
 
 int listSavedConversations() {
     auto directory = microcodex::conversationDirectory();
-    if (!directory) {
-        std::cerr << directory.error() << '\n';
-        return 1;
-    }
+    if (!directory) return fail(directory.error());
     auto conversations = microcodex::listConversations(*directory);
-    if (!conversations) {
-        std::cerr << conversations.error() << '\n';
-        return 1;
-    }
+    if (!conversations) return fail(conversations.error());
     for (const microcodex::ConversationSummary& conversation : *conversations) {
         std::cout << conversation.metadata.id << '\t' << conversation.metadata.created_at << '\t'
                   << conversation.metadata.model << '\t' << conversation.metadata.working_directory << '\n';
@@ -218,55 +202,31 @@ std::expected<void, std::string> printSavedTurn(const microcodex::SavedTurn& tur
 
 int showSavedConversation(const std::string_view id) {
     auto path = conversationPath(id);
-    if (!path) {
-        std::cerr << path.error() << '\n';
-        return 1;
-    }
+    if (!path) return fail(path.error());
     auto file = microcodex::ConversationFile::openReadOnly(*path);
-    if (!file) {
-        std::cerr << file.error() << '\n';
-        return 1;
-    }
+    if (!file) return fail(file.error());
     auto resumed = file->resume();
-    if (!resumed) {
-        std::cerr << resumed.error() << '\n';
-        return 1;
-    }
+    if (!resumed) return fail(resumed.error());
     auto turns = file->readTurnsBefore(file->turnCount(), std::numeric_limits<std::size_t>::max());
-    if (!turns) {
-        std::cerr << turns.error() << '\n';
-        return 1;
-    }
+    if (!turns) return fail(turns.error());
     for (const microcodex::SavedTurn& turn : *turns) {
         auto printed = printSavedTurn(turn);
-        if (!printed) {
-            std::cerr << printed.error() << '\n';
-            return 1;
-        }
+        if (!printed) return fail(printed.error());
     }
     return 0;
 }
 
 int completeLogin(const std::expected<microcodex::OAuthCredentials, std::string>& credentials) {
-    if (!credentials) {
-        std::cerr << "Login failed: " << credentials.error() << '\n';
-        return 1;
-    }
+    if (!credentials) return fail("Login failed: " + credentials.error());
     auto saved = microcodex::saveOAuthCredentials(*credentials);
-    if (!saved) {
-        std::cerr << "Login succeeded, but credentials could not be saved: " << saved.error() << '\n';
-        return 1;
-    }
+    if (!saved) return fail("Login succeeded, but credentials could not be saved: " + saved.error());
     std::cout << "Logged in.\n";
     return 0;
 }
 
 int runLogin() {
     auto login = microcodex::OAuthLogin::start();
-    if (!login) {
-        std::cerr << "Login failed: " << login.error() << '\n';
-        return 1;
-    }
+    if (!login) return fail("Login failed: " + login.error());
 
     std::cout << "Open this URL to log in:\n"
               << login->authorizationUrl() << "\n\n"
@@ -277,10 +237,7 @@ int runLogin() {
 
 int deviceLogin() {
     auto login = microcodex::startOAuthDeviceLogin();
-    if (!login) {
-        std::cerr << "Login failed: " << login.error() << '\n';
-        return 1;
-    }
+    if (!login) return fail("Login failed: " + login.error());
 
     std::cout << "Open this URL in your browser:\n"
               << login->verification_url << "\n\n"
@@ -293,12 +250,105 @@ int deviceLogin() {
 
 int runLogout() {
     auto logged_out = microcodex::logoutOAuth();
-    if (!logged_out) {
-        std::cerr << "Logout failed: " << logged_out.error() << '\n';
-        return 1;
-    }
+    if (!logged_out) return fail("Logout failed: " + logged_out.error());
     std::cout << (*logged_out ? "Logged out.\n" : "Already logged out.\n");
     return 0;
+}
+
+// Turns SIGINT and SIGTERM during a headless turn into CodexApi::interrupt(),
+// so the turn stops its tools and their commands before MicroCodex exits,
+// instead of leaving them running. This is also how a parent agent stops a
+// sub-agent. A second signal exits at once. A signal ignored on entry, as
+// SIGINT is in a background job, stays ignored.
+class HeadlessInterrupts {
+public:
+    // Must run before any other thread starts, so every thread blocks the
+    // signals and only the watcher receives them.
+    explicit HeadlessInterrupts(microcodex::CodexApi& agent) {
+        sigemptyset(&signals_);
+        for (const int signal_number : {SIGINT, SIGTERM}) {
+            struct sigaction action {};
+            if (sigaction(signal_number, nullptr, &action) == 0 && action.sa_handler != SIG_IGN) {
+                sigaddset(&signals_, signal_number);
+                wake_signal_ = signal_number;
+            }
+        }
+        if (wake_signal_ == 0) return;
+        pthread_sigmask(SIG_BLOCK, &signals_, nullptr);
+        watcher_ = std::thread([this, &agent] {
+            for (bool interrupted = false;; interrupted = true) {
+                int signal_number = 0;
+                if (sigwait(&signals_, &signal_number) != 0 || done_) return;
+                if (interrupted) std::_Exit(128 + signal_number);
+                agent.interrupt();
+            }
+        });
+    }
+
+    ~HeadlessInterrupts() {
+        if (!watcher_.joinable()) return;
+        done_ = true;
+        // Wakes sigwait(), which then sees done_. It must be a signal the
+        // watcher waits for: macOS discards an ignored one even when blocked.
+        pthread_kill(watcher_.native_handle(), wake_signal_);
+        watcher_.join();
+        pthread_sigmask(SIG_UNBLOCK, &signals_, nullptr);
+    }
+
+    HeadlessInterrupts(const HeadlessInterrupts&) = delete;
+    HeadlessInterrupts& operator=(const HeadlessInterrupts&) = delete;
+    HeadlessInterrupts(HeadlessInterrupts&&) = delete;
+    HeadlessInterrupts& operator=(HeadlessInterrupts&&) = delete;
+
+private:
+    sigset_t signals_{};
+    int wake_signal_ = 0;
+    std::atomic<bool> done_{false};
+    std::thread watcher_;
+};
+
+int runPrompt(microcodex::CodexApiConfig config, const std::string_view prompt) {
+    bool received_text = false;
+    microcodex::CodexEventEmitter events([&received_text](const microcodex::CodexEvent& event) {
+        switch (event.type) {
+            case microcodex::CodexEventType::TextDelta:
+                std::cout << event.text << std::flush;
+                received_text = true;
+                break;
+            case microcodex::CodexEventType::ToolStarted:
+                std::cerr << "\n[tool " << event.tool_name << "] " << event.text << '\n';
+                break;
+            case microcodex::CodexEventType::ToolFinished:
+                std::cerr << "[tool " << event.tool_name << (event.succeeded ? " completed]" : " failed]") << ' '
+                          << event.text << '\n';
+                break;
+            default: break;
+        }
+    });
+
+    microcodex::CodexApi agent(std::move(config), events);
+    microcodex::connectAgentTool(agent);
+    std::expected<microcodex::CodexApiResponse, std::string> response;
+    {
+        const HeadlessInterrupts interrupts(agent);
+        response = agent.sendUserMessage(prompt);
+    }
+    int status = 0;
+    if (!response) {
+        status = fail("Agent failed: " + response.error());
+    } else {
+        if (!received_text && !response->text.empty()) {
+            std::cout << response->text;
+        }
+        if (received_text || !response->text.empty()) {
+            std::cout << '\n';
+        }
+    }
+    // A sub-agent's parent reads the ID from this last line of stderr.
+    if (const std::optional<std::string> id = agent.conversationId(); id && microcodex::isSubAgent()) {
+        std::cerr << "[conversation " << *id << "]\n";
+    }
+    return status;
 }
 
 // The serve protocol's name for each CodexEventType, in enum order, and the
@@ -356,100 +406,15 @@ std::string jsonEvent(const microcodex::CodexEvent& event, const std::string_vie
     return line + '}';
 }
 
-// Prints an event for a person: the answer goes to stdout, tool activity and
-// failures to stderr. Returns false for an event that ends the turn in failure.
-bool printForPerson(const microcodex::CodexEvent& event, bool& received_text) {
-    switch (event.type) {
-        case microcodex::CodexEventType::TextDelta:
-            std::cout << event.text << std::flush;
-            received_text = true;
-            break;
-        case microcodex::CodexEventType::ToolStarted:
-            std::cerr << "\n[tool " << event.tool_name << "] " << event.text << '\n';
-            break;
-        case microcodex::CodexEventType::ToolFinished:
-            std::cerr << "[tool " << event.tool_name << (event.succeeded ? " completed]" : " failed]") << ' '
-                      << event.text << '\n';
-            break;
-        case microcodex::CodexEventType::TurnCompleted:
-            if (received_text) std::cout << '\n';
-            break;
-        case microcodex::CodexEventType::TurnInterrupted:
-        case microcodex::CodexEventType::Error: std::cerr << "Agent failed: " << event.text << '\n'; return false;
-        default: break;
-    }
-    return true;
-}
-
-using TurnFuture = std::future<std::expected<microcodex::CodexApiResponse, std::string>>;
-
-// Serves the conversation as JSON lines until stdin closes, which interrupts
-// a running turn. A rejected command gets an error event that repeats its id.
-void serveCommands(microcodex::CodexApi& agent, const TurnFuture& turn, const auto& send, const auto& print) {
-    std::string conversation = R"({"event":"conversation","id":)";
-    microcodex::json::appendString(conversation, agent.conversationId().value_or(""));
-    std::cout << conversation << "}\n" << std::flush;
-    for (std::string line; std::getline(std::cin, line);) {
-        const auto id = microcodex::json::findJsonMember(line, "id");
-        const auto op = microcodex::json::jsonStringMember(line, "op");
-        const auto text = microcodex::json::jsonStringMember(line, "text");
-        std::string message = text ? text->value_or("") : "";
-        std::string error;
-        if (!op || !text) {
-            error = "Invalid command: " + (op ? text.error() : op.error());
-        } else if (*op == "interrupt") {
-            agent.interrupt();
-        } else if (*op != "send" || message.empty()) {
-            error = R"(Expected {"op":"send","text":"..."} or {"op":"interrupt"})";
-        } else if (turn.valid() && turn.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-            error = "A turn is already running";
-        } else {
-            send(std::move(message));
-        }
-        if (error.empty()) continue;
-        print({.type = microcodex::CodexEventType::Error, .text = std::move(error)},
-              id ? id->value_or(std::string_view()) : std::string_view());
-    }
-    agent.interrupt();
-}
-
-// Blocks SIGINT and SIGTERM so that only sigwait() receives them, and returns
-// one of them to wake it with, or 0 when both are ignored. A signal ignored on
-// entry, as SIGINT is in a background job, stays ignored. Must run before any
-// other thread starts, so that every thread inherits the mask.
-int blockInterruptSignals(sigset_t& signals) {
-    sigemptyset(&signals);
-    int wake_signal = 0;
-    for (const int signal_number : {SIGINT, SIGTERM}) {
-        struct sigaction action {};
-        if (sigaction(signal_number, nullptr, &action) == 0 && action.sa_handler != SIG_IGN) {
-            sigaddset(&signals, signal_number);
-            wake_signal = signal_number;
-        }
-    }
-    pthread_sigmask(SIG_BLOCK, &signals, nullptr);
-    return wake_signal;
-}
-
-// Runs a session without the terminal UI. With a prompt it runs that one turn
-// for a person, and SIGINT or SIGTERM interrupts it: this is also how a parent
-// agent stops a sub-agent. Without one it serves the conversation as JSON
-// lines. Either way the turn runs on a worker while this thread waits for
-// signals or commands.
-int runHeadless(microcodex::CodexApiConfig config, const std::optional<std::string>& prompt) {
-    sigset_t signals{};
-    const int wake_signal = prompt ? blockInterruptSignals(signals) : 0;
-
+// Serves one conversation as JSON lines: commands on stdin, events on stdout.
+// Turns run on a worker, so stdin is read, and an interrupt honored, while one
+// runs. A client that stops reading stdout pauses the turn at its next event.
+// Closing stdin interrupts a running turn and ends the session.
+int runServe(microcodex::CodexApiConfig config) {
     std::mutex output;
-    bool received_text = false;
-    int status = 0;
-    const auto print = [&](const microcodex::CodexEvent& event, const std::string_view id = {}) {
+    const auto print = [&output](const microcodex::CodexEvent& event, const std::string_view id = {}) {
         const std::lock_guard lock(output);
-        if (!prompt) {
-            std::cout << jsonEvent(event, id) << '\n' << std::flush;
-        } else if (!printForPerson(event, received_text)) {
-            status = 1;
-        }
+        std::cout << jsonEvent(event, id) << '\n' << std::flush;
     };
     microcodex::CodexEventEmitter events([&print](const microcodex::CodexEvent& event) { print(event); });
     microcodex::CodexApi agent(std::move(config), events);
@@ -458,40 +423,38 @@ int runHeadless(microcodex::CodexApiConfig config, const std::optional<std::stri
         print({.type = microcodex::CodexEventType::Error, .text = std::move(ready.error())});
         return 1;
     }
+    std::string conversation = R"({"event":"conversation","id":)";
+    microcodex::json::appendString(conversation, agent.conversationId().value_or(""));
+    std::cout << conversation << "}\n" << std::flush;
 
-    TurnFuture turn;
-    std::atomic<bool> finished = false;
-    const pthread_t waiter = pthread_self();
-    const auto send = [&](std::string message) {
-        turn = std::async(std::launch::async, [&, message = std::move(message)] {
-            auto result = agent.sendUserMessage(message);
-            finished = true;
-            // Wakes the sigwait() below. It must be a signal it waits for:
-            // macOS discards an ignored one even when blocked.
-            if (wake_signal != 0) pthread_kill(waiter, wake_signal);
-            return result;
-        });
-        // So that an interrupt sent right after the send cannot arrive before the turn starts.
-        while (!agent.turnInProgress() && turn.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {}
-    };
-    if (prompt) {
-        send(*prompt);
-    } else {
-        serveCommands(agent, turn, send, print);
+    // A turn's result needs no reply: its last event already reports it.
+    std::future<std::expected<microcodex::CodexApiResponse, std::string>> turn;
+    for (std::string line; std::getline(std::cin, line);) {
+        const auto op = microcodex::json::jsonStringMember(line, "op");
+        const auto text = microcodex::json::jsonStringMember(line, "text");
+        std::string error;
+        if (!op || !text) {
+            error = "Invalid command: " + (op ? text.error() : op.error());
+        } else if (*op == "interrupt") {
+            agent.interrupt();
+        } else if (*op != "send" || text->value_or("").empty()) {
+            error = R"(Expected {"op":"send","text":"..."} or {"op":"interrupt"})";
+        } else if (agent.turnInProgress()) {
+            error = "A turn is already running";
+        } else {
+            turn = std::async(std::launch::async,
+                              [&agent, message = text->value_or("")] { return agent.sendUserMessage(message); });
+            // Until the turn runs, so that an interrupt sent right after the send reaches it.
+            while (!agent.turnInProgress() &&
+                   turn.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {}
+        }
+        if (error.empty()) continue;
+        const auto id = microcodex::json::findJsonMember(line, "id");
+        print({.type = microcodex::CodexEventType::Error, .text = std::move(error)},
+              id ? id->value_or(std::string_view()) : std::string_view());
     }
-    // The first signal interrupts the turn, and a second exits at once.
-    for (bool interrupted = false; wake_signal != 0 && !finished; interrupted = true) {
-        int signal_number = 0;
-        if (sigwait(&signals, &signal_number) != 0 || finished) break;
-        if (interrupted) std::_Exit(128 + signal_number);
-        agent.interrupt();
-    }
-    if (turn.valid()) turn.wait();
-    // A sub-agent's parent reads the ID from this last line of stderr.
-    if (const std::optional<std::string> id = agent.conversationId(); id && microcodex::isSubAgent()) {
-        std::cerr << "[conversation " << *id << "]\n";
-    }
-    return status;
+    agent.shutdown();
+    return 0;  // turn's destructor waits for a running turn to end.
 }
 
 std::expected<void, std::string> applySizeEnvironment(const char* name, std::size_t& destination) {
@@ -587,10 +550,7 @@ std::optional<int> runCommand(const std::span<char* const> arguments, const std:
         return listSavedConversations();
     }
     if (command == "show") {
-        if (arguments.size() != 3) {
-            std::cerr << "show requires one conversation ID\n";
-            return 1;
-        }
+        if (arguments.size() != 3) return fail("show requires one conversation ID");
         return showSavedConversation(arguments[2]);
     }
     return std::nullopt;
@@ -657,38 +617,25 @@ int runAgent(const std::span<char* const> arguments, const std::string_view exec
     }
 
     auto resume_path = prepareResume(*request);
-    if (!resume_path) {
-        std::cerr << resume_path.error() << '\n';
-        return 1;
-    }
+    if (!resume_path) return fail(resume_path.error());
     auto credentials = microcodex::loadOAuthCredentials();
-    if (!credentials) {
-        std::cerr << "Could not load saved credentials: " << credentials.error() << '\n';
-        return 1;
-    }
+    if (!credentials) return fail("Could not load saved credentials: " + credentials.error());
     const std::optional<microcodex::OAuthCredentials>& saved_credentials = *credentials;
-    if (!saved_credentials) {
-        std::cerr << "Not logged in. Run '" << executable << " login' first.\n";
-        return 1;
-    }
+    if (!saved_credentials) return fail("Not logged in. Run '" + std::string(executable) + " login' first.");
 
     auto config = configureAgent(*request, std::move(*resume_path), *saved_credentials);
-    if (!config) {
-        std::cerr << config.error() << '\n';
-        return 1;
+    if (!config) return fail(config.error());
+    if (request->serve) {
+        return runServe(std::move(*config));
     }
-    if (request->serve || request->prompt) return runHeadless(std::move(*config), request->prompt);
+    if (const std::optional<std::string>& prompt = request->prompt) {
+        return runPrompt(std::move(*config), *prompt);
+    }
 
     auto commands = microcodex::makeBuiltinSlashCommands();
-    if (!commands) {
-        std::cerr << commands.error() << '\n';
-        return 1;
-    }
+    if (!commands) return fail(commands.error());
     auto result = microcodex::runInteractive(std::move(*config), *commands);
-    if (!result) {
-        std::cerr << result.error() << '\n';
-        return 1;
-    }
+    if (!result) return fail(result.error());
     return 0;
 }
 
