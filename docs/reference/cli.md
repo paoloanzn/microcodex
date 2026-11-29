@@ -94,6 +94,48 @@ A damaged last line, left by a crash during a write, is removed before the
 new turn is saved. See
 [conversation files](conversation-files.md#damaged-files).
 
+### `serve`
+
+```shell
+microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
+```
+
+Serves one conversation to another program, for example a third-party UI,
+as JSON lines: commands on stdin, events on stdout. It starts a new
+conversation in the current directory, or continues the saved one given with
+`resume ID`, and prints its ID first:
+
+```text
+← {"event":"conversation","id":"f96644a6-…"}
+→ {"op":"send","text":"Fix the typo in edit-target.txt"}
+← {"event":"turn_started","turn":"7c0e…"}
+← {"event":"tool_started","turn":"7c0e…","call":"call_edit","tool":"edit","args":"{\"path\":\"edit-target.txt\",…}"}
+← {"event":"tool_finished","turn":"7c0e…","call":"call_edit","tool":"edit","output":"Edited edit-target.txt","ok":true,"edit":{"path":"edit-target.txt","hunks":[{"old_start":2,"new_start":2,"lines":[" line one","-line two","+line too"," line three"]}]}}
+← {"event":"text_delta","turn":"7c0e…","text":"Fixed."}
+← {"event":"turn_completed","turn":"7c0e…","text":"Fixed."}
+```
+
+| Command | Effect |
+|---|---|
+| `{"op":"send","text":"…"}` | Starts a turn. Only one turn runs at a time. |
+| `{"op":"interrupt"}` | Interrupts the running turn, which ends with `turn_interrupted`. Does nothing between turns. |
+
+Events are the [turn events](../concepts/turn-lifecycle.md#events), named
+`turn_started`, `text_delta`, `tool_started`, `tool_finished`,
+`turn_completed`, `turn_interrupted` and `error`. Their text is under `text`,
+`args` (the arguments as a JSON string), `output`, `reason` or `message`.
+Empty fields are left out. `tool_finished` has `ok`, and a successful edit
+adds `edit`: its hunks, each with its lines prefixed `' '`, `'-'` or `'+'` as
+in a unified diff.
+
+A command that is not valid JSON, is unknown, or is a `send` while a turn
+runs, gets an `error` event. When the command has an `"id"` member, of any
+JSON type, the error repeats it.
+
+Events are written as they happen. A client that stops reading stdout pauses
+the turn at its next event, until it reads again. Closing stdin ends the
+session: a running turn is interrupted, and MicroCodex exits with status 0.
+
 ### `list`
 
 Prints one line per saved conversation, newest first, with four

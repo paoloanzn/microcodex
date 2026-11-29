@@ -49,6 +49,9 @@ replayed when the user sends `continue`.
 Conversation scenarios also cover durable JSONL turns, listing and walking
 saved history, exact replay after resume, compaction checkpoints, and the
 invariant that compaction never removes the durable transcript.
+Serve scenarios drive `microcodex serve` through stdin and compare its JSON
+event lines: a tool turn with edit display data, rejected commands, and an
+interrupt sent on stdin followed by a turn that continues the conversation.
 Sub-agent scenarios run the real `agent` tool: the mock server answers the
 parent and the MicroCodex process it starts in turn, through a first task and
 a follow-up that resumes the sub-agent. Another case sends `SIGTERM` to a
