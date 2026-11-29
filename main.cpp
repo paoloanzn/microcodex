@@ -59,6 +59,7 @@ void printUsage(const std::string_view executable) {
               << "  " << executable << " list\n"
               << "  " << executable << " show ID\n"
               << "  " << executable << " [--model MODEL] [--effort EFFORT] resume ID [PROMPT]\n"
+              << "  " << executable << " [--model MODEL] [--effort EFFORT] serve [resume ID]\n"
               << "  " << executable << " [--model MODEL] [--effort EFFORT]\n"
               << "  " << executable << " [--model MODEL] [--effort EFFORT] PROMPT\n"
               << "\n"
