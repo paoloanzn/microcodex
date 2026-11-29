@@ -377,6 +377,20 @@ def validate_scenario!(scenario, request_number, payload)
       assert(outputs.map { |item| item["call_id"] } == %w[call_slow_first call_fast_second],
              "finish order request did not contain the tool outputs in call order")
     end
+  when "tool-read-binary"
+    validate_coding_tools!(payload)
+    if request_number.zero?
+      assert(input_text(payload) == "Read the binary file",
+             "binary read scenario did not receive the prompt")
+    else
+      output = payload.fetch("input").find do |item|
+        item["type"] == "function_call_output" && item["call_id"] == "call_read_binary"
+      end
+      assert(output, "binary read request did not contain a tool output")
+      # JSON must be UTF-8, so each byte that is not valid UTF-8 arrives as U+FFFD.
+      assert(output.fetch("output") == "bplist00\uFFFD\uFFFD \uFFFD\uFFFD \uFFFD\uFFFD\uFFFD caf\u00E9\n",
+             "binary read output was not sent as valid UTF-8")
+    end
   when "incomplete-output"
     validate_coding_tools!(payload)
     if request_number.zero?
@@ -647,6 +661,15 @@ def blocked_read_calls_response
   sse(*calls, completed)
 end
 
+def binary_read_call_response
+  sse(
+    {type: "response.output_item.done",
+     item: {type: "function_call", call_id: "call_read_binary", name: "read",
+            arguments: JSON.generate(path: "binary.plist", offset: 0, limit: 64)}},
+    completed
+  )
+end
+
 def round_limit_call_response(request_number)
   sse(
     {type: "response.output_item.done",
@@ -718,6 +741,9 @@ def response_for(scenario, request_number)
   when "tool-finish-order"
     [200, "OK", "text/event-stream",
      request_number.zero? ? finish_order_calls_response : message_response("Both commands finished")]
+  when "tool-read-binary"
+    [200, "OK", "text/event-stream",
+     request_number.zero? ? binary_read_call_response : message_response("Read the binary file")]
   when "incomplete-output"
     body = request_number.zero? ? incomplete_response("Partial limited answer") :
                                   message_response("Continued limited answer")
@@ -837,7 +863,7 @@ expected_requests = if scenario == "context-error-retry"
                       TOOL_ROUND_LIMIT + 2
                     elsif scenario == "sub-agent-interrupt"
                       2
-                    elsif %w[tool-write tool-edit tool-shell-env tool-bash-denied tool-timeout tool-timeout-batch tool-finish-order compaction-resume incomplete-output interrupt-output interrupt-tool].include?(scenario)
+                    elsif %w[tool-write tool-edit tool-shell-env tool-bash-denied tool-timeout tool-timeout-batch tool-finish-order tool-read-binary compaction-resume incomplete-output interrupt-output interrupt-tool].include?(scenario)
                       2
                     else
                       1

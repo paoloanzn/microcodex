@@ -159,3 +159,22 @@ STDOUT
 [tool agent] {"agent_id":"ID","task":"Double it","effort":"high"}
 [tool agent completed] {"agent_id":"ID","answer":"Doubled: 84","exit_code":0}
 STDERR
+
+# The file is not valid UTF-8: it holds stray bytes, an overlong form and an
+# encoded surrogate. The mock server checks that the model receives its bytes
+# as valid UTF-8; stderr echoes them raw, so they are shown as ?.
+printf 'bplist00\321\377 \300\257 \355\240\200 caf\303\251\n' > "$TEST_PROJECT/binary.plist"
+
+# shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
+expect_process "T3.11: a read of a binary file still sends valid UTF-8 to the API" 0 \
+    run_with_mock tool-read-binary sh -c 'CODEX_HOME="$1" PATH="$2:$PATH" \
+        microcodex Read the binary file 2>"$1/read.err"; status=$?
+        LC_ALL=C tr "\200-\377" "?" < "$1/read.err" >&2
+        exit "$status"' sh "$tool_home" "$TEST_BIN_DIR" <<'STDOUT' 3<<'STDERR'
+Read the binary file
+STDOUT
+
+[tool read] {"path":"binary.plist","offset":0,"limit":64}
+[tool read completed] bplist00?? ?? ??? caf??
+
+STDERR
