@@ -481,7 +481,7 @@ int runServe(microcodex::CodexApiConfig config) {
         const auto id = microcodex::json::findJsonMember(line, "id");
         const auto op = microcodex::json::jsonStringMember(line, "op");
         const auto text = microcodex::json::jsonStringMember(line, "text");
-        const std::string_view echo = id && *id ? **id : std::string_view();
+        const std::string_view echo = id ? id->value_or(std::string_view()) : std::string_view();
         std::string message = text ? text->value_or("") : "";
         if (!op || !text) {
             reject(echo, "Invalid command: " + (op ? text.error() : op.error()));
