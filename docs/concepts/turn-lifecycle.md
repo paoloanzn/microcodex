@@ -202,7 +202,7 @@ compaction check fails. Calls rejected before the turn starts (an empty
 message, a failed `initializeConversation()`, a turn already running, or a
 call after `shutdown()`) return an error and emit no event.
 
-In one-shot mode, `runPrompt()` in `main.cpp` writes `TextDelta` to stdout and
+In one-shot mode, `runHeadless()` in `main.cpp` writes `TextDelta` to stdout and
 the tool events to stderr. Test T3.1 runs a turn with one `write` call, and a
 terminal shows it like this:
 

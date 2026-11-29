@@ -35,7 +35,7 @@ flowchart TB
     subgraph frontends["Front ends"]
         ui["ui.cpp<br/>interactive session"]
         slash["slash-command.cpp<br/>commands and effects"]
-        prompt["runPrompt() in main.cpp<br/>one-shot prompt"]
+        prompt["runHeadless() in main.cpp<br/>one-shot prompt and serve"]
     end
     subgraph core["Agent core"]
         api["api.cpp — CodexApi<br/>turn loop, SSE, tool execution"]
@@ -109,13 +109,14 @@ in `main.cpp`). Otherwise `runAgent()` builds a session in this order:
    `MICROCODEX_EFFORT`, `MICROCODEX_API_ENDPOINT`, the model catalog's
    context limits, and the compaction and timeout variables. A failed catalog
    request only prints a warning and keeps the built-in limits.
-5. With a prompt, run one turn and print the answer (`runPrompt()`).
-   Without one, build the slash command registry
+5. With a prompt, run one turn and print the answer, and with `serve`,
+   serve the conversation as JSON lines (both `runHeadless()`). Otherwise,
+   build the slash command registry
    (`makeBuiltinSlashCommands()`) and start the interactive UI
    (`runInteractive()`).
 
-The one-shot path and the interactive path use the same `CodexApi`. They only
-differ in how they display events.
+The headless paths and the interactive path use the same `CodexApi`. They only
+differ in how they display events and take commands.
 
 ## Threads
 
@@ -144,7 +145,7 @@ sequenceDiagram
 | Thread | Started by | Touches |
 |---|---|---|
 | Main | the process | `UiState`, the terminal, and `CodexApi` only through its public methods: `initializeConversation()` and the history readers before the first turn, then `interrupt()`, `resetConversation()`, `status()`, `setReasoningEffort()` and `shutdown()`. |
-| Turn worker | `startTurn()` in `ui.cpp` | All `CodexApi` conversation state, for the whole turn. In one-shot mode the main thread does this itself. |
+| Turn worker | `startTurn()` in `ui.cpp`, or `runHeadless()` in `main.cpp` | All `CodexApi` conversation state, for the whole turn. Meanwhile a headless main thread waits for `SIGINT` and `SIGTERM` (one-shot) or reads commands (serve). |
 | Tool tasks | `CodexApi::executeToolCalls()` | A copy of the tool list and one call. Never `CodexApi` itself. |
 | Reaper | `releaseTimedOutToolTask()` in `api.cpp` | Only the abandoned future, which it waits on and drops. |
 

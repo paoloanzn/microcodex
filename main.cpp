@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Paolo Anzani
 // SPDX-License-Identifier: Apache-2.0
 
+#include <pthread.h>
+
 #include <signal.h>  // NOLINT(modernize-deprecated-headers): POSIX declares sigwait here.
 
 #include <algorithm>
@@ -23,7 +25,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <utility>
 
 #include "agent.h"
@@ -300,103 +301,6 @@ int runLogout() {
     return 0;
 }
 
-// Turns SIGINT and SIGTERM during a headless turn into CodexApi::interrupt(),
-// so the turn stops its tools and their commands before MicroCodex exits,
-// instead of leaving them running. This is also how a parent agent stops a
-// sub-agent. A second signal exits at once. A signal ignored on entry, as
-// SIGINT is in a background job, stays ignored.
-class HeadlessInterrupts {
-public:
-    // Must run before any other thread starts, so every thread blocks the
-    // signals and only the watcher receives them.
-    explicit HeadlessInterrupts(microcodex::CodexApi& agent) {
-        sigemptyset(&signals_);
-        for (const int signal_number : {SIGINT, SIGTERM}) {
-            struct sigaction action {};
-            if (sigaction(signal_number, nullptr, &action) == 0 && action.sa_handler != SIG_IGN) {
-                sigaddset(&signals_, signal_number);
-                wake_signal_ = signal_number;
-            }
-        }
-        if (wake_signal_ == 0) return;
-        pthread_sigmask(SIG_BLOCK, &signals_, nullptr);
-        watcher_ = std::thread([this, &agent] {
-            for (bool interrupted = false;; interrupted = true) {
-                int signal_number = 0;
-                if (sigwait(&signals_, &signal_number) != 0 || done_) return;
-                if (interrupted) std::_Exit(128 + signal_number);
-                agent.interrupt();
-            }
-        });
-    }
-
-    ~HeadlessInterrupts() {
-        if (!watcher_.joinable()) return;
-        done_ = true;
-        // Wakes sigwait(), which then sees done_. It must be a signal the
-        // watcher waits for: macOS discards an ignored one even when blocked.
-        pthread_kill(watcher_.native_handle(), wake_signal_);
-        watcher_.join();
-        pthread_sigmask(SIG_UNBLOCK, &signals_, nullptr);
-    }
-
-    HeadlessInterrupts(const HeadlessInterrupts&) = delete;
-    HeadlessInterrupts& operator=(const HeadlessInterrupts&) = delete;
-    HeadlessInterrupts(HeadlessInterrupts&&) = delete;
-    HeadlessInterrupts& operator=(HeadlessInterrupts&&) = delete;
-
-private:
-    sigset_t signals_{};
-    int wake_signal_ = 0;
-    std::atomic<bool> done_{false};
-    std::thread watcher_;
-};
-
-int runPrompt(microcodex::CodexApiConfig config, const std::string_view prompt) {
-    bool received_text = false;
-    microcodex::CodexEventEmitter events([&received_text](const microcodex::CodexEvent& event) {
-        switch (event.type) {
-            case microcodex::CodexEventType::TextDelta:
-                std::cout << event.text << std::flush;
-                received_text = true;
-                break;
-            case microcodex::CodexEventType::ToolStarted:
-                std::cerr << "\n[tool " << event.tool_name << "] " << event.text << '\n';
-                break;
-            case microcodex::CodexEventType::ToolFinished:
-                std::cerr << "[tool " << event.tool_name << (event.succeeded ? " completed]" : " failed]") << ' '
-                          << event.text << '\n';
-                break;
-            default: break;
-        }
-    });
-
-    microcodex::CodexApi agent(std::move(config), events);
-    microcodex::connectAgentTool(agent);
-    std::expected<microcodex::CodexApiResponse, std::string> response;
-    {
-        const HeadlessInterrupts interrupts(agent);
-        response = agent.sendUserMessage(prompt);
-    }
-    int status = 0;
-    if (!response) {
-        std::cerr << "Agent failed: " << response.error() << '\n';
-        status = 1;
-    } else {
-        if (!received_text && !response->text.empty()) {
-            std::cout << response->text;
-        }
-        if (received_text || !response->text.empty()) {
-            std::cout << '\n';
-        }
-    }
-    // A sub-agent's parent reads the ID from this last line of stderr.
-    if (const std::optional<std::string> id = agent.conversationId(); id && microcodex::isSubAgent()) {
-        std::cerr << "[conversation " << *id << "]\n";
-    }
-    return status;
-}
-
 // The serve protocol's name for each CodexEventType, in enum order, and the
 // key its text goes under.
 constexpr std::array<std::pair<std::string_view, std::string_view>, 7> json_events{{
@@ -452,56 +356,142 @@ std::string jsonEvent(const microcodex::CodexEvent& event, const std::string_vie
     return line + '}';
 }
 
-// Runs one conversation driven by JSON lines: commands on stdin, events on
-// stdout. Turns run on a worker, so stdin is read, and an interrupt honored,
-// while one runs. A client that stops reading stdout pauses the turn at its
-// next event. Closing stdin ends the session and interrupts a running turn.
-int runServe(microcodex::CodexApiConfig config) {
-    std::mutex output;
-    const auto print = [&output](const std::string& line) {
-        const std::lock_guard lock(output);
-        std::cout << line << '\n' << std::flush;
-    };
-    const auto reject = [&print](const std::string_view id, std::string message) {
-        print(jsonEvent({.type = microcodex::CodexEventType::Error, .text = std::move(message)}, id));
-    };
-    microcodex::CodexEventEmitter events([&print](const microcodex::CodexEvent& event) { print(jsonEvent(event)); });
-    microcodex::CodexApi agent(std::move(config), events);
-    microcodex::connectAgentTool(agent);
-    if (auto ready = agent.initializeConversation(); !ready) {
-        reject({}, std::move(ready.error()));
-        return 1;
+// Prints an event for a person: the answer goes to stdout, tool activity and
+// failures to stderr. Returns false for an event that ends the turn in failure.
+bool printForPerson(const microcodex::CodexEvent& event, bool& received_text) {
+    switch (event.type) {
+        case microcodex::CodexEventType::TextDelta:
+            std::cout << event.text << std::flush;
+            received_text = true;
+            break;
+        case microcodex::CodexEventType::ToolStarted:
+            std::cerr << "\n[tool " << event.tool_name << "] " << event.text << '\n';
+            break;
+        case microcodex::CodexEventType::ToolFinished:
+            std::cerr << "[tool " << event.tool_name << (event.succeeded ? " completed]" : " failed]") << ' '
+                      << event.text << '\n';
+            break;
+        case microcodex::CodexEventType::TurnCompleted:
+            if (received_text) std::cout << '\n';
+            break;
+        case microcodex::CodexEventType::TurnInterrupted:
+        case microcodex::CodexEventType::Error: std::cerr << "Agent failed: " << event.text << '\n'; return false;
+        default: break;
     }
+    return true;
+}
+
+using TurnFuture = std::future<std::expected<microcodex::CodexApiResponse, std::string>>;
+
+// Serves the conversation as JSON lines until stdin closes, which interrupts
+// a running turn. A rejected command gets an error event that repeats its id.
+void serveCommands(microcodex::CodexApi& agent, const TurnFuture& turn, const auto& send, const auto& print) {
     std::string conversation = R"({"event":"conversation","id":)";
     microcodex::json::appendString(conversation, agent.conversationId().value_or(""));
-    print(conversation + '}');
-
-    // A turn's result needs no reply: its last event already reports it.
-    std::future<std::expected<microcodex::CodexApiResponse, std::string>> turn;
+    std::cout << conversation << "}\n" << std::flush;
     for (std::string line; std::getline(std::cin, line);) {
         const auto id = microcodex::json::findJsonMember(line, "id");
         const auto op = microcodex::json::jsonStringMember(line, "op");
         const auto text = microcodex::json::jsonStringMember(line, "text");
-        const std::string_view echo = id ? id->value_or(std::string_view()) : std::string_view();
         std::string message = text ? text->value_or("") : "";
+        std::string error;
         if (!op || !text) {
-            reject(echo, "Invalid command: " + (op ? text.error() : op.error()));
+            error = "Invalid command: " + (op ? text.error() : op.error());
         } else if (*op == "interrupt") {
             agent.interrupt();
         } else if (*op != "send" || message.empty()) {
-            reject(echo, R"(Expected {"op":"send","text":"..."} or {"op":"interrupt"})");
+            error = R"(Expected {"op":"send","text":"..."} or {"op":"interrupt"})";
         } else if (turn.valid() && turn.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-            reject(echo, "A turn is already running");
+            error = "A turn is already running";
         } else {
-            turn = std::async(std::launch::async,
-                              [&agent, message = std::move(message)] { return agent.sendUserMessage(message); });
-            // So that an interrupt sent right after the send cannot arrive before the turn starts.
-            while (!agent.turnInProgress() &&
-                   turn.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {}
+            send(std::move(message));
+        }
+        if (error.empty()) continue;
+        print({.type = microcodex::CodexEventType::Error, .text = std::move(error)},
+              id ? id->value_or(std::string_view()) : std::string_view());
+    }
+    agent.interrupt();
+}
+
+// Blocks SIGINT and SIGTERM so that only sigwait() receives them, and returns
+// one of them to wake it with, or 0 when both are ignored. A signal ignored on
+// entry, as SIGINT is in a background job, stays ignored. Must run before any
+// other thread starts, so that every thread inherits the mask.
+int blockInterruptSignals(sigset_t& signals) {
+    sigemptyset(&signals);
+    int wake_signal = 0;
+    for (const int signal_number : {SIGINT, SIGTERM}) {
+        struct sigaction action {};
+        if (sigaction(signal_number, nullptr, &action) == 0 && action.sa_handler != SIG_IGN) {
+            sigaddset(&signals, signal_number);
+            wake_signal = signal_number;
         }
     }
-    agent.shutdown();
-    return 0;  // turn's destructor waits for a running turn to end.
+    pthread_sigmask(SIG_BLOCK, &signals, nullptr);
+    return wake_signal;
+}
+
+// Runs a session without the terminal UI. With a prompt it runs that one turn
+// for a person, and SIGINT or SIGTERM interrupts it: this is also how a parent
+// agent stops a sub-agent. Without one it serves the conversation as JSON
+// lines. Either way the turn runs on a worker while this thread waits for
+// signals or commands.
+int runHeadless(microcodex::CodexApiConfig config, const std::optional<std::string>& prompt) {
+    sigset_t signals{};
+    const int wake_signal = prompt ? blockInterruptSignals(signals) : 0;
+
+    std::mutex output;
+    bool received_text = false;
+    int status = 0;
+    const auto print = [&](const microcodex::CodexEvent& event, const std::string_view id = {}) {
+        const std::lock_guard lock(output);
+        if (!prompt) {
+            std::cout << jsonEvent(event, id) << '\n' << std::flush;
+        } else if (!printForPerson(event, received_text)) {
+            status = 1;
+        }
+    };
+    microcodex::CodexEventEmitter events([&print](const microcodex::CodexEvent& event) { print(event); });
+    microcodex::CodexApi agent(std::move(config), events);
+    microcodex::connectAgentTool(agent);
+    if (auto ready = agent.initializeConversation(); !ready) {
+        print({.type = microcodex::CodexEventType::Error, .text = std::move(ready.error())});
+        return 1;
+    }
+
+    TurnFuture turn;
+    std::atomic<bool> finished = false;
+    const pthread_t waiter = pthread_self();
+    const auto send = [&](std::string message) {
+        turn = std::async(std::launch::async, [&, message = std::move(message)] {
+            auto result = agent.sendUserMessage(message);
+            finished = true;
+            // Wakes the sigwait() below. It must be a signal it waits for:
+            // macOS discards an ignored one even when blocked.
+            if (wake_signal != 0) pthread_kill(waiter, wake_signal);
+            return result;
+        });
+        // So that an interrupt sent right after the send cannot arrive before the turn starts.
+        while (!agent.turnInProgress() && turn.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {}
+    };
+    if (prompt) {
+        send(*prompt);
+    } else {
+        serveCommands(agent, turn, send, print);
+    }
+    // The first signal interrupts the turn, and a second exits at once.
+    for (bool interrupted = false; wake_signal != 0 && !finished; interrupted = true) {
+        int signal_number = 0;
+        if (sigwait(&signals, &signal_number) != 0 || finished) break;
+        if (interrupted) std::_Exit(128 + signal_number);
+        agent.interrupt();
+    }
+    if (turn.valid()) turn.wait();
+    // A sub-agent's parent reads the ID from this last line of stderr.
+    if (const std::optional<std::string> id = agent.conversationId(); id && microcodex::isSubAgent()) {
+        std::cerr << "[conversation " << *id << "]\n";
+    }
+    return status;
 }
 
 std::expected<void, std::string> applySizeEnvironment(const char* name, std::size_t& destination) {
@@ -687,10 +677,7 @@ int runAgent(const std::span<char* const> arguments, const std::string_view exec
         std::cerr << config.error() << '\n';
         return 1;
     }
-    if (request->serve) return runServe(std::move(*config));
-    if (const std::optional<std::string>& prompt = request->prompt) {
-        return runPrompt(std::move(*config), *prompt);
-    }
+    if (request->serve || request->prompt) return runHeadless(std::move(*config), request->prompt);
 
     auto commands = microcodex::makeBuiltinSlashCommands();
     if (!commands) {
