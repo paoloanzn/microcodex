@@ -35,7 +35,8 @@ flowchart TB
     subgraph frontends["Front ends"]
         ui["ui.cpp<br/>interactive session"]
         slash["slash-command.cpp<br/>commands and effects"]
-        prompt["runHeadless() in main.cpp<br/>one-shot prompt and serve"]
+        prompt["runPrompt() in main.cpp<br/>one-shot prompt"]
+        serve["runServe() in main.cpp<br/>JSON lines over stdio"]
     end
     subgraph core["Agent core"]
         api["api.cpp — CodexApi<br/>turn loop, SSE, tool execution"]
@@ -62,10 +63,10 @@ flowchart TB
         render["markdown · styled-text<br/>shell-highlight · termbox"]
     end
 
-    main --> ui & prompt & agent & catalog & oauth & conversation & slash
+    main --> ui & prompt & serve & agent & catalog & oauth & conversation & slash
     ui --> api & render & slash
     slash --> api
-    prompt --> api
+    prompt & serve --> api
     agent --> sysprompt & skills & tool & impls
     api --> events & compaction & conversation & items & tool & http
     impls --> safety
@@ -109,13 +110,13 @@ in `main.cpp`). Otherwise `runAgent()` builds a session in this order:
    `MICROCODEX_EFFORT`, `MICROCODEX_API_ENDPOINT`, the model catalog's
    context limits, and the compaction and timeout variables. A failed catalog
    request only prints a warning and keeps the built-in limits.
-5. With a prompt, run one turn and print the answer, and with `serve`,
-   serve the conversation as JSON lines (both `runHeadless()`). Otherwise,
+5. With a prompt, run one turn and print the answer (`runPrompt()`). With
+   `serve`, serve the conversation as JSON lines (`runServe()`). Otherwise,
    build the slash command registry
    (`makeBuiltinSlashCommands()`) and start the interactive UI
    (`runInteractive()`).
 
-The headless paths and the interactive path use the same `CodexApi`. They only
+The one-shot, serve and interactive paths use the same `CodexApi`. They only
 differ in how they display events and take commands.
 
 ## Threads
@@ -145,7 +146,7 @@ sequenceDiagram
 | Thread | Started by | Touches |
 |---|---|---|
 | Main | the process | `UiState`, the terminal, and `CodexApi` only through its public methods: `initializeConversation()` and the history readers before the first turn, then `interrupt()`, `resetConversation()`, `status()`, `setReasoningEffort()` and `shutdown()`. |
-| Turn worker | `startTurn()` in `ui.cpp`, or `runHeadless()` in `main.cpp` | All `CodexApi` conversation state, for the whole turn. Meanwhile a headless main thread waits for `SIGINT` and `SIGTERM` (one-shot) or reads commands (serve). |
+| Turn worker | `startTurn()` in `ui.cpp` | All `CodexApi` conversation state, for the whole turn. In one-shot mode the main thread does this itself. |
 | Tool tasks | `CodexApi::executeToolCalls()` | A copy of the tool list and one call. Never `CodexApi` itself. |
 | Reaper | `releaseTimedOutToolTask()` in `api.cpp` | Only the abandoned future, which it waits on and drops. |
 
