@@ -37,9 +37,22 @@ ifeq ($(WERROR),1)
 WARNINGS += -Werror
 endif
 
-CXXFLAGS := -std=c++23 -O2 $(WARNINGS) -pthread $(PLATFORM_FLAGS) -isystem vendor/termbox2 -isystem vendor/md4c/src
-CFLAGS   := -std=c17 -Wall -Wextra $(PLATFORM_FLAGS)
-LDFLAGS  := -pthread $(PLATFORM_FLAGS)
+# Optimized for size, since the executable must stay under 1 MiB: -Os,
+# link-time optimization across all sources, and unused functions and data
+# dropped at link time. The same flags apply to C++ and vendored C sources and
+# to the link, which runs the link-time optimizer.
+OPTIMIZATION := -Os -ffunction-sections -fdata-sections
+ifeq ($(UNAME_S),Darwin)
+OPTIMIZATION += -flto
+DEAD_STRIP := -Wl,-dead_strip
+else
+OPTIMIZATION += -flto=auto
+DEAD_STRIP := -Wl,--gc-sections
+endif
+
+CXXFLAGS := -std=c++23 $(OPTIMIZATION) $(WARNINGS) -pthread $(PLATFORM_FLAGS) -isystem vendor/termbox2 -isystem vendor/md4c/src
+CFLAGS   := -std=c17 $(OPTIMIZATION) -Wall -Wextra $(PLATFORM_FLAGS)
+LDFLAGS  := $(OPTIMIZATION) $(DEAD_STRIP) -pthread $(PLATFORM_FLAGS)
 LDLIBS   := -lcurl $(PLATFORM_LIBS)
 
 # The linked executable keeps its symbol table for debuggers and profilers.
