@@ -30,6 +30,11 @@ struct ShowError {
     std::string text;
 };
 
+// Replace the editable input and leave the cursor at the end without submitting it.
+struct SetComposerText {
+    std::string text;
+};
+
 struct ResetConversation {};
 
 struct Quit {};
@@ -57,7 +62,8 @@ struct UpdateApi {
     std::function<std::expected<std::string, std::string>(CodexApi&)> apply;
 };
 
-using CommandEffect = std::variant<ShowNotice, ShowError, ResetConversation, Quit, OpenPicker, UpdateApi>;
+using CommandEffect =
+    std::variant<ShowNotice, ShowError, ResetConversation, Quit, OpenPicker, UpdateApi, SetComposerText>;
 
 // The facts a command may read. The agent state belongs to the worker
 // thread during a turn, so `agent` is empty while one is running.
