@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -105,14 +104,6 @@ std::string makeUuid() {
 }
 
 bool containsNewline(const std::string_view value) { return value.find_first_of("\r\n") != std::string_view::npos; }
-
-std::optional<std::size_t> unsignedJsonValue(const std::string_view value) {
-    std::size_t result = 0;
-    const char* end = std::to_address(value.cend());
-    const auto [parsed_end, error] = std::from_chars(std::to_address(value.cbegin()), end, result);
-    if (error != std::errc{} || parsed_end != end) return std::nullopt;
-    return result;
-}
 
 std::string currentTimestamp() {
     const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
@@ -288,7 +279,7 @@ std::expected<void, std::string> handleResponseCompleted(const std::string_view 
     }
     if (const std::optional<std::string_view> usage = optionalMember(*response_json, "usage")) {
         if (const std::optional<std::string_view> input_tokens = optionalMember(*usage, "input_tokens")) {
-            state.response.input_tokens = unsignedJsonValue(*input_tokens).value_or(0);
+            state.response.input_tokens = microcodex::json::unsignedInteger<std::size_t>(*input_tokens).value_or(0);
         }
     }
     state.completed = true;

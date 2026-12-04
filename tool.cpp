@@ -3,13 +3,11 @@
 
 #include "tool.h"
 
-#include <charconv>
 #include <cstddef>
 #include <expected>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 
 #include "json.h"
 
@@ -32,12 +30,9 @@ std::expected<std::string, std::string> ToolArguments::optionalString(const std:
 std::expected<std::size_t, std::string> ToolArguments::size(const std::string_view name) const {
     auto value = json::scalarMember(json_, name);
     if (!value) return std::unexpected(value.error());
-    std::size_t result = 0;
-    const auto [end, error] = std::from_chars(value->data(), value->data() + value->size(), result);
-    if (error != std::errc{} || end != value->data() + value->size()) {
-        return std::unexpected("JSON member '" + std::string(name) + "' is not a non-negative integer");
-    }
-    return result;
+    auto result = json::unsignedInteger<std::size_t>(*value);
+    if (!result) return std::unexpected("JSON member '" + std::string(name) + "' is not a non-negative integer");
+    return *result;
 }
 
 std::expected<bool, std::string> ToolArguments::boolean(const std::string_view name) const {
