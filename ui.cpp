@@ -1403,6 +1403,12 @@ std::string composerMessage(const UiState& state) {
     return message;
 }
 
+void setComposerText(UiState& state, std::string text) {
+    state.input = std::move(text);
+    state.input_cursor = state.input.size();
+    state.dirty = true;
+}
+
 void clearComposer(UiState& state) {
     state.input.clear();
     state.pending_pastes.clear();
@@ -1508,6 +1514,7 @@ void applyCommandEffect(UiState& state, microcodex::CodexApi& api, const TurnFut
     std::visit(Overloaded{
                    [&state](microcodex::ShowNotice& notice) { addMessage(state, EntryKind::Notice, notice.text); },
                    [&state](microcodex::ShowError& error) { addMessage(state, EntryKind::Error, error.text); },
+                   [&state](microcodex::SetComposerText& draft) { setComposerText(state, std::move(draft.text)); },
                    [&](microcodex::ResetConversation& /*reset*/) { resetConversation(state, api, turn); },
                    [&state](microcodex::Quit& /*quit*/) { state.quitting = true; },
                    [&state](microcodex::OpenPicker& picker) {
@@ -1563,12 +1570,6 @@ void submitInput(UiState& state, microcodex::CodexApi& api, TurnFuture& turn,
         return;
     }
     startTurn(state, api, turn);
-}
-
-void setComposerText(UiState& state, std::string text) {
-    state.input = std::move(text);
-    state.input_cursor = state.input.size();
-    state.dirty = true;
 }
 
 bool isScrollKey(const tb_event& event) {
