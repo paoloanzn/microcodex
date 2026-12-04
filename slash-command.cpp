@@ -143,6 +143,17 @@ public:
     }
 };
 
+class CompactCommand final : public microcodex::SlashCommand {
+public:
+    [[nodiscard]] std::string_view name() const override { return "compact"; }
+    [[nodiscard]] std::string_view description() const override { return "Summarize the conversation context now"; }
+
+    [[nodiscard]] std::vector<CommandEffect> run(std::string_view /*arguments*/,
+                                                 const CommandSnapshot& /*snapshot*/) const override {
+        return {microcodex::CompactConversation{}};
+    }
+};
+
 class NewCommand final : public microcodex::SlashCommand {
 public:
     [[nodiscard]] std::string_view name() const override { return "new"; }
@@ -244,6 +255,7 @@ std::expected<SlashCommandRegistry, std::string> makeBuiltinSlashCommands() {
     for (std::shared_ptr<const SlashCommand> command : {
              std::shared_ptr<const SlashCommand>(std::make_shared<ModelCommand>()),
              std::shared_ptr<const SlashCommand>(std::make_shared<EffortCommand>()),
+             std::shared_ptr<const SlashCommand>(std::make_shared<CompactCommand>()),
              std::shared_ptr<const SlashCommand>(std::make_shared<NewCommand>()),
              std::shared_ptr<const SlashCommand>(std::make_shared<StatusCommand>()),
              std::shared_ptr<const SlashCommand>(std::make_shared<QuitCommand>()),

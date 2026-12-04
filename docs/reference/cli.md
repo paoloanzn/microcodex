@@ -277,12 +277,13 @@ command, so `/st` followed by Enter runs `/status`.
 | `/model NAME` | refused | Use `NAME` for the following turns, with its context limits. The change is saved, so `resume` continues with it. |
 | `/effort` | refused | Open a picker of the effort values, with the current one selected. |
 | `/effort LEVEL` | refused | Set the effort for the following turns. `LEVEL` is one of the [effort values](#prompt-and-interactive-session). |
+| `/compact` | refused | Summarize all completed turns now, even when automatic compaction is off. The saved transcript is unchanged. |
 | `/new` | refused | Start a new conversation, like Ctrl-R. |
 | `/status` | refused | Show the model, effort, saved turns and context usage in tokens and as a percentage of the usable window. |
 | `/quit` | allowed | Quit, like Ctrl-Q. |
 
-The footer shows the current model and effort. A command never reaches the
-model. Text that starts with `/` but does not name a command, such as
+The footer shows the current model and effort. The command text is never sent
+to the model. Text that starts with `/` but does not name a command, such as
 `/etc/hosts is wrong`, is sent as a normal message. A command that is refused
 or given unexpected arguments shows an error:
 
@@ -304,6 +305,10 @@ threshold, the notice says so, and the context is
 • Model set to gpt-6.2-astra
   The context (250,112 tokens) is over this model's compaction limit, so it is compacted before the next request
 ```
+
+`/compact` takes no arguments and does not add a turn. Esc or Ctrl-C can
+interrupt the summary request; the previous context stays in use if the
+request fails or is interrupted. See [context compaction](../concepts/context-compaction.md#when-compaction-runs).
 
 `/status` prints, for example:
 

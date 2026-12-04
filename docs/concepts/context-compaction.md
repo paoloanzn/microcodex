@@ -4,7 +4,7 @@ Every request carries the whole conversation (see
 [conversation state](conversation-state.md)), so a long session eventually
 gets close to the model's context window. **Compaction** then asks the model
 to summarize the older turns and replaces them with that summary. The newest
-turns stay word for word. This page explains when compaction runs, how it
+turns normally stay word for word. This page explains when compaction runs, how it
 picks the turns to summarize, and how it is saved.
 
 The work is split in two. `ContextCompactor` (`context-compaction.cpp`) is
@@ -68,6 +68,12 @@ tool output appended since then is only seen by the estimate.
 4. When a request fails with a context window error. This check is
    **forced**: it skips `needed()`, keeps no recent turns, and happens at most
    once per turn. The request is then retried.
+
+Between turns, the interactive [`/compact` command](../reference/cli.md#slash-commands)
+uses the same forced check. It summarizes all completed turns, even below the
+threshold or with automatic compaction off. It writes a checkpoint without
+adding a turn. If there are no turns since the last summary, it reports that
+there are no completed turns to compact and makes no request.
 
 ## Choosing the cut
 

@@ -131,8 +131,11 @@ public:
                                                                          std::size_t maximum_bytes) const;
     [[nodiscard]] std::size_t savedTurnCount() const;
 
-    // interrupt() is the only operation intended to be called from another
-    // thread while sendUserMessage() is running.
+    // Summarizes all completed turns without sending a user message. Like
+    // sendUserMessage(), this blocks and can be interrupted from another thread.
+    std::expected<void, std::string> compactConversation();
+
+    // Interrupts an active turn or manual compaction.
     void interrupt() noexcept;
 
     // Reset is rejected while a turn is active so conversation history is
@@ -177,6 +180,7 @@ private:
         std::string turn_state;
     };
 
+    std::expected<std::stop_token, std::string> beginOperation();
     std::expected<CodexApiResponse, std::string> requestWithToolExecution(std::stop_token stop_token,
                                                                           std::string_view turn_id,
                                                                           std::size_t& turn_start);

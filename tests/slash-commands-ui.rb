@@ -36,9 +36,15 @@ PTY.spawn(app) do |reader, writer, pid|
     sleep 0.1
   end
 
-  Timeout.timeout(5) do
-    sleep 0.02 until mutex.synchronize { output.include?("\x1b[?2004h") }
+  wait_for_text = lambda do |text|
+    Timeout.timeout(5) { sleep 0.02 until mutex.synchronize { output.include?(text) } }
   end
+  wait_for_text.call("\x1b[?2004h")
+
+  type.call("/compact extra\r")
+  wait_for_text.call("'/compact' takes no arguments")
+  type.call("/compact\r")
+  wait_for_text.call("There are no completed turns to compact")
 
   type.call("/st\r")          # Enter in the menu runs the selected /status.
   type.call("/eff\r")         # Opens the effort picker on the current "medium".
@@ -49,6 +55,8 @@ PTY.spawn(app) do |reader, writer, pid|
   # The mock holds the first reply, so the turn is still running here.
   Timeout.timeout(10) { sleep 0.02 until File.exist?(request_file(mock_dir, 1)) }
   type.call("/new\r")         # Rejected while a turn is running.
+  type.call("/compact\r")
+  wait_for_text.call("'/compact' is not available while a turn is running")
 
   # Enter is refused until the first turn has been collected, so retry it.
   type.call("second")
@@ -61,9 +69,7 @@ PTY.spawn(app) do |reader, writer, pid|
 
   sleep 0.5
   type.call("/status\r")
-  Timeout.timeout(5) do
-    sleep 0.02 until mutex.synchronize { output.include?("120,000 of 475,000 tokens (25.3%)") }
-  end
+  wait_for_text.call("120,000 of 475,000 tokens (25.3%)")
   type.call("/effort low\r")
   type.call("/model nope\r")  # Rejected: not in the models catalog.
   type.call("/mod\r")         # Opens the model picker on the current "gpt-6.2-sol".
@@ -71,6 +77,16 @@ PTY.spawn(app) do |reader, writer, pid|
   type.call("/new\r")
   type.call("third\r")
   Timeout.timeout(10) { sleep 0.02 until File.exist?(request_file(mock_dir, 3)) }
+
+  sleep 0.5
+  type.call("/compact\r")
+  Timeout.timeout(10) { sleep 0.02 until File.exist?(File.join(mock_dir, "interrupt-ready")) }
+  type.call("\x03")
+  wait_for_text.call("Context compaction interrupted")
+  type.call("/comp\r")        # Retry from the completion menu.
+  wait_for_text.call("Context compacted")
+  type.call("after compact\r")
+  Timeout.timeout(10) { sleep 0.02 until File.exist?(request_file(mock_dir, 6)) }
 
   sleep 0.5
   type.call("/quit\r")

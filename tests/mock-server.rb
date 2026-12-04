@@ -253,7 +253,7 @@ def validate_scenario!(scenario, request_number, payload)
     assert(input_text(payload) == "alpha t1op\nmiddle2D\nbottom3",
            "composer keybindings did not preserve the edited multiline prompt")
   when "slash-commands"
-    validate_coding_tools!(payload)
+    validate_coding_tools!(payload) unless [3, 4].include?(request_number)
     input = payload.fetch("input")
     case request_number
     when 0
@@ -268,12 +268,21 @@ def validate_scenario!(scenario, request_number, payload)
              "second turn did not keep the selected reasoning effort")
       assert(input.length == 3 && input.last.dig("content", 0, "text") == "second",
              "/new reset the conversation while a turn was running")
-    else
+    when 2
       assert(payload["model"] == "gpt-6.2-astra", "/model picker did not change the model to gpt-6.2-astra")
       assert(payload.dig("reasoning", "effort") == "low",
              "/effort low did not change the reasoning effort")
       assert(input.length == 1 && input_text(payload) == "third",
              "/new did not start a new conversation")
+    when 3, 4 # The first manual summary request is interrupted and retried by the user.
+      assert(payload.fetch("tools").empty? && payload.fetch("instructions").include?("Summarize the conversation"),
+             "/compact did not request a tool-free summary")
+      assert(input.map { |item| item.dig("content", 0, "text") } ==
+               ["third", "Command test reply", "Produce the conversation summary now."],
+             "/compact did not summarize exactly the completed conversation")
+    when 5
+      assert(input.length == 2 && input_text(payload) == "<conversation_summary>\nThird turn summary\n</conversation_summary>" &&
+               last_user_text(payload) == "after compact", "next turn did not use the manual summary")
     end
   when "model-resume"
     validate_coding_tools!(payload)
@@ -702,7 +711,9 @@ def response_for(scenario, request_number)
   when "invisible-paste-edited"
     [200, "OK", "text/event-stream", message_response("Edited paste received")]
   when "keybindings" then [200, "OK", "text/event-stream", message_response("Keys received")]
-  when "slash-commands" then [200, "OK", "text/event-stream", message_response("Command test reply", input_tokens: 120_000)]
+  when "slash-commands"
+    text = request_number == 4 ? "Third turn summary" : "Command test reply"
+    [200, "OK", "text/event-stream", message_response(text, input_tokens: 120_000)]
   when "model-resume" then [200, "OK", "text/event-stream", message_response("Resumed with the new model")]
   when "http-error"
     [429, "Too Many Requests", "application/json",
@@ -858,7 +869,7 @@ expected_requests = if scenario == "context-error-retry"
                     elsif scenario == "interrupt-retry"
                       2
                     elsif scenario == "slash-commands"
-                      3
+                      6
                     elsif scenario == "sub-agent"
                       5
                     elsif scenario == "tool-round-limit"
@@ -909,7 +920,7 @@ while request_number < expected_requests
       end
       validate_common!(request_line, headers, payload)
       validate_scenario!(scenario, request_number, payload)
-      if scenario == "interrupt-output" && request_number.zero?
+      if (scenario == "interrupt-output" && request_number.zero?) || (scenario == "slash-commands" && request_number == 3)
         socket.write(
           "HTTP/1.1 200 OK\r\n" \
           "Content-Type: text/event-stream\r\n" \
