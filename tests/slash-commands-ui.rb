@@ -1,10 +1,10 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# Drives the slash commands through the real terminal UI. The mock server
-# checks each request's model, reasoning effort and input, which makes the
-# effect of every command observable without parsing rendered screen output.
+# Drives the slash commands through the real terminal UI. Check /status in
+# the transcript; the mock server checks each request's model, effort and input.
 
+require "io/console"
 require "pty"
 require "timeout"
 
@@ -18,6 +18,7 @@ def request_file(mock_dir, number)
 end
 
 PTY.spawn(app) do |reader, writer, pid|
+  writer.winsize = [24, 100]
   output = +""
   mutex = Mutex.new
   drain = Thread.new do
@@ -59,6 +60,10 @@ PTY.spawn(app) do |reader, writer, pid|
   end
 
   sleep 0.5
+  type.call("/status\r")
+  Timeout.timeout(5) do
+    sleep 0.02 until mutex.synchronize { output.include?("120,000 of 475,000 tokens (25.3%)") }
+  end
   type.call("/effort low\r")
   type.call("/model nope\r")  # Rejected: not in the models catalog.
   type.call("/mod\r")         # Opens the model picker on the current "gpt-6.2-sol".
