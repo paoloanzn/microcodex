@@ -218,9 +218,9 @@ commands never names a specific one.
 
 The code is split in two:
 
-- `slash-command.cpp` holds the `SlashCommand` interface, the
-  `SlashCommandRegistry`, the effect types, and the built-in commands. It does
-  not include termbox or `ui.cpp`.
+- `slash-command.h` defines the `SlashCommand` interface, registry interface
+  and effect types. `slash-command.cpp` implements the registry and the
+  built-in commands. Neither depends on termbox or `ui.cpp`.
 - `ui.cpp` asks the registry for matches and effects, carries the effects
   out, and draws the menu and the picker.
 
@@ -278,6 +278,7 @@ prevent `mutable` members, global variables or I/O:
 | Effect | What the UI does |
 |---|---|
 | `ShowNotice{text}`, `ShowError{text}` | Adds a notice or error entry to the transcript. |
+| `SetComposerText{text}` | Replaces the editable input and places the cursor at the end without submitting. |
 | `ResetConversation` | The same as Ctrl-R. |
 | `Quit` | The same as Ctrl-Q. |
 | `OpenPicker{title, options, selected}` | Opens a picker. Each option holds a full command line, such as `/effort high`. |
@@ -353,12 +354,7 @@ visible. The footer shows their keys.
 
 ### Adding a command
 
-1. Write a `SlashCommand` subclass in `slash-command.cpp` that returns the
-   effects it needs.
-2. Add it to `makeBuiltinSlashCommands()`. The order there is the order of the
-   menu.
-3. Add it to the [slash commands table](../reference/cli.md#slash-commands).
-
-If the command needs something no effect can express, add an effect type to
-the `CommandEffect` variant and handle it in `applyCommandEffect()`. That is
-the only case that changes `ui.cpp`.
+Follow [Adding a slash command](../development/adding-a-slash-command.md) to
+implement, register and test a command. The guide shows when to reuse an
+existing effect such as `OpenPicker` and how to extend the UI when a command
+needs a new interaction.
