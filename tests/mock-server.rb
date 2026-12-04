@@ -283,6 +283,9 @@ def validate_scenario!(scenario, request_number, payload)
     when 5
       assert(input.length == 2 && input_text(payload) == "<conversation_summary>\nThird turn summary\n</conversation_summary>" &&
                last_user_text(payload) == "after compact", "next turn did not use the manual summary")
+    when 6
+      assert(input.length == 1 && input_text(payload) == "third again",
+             "/rewind did not drop the later turns and the summary that covered them")
     end
   when "model-resume"
     validate_coding_tools!(payload)
@@ -869,7 +872,7 @@ expected_requests = if scenario == "context-error-retry"
                     elsif scenario == "interrupt-retry"
                       2
                     elsif scenario == "slash-commands"
-                      6
+                      7
                     elsif scenario == "sub-agent"
                       5
                     elsif scenario == "tool-round-limit"

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
@@ -40,6 +41,12 @@ struct ResetConversation {};
 // Request a summary on the worker, without starting a user turn.
 struct CompactConversation {};
 
+// Go back to just before turn `turn` and put its user message in the
+// composer. Without a turn the UI opens a picker of recent user messages.
+struct RewindConversation {
+    std::optional<std::uint64_t> turn;
+};
+
 struct Quit {};
 
 // One choice in a picker. Choosing it runs `command` exactly as if the user
@@ -65,8 +72,8 @@ struct UpdateApi {
     std::function<std::expected<std::string, std::string>(CodexApi&)> apply;
 };
 
-using CommandEffect = std::variant<ShowNotice, ShowError, ResetConversation, CompactConversation, Quit, OpenPicker,
-                                   UpdateApi, SetComposerText>;
+using CommandEffect = std::variant<ShowNotice, ShowError, ResetConversation, CompactConversation, RewindConversation,
+                                   Quit, OpenPicker, UpdateApi, SetComposerText>;
 
 // The facts a command may read. The agent state belongs to the worker
 // thread during a turn, so `agent` is empty while one is running.

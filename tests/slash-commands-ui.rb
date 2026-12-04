@@ -88,6 +88,16 @@ PTY.spawn(app) do |reader, writer, pid|
   type.call("after compact\r")
   Timeout.timeout(10) { sleep 0.02 until File.exist?(request_file(mock_dir, 6)) }
 
+  # Rewind past the compaction: the picker opens on the newest message, Up
+  # selects "third", and Enter puts it back in the composer to edit.
+  sleep 0.5
+  type.call("/rewind 9\r")
+  wait_for_text.call("There is no saved turn 9")
+  type.call("/rewind\r")
+  type.call("\x1b[A\r")
+  type.call(" again\r")
+  Timeout.timeout(10) { sleep 0.02 until File.exist?(request_file(mock_dir, 7)) }
+
   sleep 0.5
   type.call("/quit\r")
   _, status = Timeout.timeout(5) { Process.wait2(pid) }

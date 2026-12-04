@@ -20,8 +20,8 @@ with mode `0600`. Creating a file never replaces an existing one.
 
 A file is a sequence of records. Each record is one JSON object on one line,
 followed by `\n`. A record, without its newline, is at most 16 MiB. The first
-record is always `conversation`. After it come `turn`, `checkpoint` and
-`model` records in the order they were written.
+record is always `conversation`. After it come `turn`, `checkpoint`,
+`model` and `rewind` records in the order they were written.
 
 This file has two turns and one compaction between them. It was produced by
 test T4.7, and the long path is shortened:
@@ -57,7 +57,7 @@ One terminal turn: completed or interrupted. A failed turn is never written.
 | Field | Type | Notes |
 |---|---|---|
 | `type` | string | `"turn"`. |
-| `number` | integer | 1 for the first turn, then increasing by exactly 1. |
+| `number` | integer | 1 for the first turn, then one more than the last turn still in effect. That is the previous turn, or the `to_turn` of a `rewind` record written after it. |
 | `id` | string | A random UUID for this turn. |
 | `items` | array | The turn's response items, in order, exactly as they were sent or received. Never empty. |
 
@@ -73,13 +73,14 @@ Written by each [context compaction](../concepts/context-compaction.md).
 | Field | Type | Notes |
 |---|---|---|
 | `type` | string | `"checkpoint"`. |
-| `generation` | integer | 1 for the first checkpoint, then increasing by exactly 1. |
-| `through_turn` | integer | Number of the last turn written before this checkpoint. |
+| `generation` | integer | 1 for the first checkpoint, then increasing by exactly 1, also across `rewind` records. |
+| `through_turn` | integer | Number of the last turn in effect when this checkpoint was written. |
 | `keep_from_turn` | integer | First turn the model still sees word for word. At least 1 and at most `through_turn + 1`, which means no turn is kept. |
 | `summary` | string | The model's summary of everything before `keep_from_turn`. Not empty. |
 
-Only the last checkpoint in a file is used. Earlier ones stay as a record of
-previous compactions.
+Only the last checkpoint in effect is used. Earlier ones stay as a record of
+previous compactions. A `rewind` record to a turn before `through_turn`
+takes the checkpoint out of effect, and the one before it applies again.
 
 ### `model`
 
@@ -99,6 +100,23 @@ stays the same.
 `resume` uses the model of the last `model` record, or the metadata's `model`
 when there is none. `list` still shows the metadata's `model`.
 
+### `rewind`
+
+Written by [`/rewind`](cli.md#slash-commands). Every turn after `to_turn`
+stays in the file, but no longer counts: `resume` does not send it to the
+model, `show` does not print it, and the next turn is numbered
+`to_turn + 1`. Checkpoints with a `through_turn` after `to_turn` stop
+counting too. `model` records are not undone.
+
+```json
+{"type":"rewind","to_turn":1}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `type` | string | `"rewind"`. |
+| `to_turn` | integer | Last turn still in effect. `0` drops every turn. At most the number of the last turn in effect. |
+
 ## Rules
 
 `ConversationFile::resume()` checks every record and refuses a file that
@@ -112,10 +130,11 @@ breaks a rule. `resume` and `show` then print an error and exit with status 1.
 | The first record is a `conversation` record. | Usually `Missing JSON member 'version'`, because the metadata fields are read before the type is checked. A record with every metadata field but another `type` gives `Conversation file does not begin with metadata`. |
 | The version is 1. | `Unsupported conversation file version N` |
 | There is only one `conversation` record. | `Conversation contains more than one metadata record` |
-| Turn numbers go 1, 2, 3, … with no gaps. | `Conversation turn numbers are not consecutive` |
-| Each checkpoint's generation is one more than the previous one, and its `through_turn` is the last turn written before it. | `Compaction checkpoints are inconsistent` |
+| Turn numbers go 1, 2, 3, … with no gaps, counting from a rewind's `to_turn` after a `rewind` record. | `Conversation turn numbers are not consecutive` |
+| Each checkpoint's generation is one more than the previous one, and its `through_turn` is the last turn in effect before it. | `Compaction checkpoints are inconsistent` |
 | `keep_from_turn` is between 1 and `through_turn + 1`. | `Compaction checkpoint has an invalid retained turn` |
 | A `model` record names a model. | `Model record has an empty model` |
+| A `rewind` record's `to_turn` is at most the last turn in effect. | `Rewind record names a turn that was never saved` |
 | Every turn has at least one item. | `Saved turn contains no response items` |
 | No record is larger than 16 MiB. | `Conversation record exceeds the size limit` |
 | Every `type` is known. | `Unknown conversation record type 'NAME'` |
@@ -133,7 +152,8 @@ same process then fails with `Conversation is not open for writing`. Resume
 the conversation from a new process to continue.
 
 Nothing ever rewrites or deletes earlier records. Compaction only adds a
-checkpoint, and `/model` only adds a `model` record.
+checkpoint, `/model` only adds a `model` record, and `/rewind` only adds a
+`rewind` record.
 
 ## Damaged files
 

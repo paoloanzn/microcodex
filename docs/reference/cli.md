@@ -278,6 +278,8 @@ command, so `/st` followed by Enter runs `/status`.
 | `/effort` | refused | Open a picker of the effort values, with the current one selected. |
 | `/effort LEVEL` | refused | Set the effort for the following turns. `LEVEL` is one of the [effort values](#prompt-and-interactive-session). |
 | `/compact` | refused | Summarize all completed turns now, even when automatic compaction is off. The saved transcript is unchanged. |
+| `/rewind` | refused | Open a picker of recent user messages, with the newest one selected. |
+| `/rewind TURN` | refused | Drop turn `TURN` and every later turn, and put that turn's message in the composer to edit and send again. |
 | `/new` | refused | Start a new conversation, like Ctrl-R. |
 | `/status` | refused | Show the model, effort, saved turns and context usage in tokens and as a percentage of the usable window. |
 | `/quit` | allowed | Quit, like Ctrl-Q. |
@@ -309,6 +311,14 @@ threshold, the notice says so, and the context is
 `/compact` takes no arguments and does not add a turn. Esc or Ctrl-C can
 interrupt the summary request; the previous context stays in use if the
 request fails or is interrupted. See [context compaction](../concepts/context-compaction.md#when-compaction-runs).
+
+`/rewind` changes only the conversation: files that tools changed stay as
+they are. It appends a [`rewind` record](conversation-files.md#rewind) to the
+conversation file, so `resume` and `show` also skip the dropped turns, which
+stay in the file. Rewinding to a turn that compaction summarized brings it
+back word for word, and the summary is dropped. The conversation keeps its
+ID, so the prompt cache stays in use. A model chosen with `/model` stays
+in use after a rewind.
 
 `/status` prints, for example:
 

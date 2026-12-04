@@ -135,6 +135,11 @@ public:
     // sendUserMessage(), this blocks and can be interrupted from another thread.
     std::expected<void, std::string> compactConversation();
 
+    // Drops turn `turn` and every later turn, so the next message becomes
+    // turn `turn` again. Returns that turn's user message for editing.
+    // Rejected while a turn is running.
+    std::expected<std::string, std::string> rewindConversation(std::uint64_t turn);
+
     // Interrupts an active turn or manual compaction.
     void interrupt() noexcept;
 
@@ -181,6 +186,7 @@ private:
     };
 
     std::expected<std::stop_token, std::string> beginOperation();
+    void installResumed(ResumedConversation resumed, ConversationFile file);
     std::expected<CodexApiResponse, std::string> requestWithToolExecution(std::stop_token stop_token,
                                                                           std::string_view turn_id,
                                                                           std::size_t& turn_start);
