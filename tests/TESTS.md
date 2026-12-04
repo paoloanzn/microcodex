@@ -42,6 +42,11 @@ text, an HTTP error, and a complete two-request tool loop in which the model
 asks the real `write` tool to change the test working directory. This verifies
 the CLI, credential loading, request construction, SSE handling, tool
 execution, transcript replay, and final output together.
+`tests/009-transient-errors.sh` exercises retry behavior. The fixture closes a
+socket before sending headers or partway through a declared response body,
+and can return HTTP 503 on selected attempts. The tests check the retry
+delays, compare the requests sent after a tool call, and verify that recovery
+leaves one clean saved turn.
 The tool cases also verify that bash sees exports loaded from the user's shell
 startup file. PTY-driven interruption cases exercise the real termbox UI and
 prove that both partial assistant output and interrupted function calls are

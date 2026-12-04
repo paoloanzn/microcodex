@@ -117,6 +117,16 @@ The response is a server-sent event stream. The idle timeout
 (`idle_timeout_seconds`, 300) ends a stream whose average speed stays below
 one byte per second for that many seconds. There is no total time limit.
 
+If a connection fails before the request produces text or a complete output
+item, MicroCodex retries transient errors (such as DNS failures, timeouts,
+connection drops, and HTTP 500, 502, 503 or 504). It waits 1, 2 and 4 seconds
+before retrying, then reports the last error if all four attempts fail. An
+interrupt cancels the wait. Only the current request is repeated: earlier
+tools do not run again, and a successful retry adds no error or extra user
+message to the conversation. Once output has started, a transport failure
+keeps the partial reply for manual continuation. HTTP 4xx responses and
+terminal stream errors do not trigger this backoff.
+
 ### Streaming the reply
 
 `consumeSse()` splits the body into lines and collects `data:` fields until a

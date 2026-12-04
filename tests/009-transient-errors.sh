@@ -1,14 +1,12 @@
 #!/bin/sh
 
-# Remote/transport failures are resumable, never retried: the turn keeps its
-# partial output, gains a <turn_aborted> marker, is saved, and the user can
-# continue from there with "continue". 4xx responses and terminal stream
-# verdicts stay transactional.
+# A transient failure can retry the same sampling request until it has output.
+# Once retries are exhausted or output has started, the turn remains resumable.
 
 remote_home=$TEST_WORKDIR/remote-home
 write_test_credentials "$remote_home" || exit 1
 
-expect_process "T9.1: an HTTP 503 aborts the turn instead of retrying" 1 \
+expect_process "T9.1: persistent HTTP 503 aborts the turn after three retries" 1 \
     run_with_mock remote-503 env CODEX_HOME="$remote_home" PATH="$TEST_BIN_DIR:$PATH" \
         microcodex --model test-model Trigger remote failure <<'STDOUT' 3<<'STDERR'
 STDOUT
@@ -73,5 +71,30 @@ STDERR
 # shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
 expect_process "T9.8: the transactional stream failure saves no aborted turn" 0 \
     sh -c '! grep -q "<turn_aborted>" "$0"/conversations/*.jsonl' "$stream_home" <<'STDOUT' 3<<'STDERR'
+STDOUT
+STDERR
+
+retry_home=$TEST_WORKDIR/retry-home
+write_test_credentials "$retry_home" || exit 1
+# The real write tool refuses to overwrite an existing file.
+retry_project=$TEST_WORKDIR/retry-project
+mkdir -p "$retry_project" || exit 1
+case_cwd=$retry_project expect_process "T9.9: a dropped connection and a 503 recover without rerunning the tool" 0 \
+    run_with_mock tool-write-retry env CODEX_HOME="$retry_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex Create the requested file <<'STDOUT' 3<<'STDERR'
+Created result.txt
+STDOUT
+
+[tool write] {"path":"result.txt","content":"made by tool\n"}
+[tool write completed] Created result.txt
+STDERR
+
+# shellcheck disable=SC2016 # Ruby evaluates the JSONL records.
+expect_process "T9.10: recovery saves one clean turn with a single tool call and output" 0 \
+    "$RUBY" -rjson -e 'turns = ARGF.each_line.map { |line| JSON.parse(line) }.select { |r| r["type"] == "turn" }
+        abort unless turns.size == 1
+        items = turns.first.fetch("items")
+        abort unless items.map { |i| i["role"] || i["type"] } == %w[user function_call function_call_output assistant]' \
+        "$retry_home"/conversations/*.jsonl <<'STDOUT' 3<<'STDERR'
 STDOUT
 STDERR

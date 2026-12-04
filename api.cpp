@@ -150,8 +150,6 @@ bool isToolRoundLimitError(const std::string_view error) { return error == tool_
 // terminal stream verdicts stay transactional.
 bool isTransportFailureError(const std::string_view error) { return error.starts_with("HTTP request failed: "); }
 
-bool isServerErrorStatus(const long status) { return status >= 500 && status < 600; }
-
 bool isRemoteFailureError(const std::string_view error) {
     return isTransportFailureError(error) || error.starts_with("Codex API returned HTTP 5");
 }
@@ -433,6 +431,23 @@ std::string responseErrorMessage(const std::string_view body, const long status)
         return prefix + ": " + *detail;
     }
     return prefix;
+}
+
+std::expected<void, microcodex::HttpError> receiveModelStream(const microcodex::HttpRequest& request,
+                                                              StreamState& state) {
+    auto response = microcodex::performHttpRequest(request, receiveResponseBody, receiveResponseHeader, &state);
+    if (!response) return std::unexpected(std::move(response.error()));
+    const long status = response->status;
+    if (status < 200 || status >= 300) {
+        return std::unexpected(
+            microcodex::HttpError{.message = responseErrorMessage(response->body, status),
+                                  .retryable = status == 500 || status == 502 || status == 503 || status == 504});
+    }
+    auto final_event = finishSse(state);
+    if (!final_event) return std::unexpected(microcodex::HttpError{.message = std::move(final_event.error())});
+    if (!state.completed)
+        return std::unexpected(microcodex::HttpError{.message = "Codex stream closed before response.completed"});
+    return {};
 }
 
 // sendUserMessage() installs one stop source for the lifetime of a turn.
@@ -1411,67 +1426,39 @@ std::expected<CodexApi::ModelResponse, std::string> CodexApi::performRequest(con
     if (!config_.account_id.empty()) headers.push_back("ChatGPT-Account-ID: " + config_.account_id);
     if (emit_events && !turn_state_.empty()) headers.push_back("x-codex-turn-state: " + turn_state_);
 
-    StreamState state;
-    state.turn_id = std::string(turn_id);
-    state.events = emit_events ? events_ : nullptr;
-    auto response = performHttpRequest(
-        {
-            .method = HttpMethod::Post,
-            .url = config_.endpoint,
-            .headers = headers,
-            .body = request_body,
-            .idle_timeout_seconds = config_.idle_timeout_seconds,
-            .total_timeout_seconds = 0,
-            .maximum_response_bytes = std::size_t{64} * 1024,
-            .stop_token = stop_token,
-        },
-        receiveResponseBody, receiveResponseHeader, &state);
-    if (!response) {
-        const bool interrupted = stop_token.stop_requested();
-        const bool usage_limited = isTurnUsageLimitError(response.error());
-        const bool transport_failed = isTransportFailureError(response.error());
-        if ((interrupted || usage_limited || transport_failed) && partial_response != nullptr) {
-            // Cancellation, response limits, and transport failures are
-            // resumable: preserve all complete items and streamed text
-            // received before termination.
-            *partial_response = ModelResponse{
-                .response = std::move(state.response),
-                .output_items = std::move(state.output_items),
-                .turn_state = std::move(state.turn_state),
-            };
-        }
-        if (interrupted) {
-            return std::unexpected(std::string(interrupted_message));
-        }
-        return std::unexpected(response.error());
-    }
-    if (response->status < 200 || response->status >= 300) {
-        if (isServerErrorStatus(response->status) && partial_response != nullptr) {
-            // Remote 5xx failures are resumable like interruptions: keep
-            // whatever the model produced before the failure so the next
-            // turn can continue from it.
-            *partial_response = ModelResponse{
-                .response = std::move(state.response),
-                .output_items = std::move(state.output_items),
-                .turn_state = std::move(state.turn_state),
-            };
-        }
-        return std::unexpected(responseErrorMessage(response->body, response->status));
-    }
-
-    auto final_event = finishSse(state);
-    if (!final_event) {
-        return std::unexpected(final_event.error());
-    }
-    if (!state.completed) {
-        return std::unexpected("Codex stream closed before response.completed");
-    }
-
-    return ModelResponse{
-        .response = std::move(state.response),
-        .output_items = std::move(state.output_items),
-        .turn_state = std::move(state.turn_state),
+    const HttpRequest request{
+        .method = HttpMethod::Post,
+        .url = config_.endpoint,
+        .headers = headers,
+        .body = request_body,
+        .idle_timeout_seconds = config_.idle_timeout_seconds,
+        .total_timeout_seconds = 0,
+        .maximum_response_bytes = std::size_t{64} * 1024,
+        .stop_token = stop_token,
     };
+    constexpr unsigned maximum_retries = 3;
+    for (unsigned attempt = 0;; ++attempt) {
+        if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
+        StreamState state{.turn_id = std::string(turn_id), .events = emit_events ? events_ : nullptr};
+        auto received = receiveModelStream(request, state);
+        // Retry this sampling round, never the tools that produced its input.
+        // Once the stream has produced text or items we cannot replay it transparently.
+        if (!received && received.error().retryable && attempt < maximum_retries && state.response.text.empty() &&
+            state.output_items.empty() && !state.completed) {
+            std::mutex mutex;
+            std::unique_lock lock(mutex);
+            std::condition_variable_any wake;
+            wake.wait_for(lock, stop_token, std::chrono::seconds(1U << attempt), [] { return false; });
+            continue;
+        }
+        ModelResponse result{.response = std::move(state.response),
+                             .output_items = std::move(state.output_items),
+                             .turn_state = std::move(state.turn_state)};
+        if (received) return result;
+        if (partial_response != nullptr) *partial_response = std::move(result);
+        if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
+        return std::unexpected(std::move(received.error().message));
+    }
 }
 
 std::expected<std::string, std::string> CodexApi::requestSummary(const std::span<const std::string> items,

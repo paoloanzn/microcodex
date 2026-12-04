@@ -70,3 +70,16 @@ expect_process "T12.2: serve interrupts a turn from stdin and continues the conv
 {"event":"turn_completed","turn":"ID","text":"Continued partial answer"}
 STDOUT
 STDERR
+
+mock_dir=$TEST_WORKDIR/mock-$((tests_run + 2))
+log=$TEST_WORKDIR/serve-backoff.log
+expect_process "T12.3: interrupt during retry backoff ends the same turn" 0 \
+    run_with_mock interrupt-retry env CODEX_HOME="$serve_home" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -c "$serve_session" serve-session "$log" \
+        '{"op":"send","text":"Interrupt the retry"}' "$mock_dir/interrupt-ready ready" \
+        '{"op":"interrupt"}' "$log turn_interrupted" <<'STDOUT' 3<<'STDERR'
+{"event":"conversation","id":"ID"}
+{"event":"turn_started","turn":"ID"}
+{"event":"turn_interrupted","turn":"ID","reason":"Codex turn was interrupted"}
+STDOUT
+STDERR

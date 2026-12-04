@@ -34,14 +34,19 @@ struct HttpResponse {
     std::string body;
 };
 
+struct HttpError {
+    std::string message;
+    bool retryable = false;
+};
+
 using HttpDataHandler = std::expected<void, std::string> (*)(std::string_view data, void* user_data);
 
 // Performs one synchronous request. Callers may consume body and header
 // chunks as they arrive; a bounded body copy is retained for errors and
 // non-streaming responses.
-std::expected<HttpResponse, std::string> performHttpRequest(const HttpRequest& request,
-                                                            HttpDataHandler body_handler = nullptr,
-                                                            HttpDataHandler header_handler = nullptr,
-                                                            void* user_data = nullptr);
+std::expected<HttpResponse, HttpError> performHttpRequest(const HttpRequest& request,
+                                                          HttpDataHandler body_handler = nullptr,
+                                                          HttpDataHandler header_handler = nullptr,
+                                                          void* user_data = nullptr);
 
 }  // namespace microcodex

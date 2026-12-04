@@ -108,23 +108,41 @@ int transferProgress(void* user_data, curl_off_t /*unused*/, curl_off_t /*unused
     return state.request.stop_token.stop_requested() ? 1 : 0;
 }
 
+// Do not retry configuration, certificate, or callback errors. Use the curl
+// result, not the platform-dependent diagnostic text.
+bool isTransientTransferError(const CURLcode code) {
+    switch (code) {
+        case CURLE_COULDNT_RESOLVE_PROXY:
+        case CURLE_COULDNT_RESOLVE_HOST:
+        case CURLE_COULDNT_CONNECT:
+        case CURLE_OPERATION_TIMEDOUT:
+        case CURLE_SEND_ERROR:
+        case CURLE_RECV_ERROR:
+        case CURLE_GOT_NOTHING:
+        case CURLE_PARTIAL_FILE:
+        case CURLE_HTTP2:
+        case CURLE_HTTP2_STREAM: return true;
+        default: return false;
+    }
+}
+
 }  // namespace
 
-std::expected<HttpResponse, std::string> performHttpRequest(const HttpRequest& request,
-                                                            const HttpDataHandler body_handler,
-                                                            const HttpDataHandler header_handler, void* user_data) {
+std::expected<HttpResponse, HttpError> performHttpRequest(const HttpRequest& request,
+                                                          const HttpDataHandler body_handler,
+                                                          const HttpDataHandler header_handler, void* user_data) {
     static const CURLcode curl_initialization = curl_global_init(CURL_GLOBAL_DEFAULT);
     if (curl_initialization != CURLE_OK) {
-        return std::unexpected(std::string("Could not initialize HTTP client: ") +
-                               curl_easy_strerror(curl_initialization));
+        return std::unexpected(HttpError{.message = std::string("Could not initialize HTTP client: ") +
+                                                    curl_easy_strerror(curl_initialization)});
     }
 
     std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), &curl_easy_cleanup);
-    if (!curl) return std::unexpected("Could not create HTTP request");
+    if (!curl) return std::unexpected(HttpError{.message = "Could not create HTTP request"});
 
     CurlHeaders headers;
     for (const std::string& header : request.headers) {
-        if (!headers.append(header)) return std::unexpected("Could not allocate HTTP headers");
+        if (!headers.append(header)) return std::unexpected(HttpError{.message = "Could not allocate HTTP headers"});
     }
 
     RequestState state{
@@ -148,35 +166,38 @@ std::expected<HttpResponse, std::string> performHttpRequest(const HttpRequest& r
         !set_option(CURLOPT_NOPROGRESS, 0L) || !set_option(CURLOPT_ERRORBUFFER, curl_error.data()) ||
         !set_option(CURLOPT_USERAGENT, "microcodex") || !set_option(CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS) ||
         !set_option(CURLOPT_NOSIGNAL, 1L)) {
-        return std::unexpected("Could not configure HTTP request");
+        return std::unexpected(HttpError{.message = "Could not configure HTTP request"});
     }
 
     if (request.method == HttpMethod::Post &&
         (!set_option(CURLOPT_POST, 1L) || !set_option(CURLOPT_POSTFIELDS, request.body.data()) ||
          !set_option(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size())))) {
-        return std::unexpected("Could not configure HTTP request body");
+        return std::unexpected(HttpError{.message = "Could not configure HTTP request body"});
     }
     if (request.method == HttpMethod::Get && !set_option(CURLOPT_HTTPGET, 1L)) {
-        return std::unexpected("Could not configure HTTP GET request");
+        return std::unexpected(HttpError{.message = "Could not configure HTTP GET request"});
     }
     if (request.idle_timeout_seconds > 0 && (!set_option(CURLOPT_LOW_SPEED_LIMIT, 1L) ||
                                              !set_option(CURLOPT_LOW_SPEED_TIME, request.idle_timeout_seconds))) {
-        return std::unexpected("Could not configure HTTP idle timeout");
+        return std::unexpected(HttpError{.message = "Could not configure HTTP idle timeout"});
     }
     if (request.total_timeout_seconds > 0 && !set_option(CURLOPT_TIMEOUT, request.total_timeout_seconds)) {
-        return std::unexpected("Could not configure HTTP timeout");
+        return std::unexpected(HttpError{.message = "Could not configure HTTP timeout"});
     }
 
     const CURLcode result = curl_easy_perform(curl.get());
     long status = 0;
     curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status);
 
-    if (request.stop_token.stop_requested()) return std::unexpected("HTTP request interrupted");
-    if (!state.error.empty()) return std::unexpected(std::move(state.error));
+    if (request.stop_token.stop_requested()) return std::unexpected(HttpError{.message = "HTTP request interrupted"});
+    if (!state.error.empty()) return std::unexpected(HttpError{.message = std::move(state.error)});
     if (result != CURLE_OK) {
         const std::string detail =
             curl_error[0] != '\0' ? std::string(curl_error.data()) : std::string(curl_easy_strerror(result));
-        return std::unexpected("HTTP request failed: " + detail);
+        // A truncated error body (e.g. HTTP 401) is not evidence that the
+        // request itself can succeed on retry.
+        const bool retryable = (status == 0 || (status >= 200 && status < 300)) && isTransientTransferError(result);
+        return std::unexpected(HttpError{.message = "HTTP request failed: " + detail, .retryable = retryable});
     }
     return HttpResponse{.status = status, .body = std::move(state.body)};
 }

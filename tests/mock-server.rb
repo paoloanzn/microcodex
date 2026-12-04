@@ -225,7 +225,7 @@ def validate_scenario!(scenario, request_number, payload)
              .match?(note.to_s), "the cut AGENTS.override.md has no truncation note")
   when "http-error"
     validate_coding_tools!(payload)
-  when "remote-503"
+  when "remote-503", "interrupt-retry"
     validate_coding_tools!(payload)
   when "remote-continue"
     validate_coding_tools!(payload)
@@ -283,7 +283,7 @@ def validate_scenario!(scenario, request_number, payload)
            "resumed request did not replay the turns before the model change")
     assert(input.last.dig("content", 0, "text") == "After the switch",
            "resumed request did not append the new user message")
-  when "tool-write"
+  when "tool-write", "tool-write-retry"
     validate_coding_tools!(payload)
     if request_number.zero?
       assert(input_text(payload) == "Create the requested file",
@@ -679,6 +679,10 @@ def round_limit_call_response(request_number)
   )
 end
 
+def service_unavailable
+  [503, "Service Unavailable", "application/json", JSON.generate(error: {message: "service unavailable"})]
+end
+
 def response_for(scenario, request_number)
   case scenario
   when "sub-agent" then [200, "OK", "text/event-stream", sub_agent_response(request_number)]
@@ -703,9 +707,7 @@ def response_for(scenario, request_number)
   when "http-error"
     [429, "Too Many Requests", "application/json",
      JSON.generate(error: {message: "rate limited"})]
-  when "remote-503"
-    [503, "Service Unavailable", "application/json",
-     JSON.generate(error: {message: "service unavailable"})]
+  when "remote-503", "interrupt-retry" then service_unavailable
   when "remote-continue"
     [200, "OK", "text/event-stream", message_response("Continued after remote failure")]
   when "stream-error"
@@ -714,13 +716,11 @@ def response_for(scenario, request_number)
        {type: "response.output_text.delta", delta: "doomed\n"},
        {type: "response.failed", response: {error: {message: "boom"}}}
      )]
-  when "stream-drop"
-    # The connection drops mid-stream after partial text: the client must
-    # treat this as a transport failure, preserve the partial text, mark the
-    # turn aborted, and return control without retrying.
-    [200, "OK", "text/event-stream",
-     message_response("unreachable")]
-  when "tool-write"
+  when "tool-write", "tool-write-retry"
+    if scenario == "tool-write-retry"
+      return nil if request_number == 1 # Close the socket before sending any headers.
+      return service_unavailable if request_number == 2
+    end
     [200, "OK", "text/event-stream",
      request_number.zero? ? tool_call_response : tool_final_response]
   when "tool-edit"
@@ -853,8 +853,10 @@ abort "usage: mock-server.rb SCENARIO PORT_FILE REQUEST_DIR" unless ARGV.length 
 scenario, port_file, request_directory = ARGV
 expected_requests = if scenario == "context-error-retry"
                       3
-                    elsif %w[stream-drop stream-error remote-503 remote-continue].include?(scenario)
-                      1
+                    elsif %w[remote-503 tool-write-retry].include?(scenario)
+                      4
+                    elsif scenario == "interrupt-retry"
+                      2
                     elsif scenario == "slash-commands"
                       3
                     elsif scenario == "sub-agent"
@@ -872,6 +874,7 @@ server = TCPServer.new("127.0.0.1", 0)
 File.write(port_file, "#{server.addr[1]}\n")
 
 request_number = 0
+last_attempt_at = nil
 models_requested = false
 while request_number < expected_requests
   socket = nil
@@ -891,8 +894,19 @@ while request_number < expected_requests
         next
       end
 
-      File.binwrite(File.join(request_directory, "request-#{request_number + 1}.txt"),
-                    "#{request_line}\r\n#{headers.inspect}\r\n\r\n#{body}")
+      record = "#{request_line}\r\n#{headers.inspect}\r\n\r\n#{body}"
+      File.binwrite(File.join(request_directory, "request-#{request_number + 1}.txt"), record)
+      if scenario == "tool-write-retry" && request_number >= 2
+        assert(record.b == File.binread(File.join(request_directory, "request-2.txt")),
+               "retry changed the post-tool request")
+      elsif scenario == "remote-503"
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        if last_attempt_at
+          # Lower bounds only, so slow CI workers are not penalized.
+          assert(now - last_attempt_at >= (2**(request_number - 1)) - 0.05, "retry arrived too soon")
+        end
+        last_attempt_at = now
+      end
       validate_common!(request_line, headers, payload)
       validate_scenario!(scenario, request_number, payload)
       if scenario == "interrupt-output" && request_number.zero?
@@ -928,8 +942,11 @@ while request_number < expected_requests
         # Keep the first slash-command turn running long enough for the UI
         # test to try a command that is unavailable during a turn.
         sleep 1 if scenario == "slash-commands" && request_number.zero?
-        send_response(socket, *response_for(scenario, request_number))
-        if scenario == "interrupt-tool" && request_number.zero?
+        reply = response_for(scenario, request_number)
+        send_response(socket, *reply) if reply
+        if scenario == "interrupt-retry" && request_number == 1
+          File.write(File.join(request_directory, "interrupt-ready"), "ready\n")
+        elsif scenario == "interrupt-tool" && request_number.zero?
           sleep 0.1
           File.write(File.join(request_directory, "interrupt-ready"), "ready\n")
         elsif scenario == "incomplete-output" && request_number.zero?
