@@ -25,16 +25,6 @@ bool doesFileExist(const std::string& path) {
     return !!file;
 }
 
-std::vector<std::size_t> findMatches(const std::string& target, const std::string_view substring) {
-    std::vector<std::size_t> matches;
-    std::size_t position = target.find(substring);
-    while (position != std::string::npos) {
-        matches.push_back(position);
-        position = target.find(substring, position + substring.size());
-    }
-    return matches;
-}
-
 struct Line {
     std::size_t begin;
     std::size_t end;
@@ -192,15 +182,12 @@ std::expected<EditResult, std::string> edit(const std::string& path, const std::
         return std::unexpected(file_content.error());
     }
 
-    std::vector<std::size_t> matches = findMatches(*file_content, old_content);
-    if (matches.empty()) {
+    std::size_t match = file_content->find(old_content);
+    if (match == std::string::npos) {
         return std::unexpected("Content not found");
     }
-    if (!replace_all && matches.size() != 1) {
+    if (!replace_all && file_content->find(old_content, match + old_content.size()) != std::string::npos) {
         return std::unexpected("Content occurs more than once; use replace_all to replace every occurrence");
-    }
-    if (!replace_all) {
-        matches.resize(1);
     }
 
     // Build the result from left to right. Besides being easier to follow
@@ -210,12 +197,13 @@ std::expected<EditResult, std::string> edit(const std::string& path, const std::
     content.reserve(file_content->size());
     std::vector<std::pair<std::size_t, std::size_t>> positions;
     std::size_t cursor = 0;
-    for (const std::size_t match : matches) {
+    while (match != std::string::npos) {
         content.append(*file_content, cursor, match - cursor);
-        const std::size_t new_position = content.size();
+        positions.emplace_back(match, content.size());
         content.append(new_content);
-        positions.emplace_back(match, new_position);
         cursor = match + old_content.size();
+        if (!replace_all) break;
+        match = file_content->find(old_content, cursor);
     }
     content.append(std::string_view(*file_content).substr(cursor));
 
