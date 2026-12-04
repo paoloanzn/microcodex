@@ -66,6 +66,7 @@ constexpr std::size_t maximum_overlay_rows = 10;
 // attribute size from 16 to 32 bits just for true color.
 constexpr uintattr_t surface_background = 236;
 constexpr uintattr_t muted_foreground = 245;
+constexpr uintattr_t question_foreground = 117;
 constexpr uintattr_t faint_foreground = 240;
 constexpr uintattr_t success_foreground = 10;
 constexpr uintattr_t error_foreground = 9;
@@ -101,6 +102,16 @@ struct UiEntry {
     std::shared_ptr<const microcodex::EditResult> edit;
 };
 
+// The ask_user_question panel. It walks through the questions one at a time;
+// row options.size() is the "Other" row, which takes typed text.
+struct OpenQuestions {
+    std::vector<microcodex::UserQuestion> questions;
+    std::vector<std::string> answers;
+    std::vector<bool> checked;
+    std::string other;
+    std::size_t selected = 0;
+};
+
 struct UiState {
     std::deque<UiEntry> transcript;
     std::vector<std::pair<std::string, std::string>> pending_pastes;
@@ -111,6 +122,11 @@ struct UiState {
     std::string active_effort;
     // The open slash-command picker. While it is set it takes the keys.
     std::optional<microcodex::OpenPicker> picker;
+    // The questions of the running turn's last ask_user_question call. They
+    // open in `question` when the turn ends.
+    std::vector<microcodex::UserQuestion> asked_questions;
+    // The open ask_user_question panel. While it is set it takes the keys.
+    std::optional<OpenQuestions> question;
     // Selected row of the command menu. The menu's entries are not stored:
     // they are recomputed from `input`, so they always match the composer.
     std::size_t command_selection = 0;
@@ -387,6 +403,11 @@ void applyEvent(UiState& state, const microcodex::CodexEvent& event) {
             break;
 
         case CodexEventType::ToolStarted:
+            if (event.tool_name == "ask_user_question") {
+                if (auto questions = microcodex::parseUserQuestions(event.text)) {
+                    state.asked_questions = std::move(*questions);
+                }
+            }
             addEntry(state, {
                                 .kind = EntryKind::Tool,
                                 .turn_id = event.turn_id,
@@ -859,6 +880,16 @@ std::string toolInvocation(const UiEntry& entry) {
     if (entry.text.empty()) {
         return entry.title;
     }
+    if (entry.title == "ask_user_question") {
+        if (auto questions = microcodex::parseUserQuestions(entry.text)) {
+            std::string asked = "Asked: ";
+            for (const microcodex::UserQuestion& question : *questions) {
+                if (&question != &questions->front()) asked += " · ";
+                asked += question.question;
+            }
+            return asked;
+        }
+    }
     return entry.title + '(' + entry.text + ')';
 }
 
@@ -1136,6 +1167,7 @@ enum class Overlay : std::uint8_t {
     None,
     CommandMenu,
     Picker,
+    Question,
 };
 
 StyledLine footerLine(const UiState& state, const bool turn_active, const Overlay overlay) {
@@ -1152,6 +1184,10 @@ StyledLine footerLine(const UiState& state, const bool turn_active, const Overla
         keys = "↑ / ↓ select   tab complete   enter run";
     } else if (overlay == Overlay::Picker) {
         keys = "↑ / ↓ select   enter choose   esc close";
+    } else if (overlay == Overlay::Question && state.question) {
+        const bool multi = state.question->questions[state.question->answers.size()].multi_select;
+        keys = multi ? "↑ / ↓ select   space toggle   enter confirm   type for other   esc dismiss"
+                     : "↑ / ↓ select   enter choose   type for other   esc dismiss";
     }
     appendSpan(line, keys, muted_foreground | TB_DIM);
     if (state.scroll != 0) {
@@ -1196,9 +1232,45 @@ void appendOverlayRow(std::vector<StyledLine>& lines, const bool selected, const
     lines.push_back(std::move(line));
 }
 
-// The open picker, or the commands matching the composer input. Rows past
-// the terminal width are cut by drawLine().
+// The question being answered, its options and the "Other" row.
+std::vector<StyledLine> questionLines(const OpenQuestions& open) {
+    std::vector<StyledLine> lines;
+    const microcodex::UserQuestion& question = open.questions[open.answers.size()];
+    StyledLine text;
+    if (!question.header.empty()) appendSpan(text, "  [" + question.header + "]", question_foreground | TB_BOLD);
+    appendSpan(text, "  " + question.question, TB_DEFAULT | TB_BOLD);
+    if (open.questions.size() > 1) {
+        appendSpan(text,
+                   "  (" + std::to_string(open.answers.size() + 1) + "/" + std::to_string(open.questions.size()) + ")",
+                   muted_foreground);
+    }
+    lines.push_back(std::move(text));
+    std::size_t label_width = 0;
+    for (const microcodex::QuestionOption& option : question.options) {
+        label_width = std::max(label_width, option.label.size());
+    }
+    for (std::size_t index = 0; index < question.options.size(); ++index) {
+        std::string label = std::to_string(index + 1) + ". ";
+        if (question.multi_select) label += open.checked[index] ? "[x] " : "[ ] ";
+        label += question.options[index].label;
+        appendOverlayRow(lines, index == open.selected, label, label_width + (question.multi_select ? 7 : 3),
+                         question.options[index].description);
+    }
+    const bool on_other = open.selected == question.options.size();
+    StyledLine other;
+    appendSpan(other, on_other ? "› " : "  ", on_other ? TB_DEFAULT | TB_BOLD : muted_foreground);
+    appendSpan(other,
+               std::to_string(question.options.size() + 1) + ". Other: ", on_other ? TB_DEFAULT | TB_BOLD : TB_DEFAULT);
+    appendSpan(other, open.other.empty() ? "type your own answer" : open.other + (on_other ? "▏" : ""),
+               open.other.empty() ? muted_foreground | TB_DIM : TB_DEFAULT);
+    lines.push_back(std::move(other));
+    return lines;
+}
+
+// The open questions or picker, or the commands matching the composer
+// input. Rows past the terminal width are cut by drawLine().
 std::vector<StyledLine> overlayLines(const UiState& state, const microcodex::SlashCommandRegistry& commands) {
+    if (state.question) return questionLines(*state.question);
     std::vector<StyledLine> lines;
     if (state.picker) {
         const microcodex::OpenPicker& picker = *state.picker;
@@ -1373,7 +1445,9 @@ int render(UiState& state, const microcodex::SlashCommandRegistry& commands, con
 
     if (layout.footer_rows != 0) {
         Overlay shown = Overlay::None;
-        if (state.picker) {
+        if (state.question) {
+            shown = Overlay::Question;
+        } else if (state.picker) {
             shown = Overlay::Picker;
         } else if (!overlay.empty()) {
             shown = Overlay::CommandMenu;
@@ -1437,6 +1511,8 @@ void startWorker(UiState& state, microcodex::CodexApi& api, TurnFuture& turn, st
     state.dirty = true;
 }
 
+void sendMessage(UiState& state, microcodex::CodexApi& api, TurnFuture& turn, std::string message);
+
 void startTurn(UiState& state, microcodex::CodexApi& api, TurnFuture& turn) {
     if (turn.valid()) {
         state.status = "A turn is already running";
@@ -1451,6 +1527,10 @@ void startTurn(UiState& state, microcodex::CodexApi& api, TurnFuture& turn) {
 
     std::string message = composerMessage(state);
     clearComposer(state);
+    sendMessage(state, api, turn, std::move(message));
+}
+
+void sendMessage(UiState& state, microcodex::CodexApi& api, TurnFuture& turn, std::string message) {
     state.scroll = 0;
     addEntry(state, {
                         .kind = EntryKind::User,
@@ -1482,6 +1562,7 @@ void collectFinishedTurn(UiState& state, PendingEvents& pending, TurnFuture& tur
                        result ? "Context compacted" : result.error());
             state.status = "Ready";
         } else if (!result) {
+            state.asked_questions.clear();
             addNoticeOnce(state, EntryKind::Error, result.error());
             if (state.status != "Turn interrupted") {
                 state.status = "Turn failed";
@@ -1497,6 +1578,13 @@ void collectFinishedTurn(UiState& state, PendingEvents& pending, TurnFuture& tur
 
     state.compacting = false;
     state.dirty = true;
+    // A turn that failed or was interrupted cleared its questions above.
+    if (!state.asked_questions.empty()) {
+        OpenQuestions open{.questions = std::move(state.asked_questions)};
+        state.asked_questions.clear();
+        open.checked.assign(open.questions.front().options.size(), false);
+        state.question = std::move(open);
+    }
 }
 
 void resetConversation(UiState& state, microcodex::CodexApi& api, const TurnFuture& turn) {
@@ -1641,6 +1729,83 @@ void submitInput(UiState& state, microcodex::CodexApi& api, TurnFuture& turn,
 bool isScrollKey(const tb_event& event) {
     return event.key == TB_KEY_PGUP || event.key == TB_KEY_PGDN || event.key == TB_KEY_MOUSE_WHEEL_UP ||
            event.key == TB_KEY_MOUSE_WHEEL_DOWN;
+}
+
+// Records the answer to the current question. After the last one, closes
+// the panel and sends all answers as the next user message. The composer
+// keeps any draft.
+void answerQuestion(UiState& state, OpenQuestions& open, microcodex::CodexApi& api, TurnFuture& turn) {
+    const microcodex::UserQuestion& question = open.questions[open.answers.size()];
+    std::string answer;
+    if (question.multi_select) {
+        for (std::size_t index = 0; index < question.options.size(); ++index) {
+            if (!open.checked[index]) continue;
+            if (!answer.empty()) answer += ", ";
+            answer += question.options[index].label;
+        }
+        if (!open.other.empty()) answer += (answer.empty() ? "" : ", ") + open.other;
+    } else if (open.selected < question.options.size()) {
+        answer = question.options[open.selected].label;
+    } else {
+        answer = open.other;
+    }
+    if (answer.empty()) return;
+    open.answers.push_back(std::move(answer));
+    open.other.clear();
+    open.selected = 0;
+    if (open.answers.size() < open.questions.size()) {
+        open.checked.assign(open.questions[open.answers.size()].options.size(), false);
+        return;
+    }
+    std::string message = "My answers to your questions:";
+    for (std::size_t index = 0; index < open.questions.size(); ++index) {
+        message += "\n- " + open.questions[index].question + " " + open.answers[index];
+    }
+    state.question.reset();
+    sendMessage(state, api, turn, std::move(message));
+}
+
+// The open questions are modal like a picker. Up and Down select, a digit
+// picks its option (or toggles it with multiSelect), any other text goes to
+// the "Other" row, and Esc or Ctrl-C closes the panel so the user can write
+// a message instead.
+bool handleQuestionKey(UiState& state, microcodex::CodexApi& api, TurnFuture& turn, const tb_event& event) {
+    if (!state.question || event.key == TB_KEY_CTRL_Q || event.key == TB_KEY_CTRL_L || isScrollKey(event)) {
+        return false;
+    }
+    OpenQuestions& open = *state.question;
+    const microcodex::UserQuestion& question = open.questions[open.answers.size()];
+    const std::size_t options = question.options.size();
+    const bool on_other = open.selected == options;
+    const bool digit = !on_other && event.ch >= '1' && event.ch <= '1' + options;
+    if (event.key == TB_KEY_ARROW_UP) {
+        open.selected = open.selected == 0 ? options : open.selected - 1;
+    } else if (event.key == TB_KEY_ARROW_DOWN) {
+        open.selected = open.selected == options ? 0 : open.selected + 1;
+    } else if (event.key == TB_KEY_ESC || event.key == TB_KEY_CTRL_C) {
+        state.question.reset();
+        state.status = "Questions dismissed";
+    } else if (event.key == TB_KEY_ENTER) {
+        answerQuestion(state, open, api, turn);
+    } else if (event.key == TB_KEY_BACKSPACE || event.key == TB_KEY_BACKSPACE2) {
+        if (!open.other.empty()) open.other.erase(previousUtf8(open.other, open.other.size()));
+    } else if (question.multi_select && !on_other && event.ch == ' ') {
+        open.checked[open.selected] = !open.checked[open.selected];
+    } else if (digit) {
+        open.selected = event.ch - '1';
+        if (open.selected < options && question.multi_select) {
+            open.checked[open.selected] = !open.checked[open.selected];
+        } else if (open.selected < options) {
+            answerQuestion(state, open, api, turn);
+        }
+    } else if (event.ch != 0 && tb_iswprint(event.ch) != 0) {
+        open.selected = options;
+        std::array<char, 8> bytes{};
+        const int length = tb_utf8_unicode_to_char(bytes.data(), event.ch);
+        open.other.append(bytes.data(), static_cast<std::size_t>(std::max(0, length)));
+    }
+    state.dirty = true;
+    return true;
 }
 
 // An open picker is modal: it takes every key except quitting, redrawing
@@ -1907,11 +2072,11 @@ bool handleScrollKey(UiState& state, const tb_event& event) {
 void handleKey(UiState& state, microcodex::CodexApi& api, TurnFuture& turn,
                const microcodex::SlashCommandRegistry& commands, const tb_event& event) {
     const std::size_t input_size = state.input.size();
-    const bool handled = handlePickerKey(state, api, turn, commands, event) ||
-                         handleCommandMenuKey(state, api, turn, commands, event) || handleQuitOrJumpKey(state, event) ||
-                         handleControlKey(state, api, turn, event) ||
-                         handleEditKey(state, api, turn, commands, event) || handleCursorKey(state, event) ||
-                         handleScrollKey(state, event);
+    const bool handled =
+        handleQuestionKey(state, api, turn, event) || handlePickerKey(state, api, turn, commands, event) ||
+        handleCommandMenuKey(state, api, turn, commands, event) || handleQuitOrJumpKey(state, event) ||
+        handleControlKey(state, api, turn, event) || handleEditKey(state, api, turn, commands, event) ||
+        handleCursorKey(state, event) || handleScrollKey(state, event);
     if (!handled && event.ch != 0 && (tb_iswprint(event.ch) != 0)) {
         insertCodepoint(state, event.ch);
     }
@@ -1960,6 +2125,7 @@ namespace microcodex {
 
 std::expected<void, std::string> runInteractive(CodexApiConfig config, const SlashCommandRegistry& commands) {
     PendingEvents pending;
+    config.tools.push_back(makeQuestionTool());
     CodexEventEmitter emitter([&pending](const CodexEvent& event) { pending.push(event); });
     UiState state;
     state.active_model = config.model;

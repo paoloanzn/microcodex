@@ -354,6 +354,18 @@ except Ctrl-Q, Ctrl-L and scrolling. Both are drawn below the composer and
 show at most 10 entries at a time, scrolling to keep the selected one
 visible. The footer shows their keys.
 
+### Questions from the model
+
+`ask_user_question` (see
+[built-in tools](../reference/built-in-tools.md#ask_user_question)) does not
+block its turn. `applyEvent()` keeps the questions of its last
+`ToolStarted` event in `UiState::asked_questions`, and
+`collectFinishedTurn()` opens them in `UiState::question` once the turn has
+succeeded. Like the picker, the open questions take every key except Ctrl-Q,
+Ctrl-L and scrolling. The last answer closes them and starts a turn with the
+answers as its message, through the same `sendMessage()` that the composer
+uses.
+
 ### Adding a command
 
 Follow [Adding a slash command](../development/adding-a-slash-command.md) to

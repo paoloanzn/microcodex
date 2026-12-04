@@ -241,6 +241,78 @@ std::expected<microcodex::ToolResult, std::string> executeAgent(
     return microcodex::ToolResult{.output = std::move(output), .edit = {}};
 }
 
+constexpr std::string_view question_tool_description =
+    "Ask the user 1 to 4 multiple-choice questions when you need their decision to continue: an ambiguous request, "
+    "a choice between approaches, or a preference. Give each question 2 to 4 options; the user can always type "
+    "another answer. Do not ask what you can find out yourself. The questions are shown when your turn ends, and "
+    "the answers arrive as the user's next message, so end your turn right after calling it.";
+
+constexpr std::string_view question_tool_parameters =
+    R"({"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","properties":{"question":{"type":"string","description":"The complete question, ending with a question mark."},"header":{"type":"string","description":"A label of at most 12 characters, such as Approach."},"multiSelect":{"type":"boolean","description":"Whether the user may choose several options."},"options":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"object","properties":{"label":{"type":"string","description":"1 to 5 words."},"description":{"type":"string","description":"What choosing it means."}},"required":["label","description"],"additionalProperties":false}}},"required":["question","header","multiSelect","options"],"additionalProperties":false}}},"required":["questions"],"additionalProperties":false})";
+
+constexpr std::size_t maximum_questions = 4;
+constexpr std::size_t maximum_question_options = 4;
+// Well under the terminal UI's 16 KiB tool preview, which must hold the
+// whole call for the UI to show the questions.
+constexpr std::size_t maximum_question_bytes = std::size_t{8} * 1024;
+
+// The elements of a required array member.
+std::expected<std::vector<std::string_view>, std::string> arrayMember(const std::string_view object,
+                                                                      const std::string_view name) {
+    auto member = microcodex::json::findJsonMember(object, name);
+    if (!member) return std::unexpected(member.error());
+    const std::optional<std::string_view>& array = *member;
+    if (!array) return std::unexpected(std::string(name) + " is required");
+    return microcodex::json::jsonArrayElements(*array);
+}
+
+std::expected<microcodex::UserQuestion, std::string> parseUserQuestion(const std::string_view element) {
+    microcodex::UserQuestion question;
+    auto text = microcodex::json::requiredJsonString(element, "question");
+    if (!text) return std::unexpected(text.error());
+    question.question = std::move(*text);
+    auto header = microcodex::json::jsonStringMember(element, "header");
+    if (!header) return std::unexpected(header.error());
+    question.header = header->value_or("");
+    auto multi_select = microcodex::json::findJsonMember(element, "multiSelect");
+    if (!multi_select) return std::unexpected(multi_select.error());
+    question.multi_select = multi_select->value_or("false") == "true";
+    auto options = arrayMember(element, "options");
+    if (!options) return std::unexpected(options.error());
+    if (options->size() < 2 || options->size() > maximum_question_options) {
+        return std::unexpected("Give each question 2 to 4 options");
+    }
+    for (const std::string_view option : *options) {
+        auto label = microcodex::json::requiredJsonString(option, "label");
+        if (!label) return std::unexpected(label.error());
+        auto description = microcodex::json::jsonStringMember(option, "description");
+        if (!description) return std::unexpected(description.error());
+        question.options.push_back({.label = std::move(*label), .description = description->value_or("")});
+    }
+    return question;
+}
+
+class QuestionTool final : public microcodex::ToolBase {
+public:
+    [[nodiscard]] std::string_view name() const override { return "ask_user_question"; }
+
+    [[nodiscard]] std::string toJsonString() const override {
+        return microcodex::detail::toolJsonString(
+            {.name = name(), .description = question_tool_description, .parameters = question_tool_parameters});
+    }
+
+    [[nodiscard]] std::expected<microcodex::ToolResult, std::string> executeJson(
+        const std::string_view arguments, const std::stop_token /*stop_token*/) const override {
+        auto questions = microcodex::parseUserQuestions(arguments);
+        if (!questions) return std::unexpected(questions.error());
+        return microcodex::ToolResult{
+            .output =
+                "The questions are shown to the user once your turn ends. End your turn now and write nothing "
+                "more; the answers arrive as the user's next message.",
+            .edit = {}};
+    }
+};
+
 using ReadTool =
     microcodex::Tool<std::expected<std::string, std::string>, const std::string&, std::size_t, std::size_t>;
 using WriteTool = microcodex::Tool<std::expected<int, std::string>, const std::string&, std::string_view>;
@@ -306,6 +378,24 @@ bool isSubAgent() {
     const char* value = std::getenv(std::string(sub_agent_variable).c_str());
     return value != nullptr && *value != '\0' && std::string_view(value) != "0";
 }
+
+std::expected<std::vector<UserQuestion>, std::string> parseUserQuestions(const std::string_view arguments) {
+    if (arguments.size() > maximum_question_bytes) return std::unexpected("Keep the questions under 8 KiB");
+    auto elements = arrayMember(arguments, "questions");
+    if (!elements) return std::unexpected(elements.error());
+    if (elements->empty() || elements->size() > maximum_questions) {
+        return std::unexpected("Ask 1 to 4 questions");
+    }
+    std::vector<UserQuestion> questions;
+    for (const std::string_view element : *elements) {
+        auto question = parseUserQuestion(element);
+        if (!question) return std::unexpected(question.error());
+        questions.push_back(std::move(*question));
+    }
+    return questions;
+}
+
+std::shared_ptr<const ToolBase> makeQuestionTool() { return std::make_shared<QuestionTool>(); }
 
 CodexApiConfig makeCodingAgentConfig(std::string model) {
     CodexApiConfig config;

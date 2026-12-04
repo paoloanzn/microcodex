@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include <expected>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "api.h"
@@ -25,6 +27,27 @@ std::vector<std::shared_ptr<const ToolBase>> makeCodingTools();
 // outlive every call of the tool. Without it, sub-agents start on MicroCodex's
 // defaults.
 void connectAgentTool(const CodexApi& api);
+
+struct QuestionOption {
+    std::string label;
+    std::string description;
+};
+
+// One multiple-choice question of the ask_user_question tool. The user can
+// always type an answer of their own instead of choosing an option.
+struct UserQuestion {
+    std::string question;
+    std::string header;
+    std::vector<QuestionOption> options;
+    bool multi_select = false;
+};
+
+// Parses the ask_user_question arguments.
+std::expected<std::vector<UserQuestion>, std::string> parseUserQuestions(std::string_view arguments);
+
+// The ask_user_question tool. It only checks the questions: the terminal UI
+// shows them once the turn ends and sends the answers as the next message.
+std::shared_ptr<const ToolBase> makeQuestionTool();
 
 // Provides the model instructions, the global AGENTS.md and the tool set
 // common to the terminal agent. Authentication is deliberately left to the

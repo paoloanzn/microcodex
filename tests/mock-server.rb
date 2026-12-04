@@ -65,6 +65,33 @@ def validate_coding_tools!(payload)
          "request did not advertise the coding tools")
 end
 
+# The slash-commands UI test answers these: option 2 of the first question by
+# its number, then Linux and macOS and a typed "BSD" for the second.
+QUESTIONS = {questions: [
+  {question: "Which storage should the cache use?", header: "Storage", multiSelect: false,
+   options: [{label: "SQLite", description: "One file"}, {label: "Flat JSON files", description: "No dependency"}]},
+  {question: "Which platforms must it support?", header: "Platforms", multiSelect: true,
+   options: [{label: "Linux", description: "x86_64 and arm64"}, {label: "macOS", description: "arm64"},
+             {label: "Windows", description: "x86_64"}]}
+]}.freeze
+QUESTION_ANSWERS = "My answers to your questions:\n" \
+                   "- Which storage should the cache use? Flat JSON files\n" \
+                   "- Which platforms must it support? Linux, macOS, BSD"
+# Asked again after the answers; the test dismisses it.
+DISMISSED_QUESTIONS = {questions: [
+  {question: "Anything else?", header: "Again", multiSelect: false,
+   options: [{label: "Yes", description: "Keep going"}, {label: "No", description: "Stop"}]}
+]}.freeze
+
+def question_call_response(call_id, questions)
+  sse(
+    {type: "response.output_item.done",
+     item: {type: "function_call", call_id: call_id, name: "ask_user_question",
+            arguments: JSON.generate(questions)}},
+    completed
+  )
+end
+
 def input_text(payload)
   payload.dig("input", 0, "content", 0, "text")
 end
@@ -286,6 +313,17 @@ def validate_scenario!(scenario, request_number, payload)
     when 6
       assert(input.length == 1 && input_text(payload) == "third again",
              "/rewind did not drop the later turns and the summary that covered them")
+    when 7
+      assert(tool_names(payload).include?("ask_user_question"),
+             "the terminal UI did not offer the ask_user_question tool")
+      assert(input.length == 1 && input_text(payload) == "Ask me", "the question turn did not receive its prompt")
+    when 8, 10
+      output = input.last
+      assert(output["type"] == "function_call_output" && output["output"].include?("End your turn now"),
+             "ask_user_question did not tell the model to end its turn")
+    when 9
+      assert(last_user_text(payload) == QUESTION_ANSWERS,
+             "the answers were not sent as the next user message")
     end
   when "model-resume"
     validate_coding_tools!(payload)
@@ -297,6 +335,8 @@ def validate_scenario!(scenario, request_number, payload)
            "resumed request did not append the new user message")
   when "tool-write", "tool-write-retry"
     validate_coding_tools!(payload)
+    assert(!tool_names(payload).include?("ask_user_question"),
+           "a one-shot prompt offered ask_user_question with no user to answer")
     if request_number.zero?
       assert(input_text(payload) == "Create the requested file",
              "tool scenario did not receive the user prompt")
@@ -715,8 +755,13 @@ def response_for(scenario, request_number)
     [200, "OK", "text/event-stream", message_response("Edited paste received")]
   when "keybindings" then [200, "OK", "text/event-stream", message_response("Keys received")]
   when "slash-commands"
-    text = request_number == 4 ? "Third turn summary" : "Command test reply"
-    [200, "OK", "text/event-stream", message_response(text, input_tokens: 120_000)]
+    case request_number
+    when 7 then [200, "OK", "text/event-stream", question_call_response("call_ask", QUESTIONS)]
+    when 9 then [200, "OK", "text/event-stream", question_call_response("call_ask_again", DISMISSED_QUESTIONS)]
+    else
+      text = request_number == 4 ? "Third turn summary" : "Command test reply"
+      [200, "OK", "text/event-stream", message_response(text, input_tokens: 120_000)]
+    end
   when "model-resume" then [200, "OK", "text/event-stream", message_response("Resumed with the new model")]
   when "http-error"
     [429, "Too Many Requests", "application/json",
@@ -872,7 +917,7 @@ expected_requests = if scenario == "context-error-retry"
                     elsif scenario == "interrupt-retry"
                       2
                     elsif scenario == "slash-commands"
-                      7
+                      11
                     elsif scenario == "sub-agent"
                       5
                     elsif scenario == "tool-round-limit"

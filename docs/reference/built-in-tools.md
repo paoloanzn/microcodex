@@ -1,7 +1,10 @@
 # Built-in tools
 
 MicroCodex gives the model six tools, defined in `makeCodingTools()` in
-`agent.cpp`. A sub-agent gets the first five: it has no `agent` tool. This page lists each tool's arguments, its output, and the error
+`agent.cpp`. A sub-agent gets the first five: it has no `agent` tool. The
+interactive terminal UI adds a seventh,
+[`ask_user_question`](#ask_user_question), because only there is a user to
+answer it. This page lists each tool's arguments, its output, and the error
 messages it can return. How calls are scheduled, limited and cancelled is
 explained in [tools](../concepts/tools.md).
 
@@ -247,3 +250,46 @@ gets `SIGKILL`.
 | `Missing JSON member 'task'`, `Expected a JSON string` | `task` is missing, or an argument is not a string. |
 | `effort: unsupported reasoning effort '…' (…)` | `effort` is not an `--effort` value. |
 | `pipe failed: …`, `fork failed: …`, `poll failed: …`, `waitpid failed: …` | A system call failed. |
+
+## `ask_user_question`
+
+Asks the user 1 to 4 multiple-choice questions. Only the interactive terminal
+UI offers it: one-shot prompts, `serve` and sub-agents have no user to answer.
+It is modeled on Claude Code's question tool.
+
+| Argument | Type | Default | Notes |
+|---|---|---|---|
+| `questions` | array | required | 1 to 4 questions, at most 8 KiB of arguments in all. |
+| `questions[].question` | string | required | The full question. |
+| `questions[].header` | string | required | A short label shown before the question, such as `Approach`. |
+| `questions[].multiSelect` | boolean | required | Whether the user may choose several options. |
+| `questions[].options` | array | required | 2 to 4 options, each with a `label` and a `description`. |
+
+The call does not wait for the user. It checks the questions and returns a
+fixed text that tells the model to end its turn. When the turn ends, the UI
+shows the last call's questions one at a time below the composer:
+
+- Up and Down select, Enter chooses. A digit picks its option, or toggles it
+  when `multiSelect` is set; Space also toggles.
+- Typing fills an extra "Other" row, so the user can always answer in their
+  own words. With `multiSelect`, the typed text is added to the options
+  chosen.
+- Esc or Ctrl-C closes the questions without sending anything, so the user
+  can write a message instead.
+
+After the last question, the answers are sent as the next user message, and
+the composer keeps any draft:
+
+```text
+My answers to your questions:
+- Which storage should the cache use? Flat JSON files
+- Which platforms must it support? Linux, macOS, BSD
+```
+
+A turn that fails or is interrupted shows no questions.
+
+| Error | Cause |
+|---|---|
+| `Ask 1 to 4 questions`, `Give each question 2 to 4 options` | Too few or too many. |
+| `Keep the questions under 8 KiB` | The arguments are longer. The UI previews at most 16 KiB of a call, and needs the whole call to show the questions. |
+| `… is required`, and JSON errors | A required member is missing or malformed. |
