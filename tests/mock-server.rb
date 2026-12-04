@@ -702,7 +702,7 @@ def response_for(scenario, request_number)
   when "invisible-paste-edited"
     [200, "OK", "text/event-stream", message_response("Edited paste received")]
   when "keybindings" then [200, "OK", "text/event-stream", message_response("Keys received")]
-  when "slash-commands" then [200, "OK", "text/event-stream", message_response("Command test reply")]
+  when "slash-commands" then [200, "OK", "text/event-stream", message_response("Command test reply", input_tokens: 120_000)]
   when "model-resume" then [200, "OK", "text/event-stream", message_response("Resumed with the new model")]
   when "http-error"
     [429, "Too Many Requests", "application/json",

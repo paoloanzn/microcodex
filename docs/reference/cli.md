@@ -278,7 +278,7 @@ command, so `/st` followed by Enter runs `/status`.
 | `/effort` | refused | Open a picker of the effort values, with the current one selected. |
 | `/effort LEVEL` | refused | Set the effort for the following turns. `LEVEL` is one of the [effort values](#prompt-and-interactive-session). |
 | `/new` | refused | Start a new conversation, like Ctrl-R. |
-| `/status` | refused | Show the model, the effort, the number of saved turns and the context size. |
+| `/status` | refused | Show the model, effort, saved turns and context usage in tokens and as a percentage of the usable window. |
 | `/quit` | allowed | Quit, like Ctrl-Q. |
 
 The footer shows the current model and effort. A command never reaches the
@@ -309,7 +309,7 @@ threshold, the notice says so, and the context is
 
 ```text
 • Model: gpt-6.2-sol
-  Reasoning effort: medium
-  Saved turns: 0
-  Context: 0 of 475,000 tokens, compacts at 450,000
+  Reasoning effort: high
+  Saved turns: 2
+  Context: 120,000 of 475,000 tokens (25.3%), compacts at 450,000
 ```

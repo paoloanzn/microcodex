@@ -6,8 +6,11 @@
 #include <algorithm>
 #include <cstddef>
 #include <expected>
+#include <iomanip>
+#include <ios>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -163,9 +166,16 @@ public:
         std::string text = "Model: " + agent.model + "\nReasoning effort: " + agent.reasoning_effort +
                            "\nSaved turns: " + std::to_string(agent.saved_turns) +
                            "\nContext: " + groupDigits(agent.context_tokens) + " of " +
-                           groupDigits(agent.context_limit_tokens) + " tokens, ";
-        text += agent.compact_at_tokens == 0 ? "automatic compaction off"
-                                             : "compacts at " + groupDigits(agent.compact_at_tokens);
+                           groupDigits(agent.context_limit_tokens) + " tokens";
+        if (agent.context_limit_tokens != 0) {
+            const double percent =
+                100.0 * static_cast<double>(agent.context_tokens) / static_cast<double>(agent.context_limit_tokens);
+            std::ostringstream usage;
+            usage << " (" << std::fixed << std::setprecision(1) << percent << "%)";
+            text += usage.str();
+        }
+        text += agent.compact_at_tokens == 0 ? ", automatic compaction off"
+                                             : ", compacts at " + groupDigits(agent.compact_at_tokens);
         return {microcodex::ShowNotice{std::move(text)}};
     }
 };
