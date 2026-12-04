@@ -119,6 +119,7 @@ struct UiState {
     std::size_t scroll = 0;
     std::chrono::steady_clock::time_point turn_started_at;
     int working_row = -1;
+    bool compacting = false;
     bool tool_output_expanded = false;
     bool pasting = false;
     bool dirty = true;
@@ -202,7 +203,7 @@ struct WrappedText {
     int cursor_column = 0;
 };
 
-using TurnResult = std::expected<microcodex::CodexApiResponse, std::string>;
+using TurnResult = std::expected<void, std::string>;
 using TurnFuture = std::future<TurnResult>;
 
 std::size_t editBytes(const std::shared_ptr<const microcodex::EditResult>& edit) {
@@ -1114,7 +1115,7 @@ StyledLine workingLine(const UiState& state) {
     StyledLine line;
     appendSpan(line, solid_bullet ? "• " : "◦ ", solid_bullet ? TB_DEFAULT : muted_foreground | TB_DIM);
 
-    constexpr std::string_view label = "Working";
+    const std::string_view label = state.compacting ? "Compacting context" : "Working";
     constexpr int padding = 10;
     constexpr int band_half_width = 5;
     const int period = static_cast<int>(label.size()) + (padding * 2);
@@ -1415,6 +1416,27 @@ void clearComposer(UiState& state) {
     state.input_cursor = 0;
 }
 
+// A message starts a turn; no message requests manual compaction. Both own
+// the same worker slot so interrupt, quit and command refusal work for either.
+void startWorker(UiState& state, microcodex::CodexApi& api, TurnFuture& turn, std::optional<std::string> message) {
+    const bool compacting = !message;
+    try {
+        turn = std::async(std::launch::async, [&api, message = std::move(message)]() -> TurnResult {
+            if (!message) return api.compactConversation();
+            auto response = api.sendUserMessage(*message);
+            if (!response) return std::unexpected(std::move(response.error()));
+            return {};
+        });
+        state.compacting = compacting;
+        state.turn_started_at = std::chrono::steady_clock::now();
+        state.status = compacting ? "Compacting context..." : "Starting turn...";
+    } catch (const std::exception& error) {
+        state.status = compacting ? "Could not start compaction" : "Could not start turn";
+        addNoticeOnce(state, EntryKind::Error, state.status + ": " + error.what());
+    }
+    state.dirty = true;
+}
+
 void startTurn(UiState& state, microcodex::CodexApi& api, TurnFuture& turn) {
     if (turn.valid()) {
         state.status = "A turn is already running";
@@ -1441,19 +1463,7 @@ void startTurn(UiState& state, microcodex::CodexApi& api, TurnFuture& turn) {
                         .edit = {},
                     });
 
-    try {
-        turn = std::async(std::launch::async,
-                          [&api, message = std::move(message)] { return api.sendUserMessage(message); });
-        state.turn_started_at = std::chrono::steady_clock::now();
-        state.status = "Starting turn...";
-    } catch (const std::exception& error) {
-        addNoticeOnce(state, EntryKind::Error, std::string("Could not start turn: ") + error.what());
-        state.status = "Could not start turn";
-    } catch (...) {
-        addNoticeOnce(state, EntryKind::Error, "Could not start turn");
-        state.status = "Could not start turn";
-    }
-    state.dirty = true;
+    startWorker(state, api, turn, std::move(message));
 }
 
 void collectFinishedTurn(UiState& state, PendingEvents& pending, TurnFuture& turn) {
@@ -1467,7 +1477,11 @@ void collectFinishedTurn(UiState& state, PendingEvents& pending, TurnFuture& tur
         // returns. Drain once more before deciding whether an error still
         // needs to be displayed.
         applyPendingEvents(state, pending);
-        if (!result) {
+        if (state.compacting) {
+            addMessage(state, result ? EntryKind::Notice : EntryKind::Error,
+                       result ? "Context compacted" : result.error());
+            state.status = "Ready";
+        } else if (!result) {
             addNoticeOnce(state, EntryKind::Error, result.error());
             if (state.status != "Turn interrupted") {
                 state.status = "Turn failed";
@@ -1481,6 +1495,7 @@ void collectFinishedTurn(UiState& state, PendingEvents& pending, TurnFuture& tur
         state.status = "Turn failed";
     }
 
+    state.compacting = false;
     state.dirty = true;
 }
 
@@ -1509,13 +1524,19 @@ struct Overloaded : Handlers... {
 };
 
 // The only place slash-command effects are carried out.
-void applyCommandEffect(UiState& state, microcodex::CodexApi& api, const TurnFuture& turn,
-                        microcodex::CommandEffect effect) {
+void applyCommandEffect(UiState& state, microcodex::CodexApi& api, TurnFuture& turn, microcodex::CommandEffect effect) {
     std::visit(Overloaded{
                    [&state](microcodex::ShowNotice& notice) { addMessage(state, EntryKind::Notice, notice.text); },
                    [&state](microcodex::ShowError& error) { addMessage(state, EntryKind::Error, error.text); },
                    [&state](microcodex::SetComposerText& draft) { setComposerText(state, std::move(draft.text)); },
                    [&](microcodex::ResetConversation& /*reset*/) { resetConversation(state, api, turn); },
+                   [&](microcodex::CompactConversation& /*compact*/) {
+                       if (turn.valid()) {
+                           addMessage(state, EntryKind::Error, "Cannot compact context while a turn is running");
+                           return;
+                       }
+                       startWorker(state, api, turn, std::nullopt);
+                   },
                    [&state](microcodex::Quit& /*quit*/) { state.quitting = true; },
                    [&state](microcodex::OpenPicker& picker) {
                        if (picker.options.empty()) return;
@@ -1853,15 +1874,6 @@ void handleKey(UiState& state, microcodex::CodexApi& api, TurnFuture& turn,
     if (state.input.size() != input_size) state.command_selection = 0;
 }
 
-void stopActiveTurn(UiState& state, PendingEvents& pending, microcodex::CodexApi& api, TurnFuture& turn) {
-    if (!turn.valid()) {
-        return;
-    }
-    api.interrupt();
-    turn.wait();
-    collectFinishedTurn(state, pending, turn);
-}
-
 // Applies one terminal event. Keys between the bracketed-paste markers are
 // collected into the pending paste instead of being handled as keys.
 void handleEvent(UiState& state, microcodex::CodexApi& api, TurnFuture& turn,
@@ -1954,8 +1966,10 @@ std::expected<void, std::string> runInteractive(CodexApiConfig config, const Sla
         }
     }
 
-    stopActiveTurn(state, pending, api, turn);
+    // Shut down before joining: a newly launched worker may not yet have
+    // installed its stop source when the user quits.
     api.shutdown();
+    if (turn.valid()) turn.wait();
     if (!terminal_error.empty()) {
         return std::unexpected(std::move(terminal_error));
     }

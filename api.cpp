@@ -450,7 +450,7 @@ std::expected<void, microcodex::HttpError> receiveModelStream(const microcodex::
     return {};
 }
 
-// sendUserMessage() installs one stop source for the lifetime of a turn.
+// A turn or manual compaction installs one stop source for its lifetime.
 // This guard clears it on every return path, including allocation and
 // std::future exceptions.
 class RunningTurnGuard {
@@ -820,25 +820,34 @@ std::expected<void, std::string> CodexApi::initializeConversation() {
     return {};
 }
 
+std::expected<std::stop_token, std::string> CodexApi::beginOperation() {
+    auto initialized = initializeConversation();
+    if (!initialized) return std::unexpected(initialized.error());
+
+    const std::lock_guard lock(turn_mutex_);
+    if (shutdown_requested_) return std::unexpected("CodexApi has been shut down");
+    if (turn_running_) return std::unexpected("A Codex turn is already running");
+    active_turn_stop_.emplace();
+    turn_running_ = true;
+    return active_turn_stop_->get_token();
+}
+
+std::expected<void, std::string> CodexApi::compactConversation() {
+    auto stop = beginOperation();
+    if (!stop) return std::unexpected(stop.error());
+    const RunningTurnGuard running_turn(turn_mutex_, turn_running_, active_turn_stop_);
+    std::size_t protected_start = input_items_.size();
+    auto result = compactContext(*stop, protected_start, true);
+    if (!result && stop->stop_requested()) return std::unexpected("Context compaction interrupted");
+    return result;
+}
+
 std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std::string_view message) {
     if (message.empty()) {
         return std::unexpected("User message cannot be empty");
     }
-    auto initialized = initializeConversation();
-    if (!initialized) return std::unexpected(initialized.error());
-
-    const std::stop_source turn_stop;
-    {
-        const std::lock_guard lock(turn_mutex_);
-        if (shutdown_requested_) {
-            return std::unexpected("CodexApi has been shut down");
-        }
-        if (turn_running_) {
-            return std::unexpected("A Codex turn is already running");
-        }
-        turn_running_ = true;
-        active_turn_stop_ = turn_stop;
-    }
+    auto stop = beginOperation();
+    if (!stop) return std::unexpected(stop.error());
     const RunningTurnGuard running_turn(turn_mutex_, turn_running_, active_turn_stop_);
 
     const std::size_t previous_turn = turn_number_;
@@ -846,7 +855,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
     const std::string turn_id = makeUuid();
 
     std::size_t turn_start = input_items_.size();
-    auto compacted = compactContext(turn_stop.get_token(), turn_start, false);
+    auto compacted = compactContext(*stop, turn_start, false);
     if (!compacted) {
         emitEvent({.type = CodexEventType::Error,
                    .turn_id = turn_id,
@@ -868,7 +877,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
                .text = {},
                .edit = {}});
 
-    compacted = compactContext(turn_stop.get_token(), turn_start, false);
+    compacted = compactContext(*stop, turn_start, false);
     if (!compacted) {
         input_items_.resize(turn_start);
         turn_number_ = previous_turn;
@@ -883,9 +892,9 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
         return std::unexpected(compacted.error());
     }
 
-    auto response = requestWithToolExecution(turn_stop.get_token(), turn_id, turn_start);
+    auto response = requestWithToolExecution(*stop, turn_id, turn_start);
     if (!response) {
-        const bool interrupted = turn_stop.stop_requested();
+        const bool interrupted = stop->stop_requested();
         const bool usage_limited = isTurnUsageLimitError(response.error());
         const bool tool_round_limited = isToolRoundLimitError(response.error());
         const bool remote_failed = isRemoteFailureError(response.error());

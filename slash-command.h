@@ -37,6 +37,9 @@ struct SetComposerText {
 
 struct ResetConversation {};
 
+// Request a summary on the worker, without starting a user turn.
+struct CompactConversation {};
+
 struct Quit {};
 
 // One choice in a picker. Choosing it runs `command` exactly as if the user
@@ -62,8 +65,8 @@ struct UpdateApi {
     std::function<std::expected<std::string, std::string>(CodexApi&)> apply;
 };
 
-using CommandEffect =
-    std::variant<ShowNotice, ShowError, ResetConversation, Quit, OpenPicker, UpdateApi, SetComposerText>;
+using CommandEffect = std::variant<ShowNotice, ShowError, ResetConversation, CompactConversation, Quit, OpenPicker,
+                                   UpdateApi, SetComposerText>;
 
 // The facts a command may read. The agent state belongs to the worker
 // thread during a turn, so `agent` is empty while one is running.

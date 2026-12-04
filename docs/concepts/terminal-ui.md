@@ -129,8 +129,8 @@ The short wait during a turn keeps the animation moving and lets streamed text
 appear quickly. Redrawing only the status row between events avoids
 re-wrapping the transcript about 31 times a second.
 
-On exit (Ctrl-Q, or Ctrl-D on an empty composer) the loop interrupts any
-active turn, waits for it, and calls `shutdown()`. `TerminalGuard` restores
+On exit (Ctrl-Q, or Ctrl-D on an empty composer) the loop calls `shutdown()`
+to interrupt any active work, then waits for the worker. `TerminalGuard` restores
 the terminal on every return path.
 
 ## Display state
@@ -270,8 +270,8 @@ prevent `mutable` members, global variables or I/O:
   while a turn is running.
 - **No I/O in `run()`.** `run()` runs on the main thread, between two frames,
   so a slow file or network call freezes the screen. Work like that needs an
-  effect that the UI runs on the worker thread, the way it runs a turn. No
-  such effect exists yet.
+  effect that the UI runs on the worker thread, as `/compact` does for its
+  summary request.
 
 ### Effects
 
@@ -280,6 +280,7 @@ prevent `mutable` members, global variables or I/O:
 | `ShowNotice{text}`, `ShowError{text}` | Adds a notice or error entry to the transcript. |
 | `SetComposerText{text}` | Replaces the editable input and places the cursor at the end without submitting. |
 | `ResetConversation` | The same as Ctrl-R. |
+| `CompactConversation` | Starts a summary request on the turn worker. The UI remains responsive and shows a notice or error when the request finishes. |
 | `Quit` | The same as Ctrl-Q. |
 | `OpenPicker{title, options, selected}` | Opens a picker. Each option holds a full command line, such as `/effort high`. |
 | `UpdateApi{apply}` | Calls `apply(CodexApi&)` on the main thread, and shows the text it returns as a notice or an error. Refused while a turn is running. |
@@ -328,7 +329,7 @@ flowchart LR
     run --> effects["effects"]
     error --> effects
     effects --> apply["applyCommandEffect()"] --> state[("UiState")]
-    apply -. "UpdateApi, ResetConversation" .-> api["CodexApi"]
+    apply -. "UpdateApi, ResetConversation, CompactConversation" .-> api["CodexApi"]
 ```
 
 `SlashCommandRegistry::dispatch()` reads the name up to the first whitespace.
