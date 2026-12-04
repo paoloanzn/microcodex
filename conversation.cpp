@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -17,7 +16,6 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
-#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -51,14 +49,9 @@ std::expected<std::uint64_t, std::string> unsignedMember(const std::string_view 
     if (!member) {
         return std::unexpected(member.error());
     }
-    std::uint64_t value = 0;
-    const char* begin = std::to_address(member->begin());
-    const char* end = std::to_address(member->end());
-    const auto [parsed_end, error] = std::from_chars(begin, end, value);
-    if (error != std::errc{} || parsed_end != end) {
-        return std::unexpected("JSON member '" + std::string(name) + "' is not an unsigned integer");
-    }
-    return value;
+    auto value = json::unsignedInteger<std::uint64_t>(*member);
+    if (!value) return std::unexpected("JSON member '" + std::string(name) + "' is not an unsigned integer");
+    return *value;
 }
 
 std::expected<std::vector<std::string>, std::string> itemArray(const std::string_view object) {
