@@ -82,49 +82,38 @@ constexpr int tab_width = 4;
 // beyond that prefix.
 class SpanWrapper {
 public:
-    SpanWrapper(StyledLine first_line, const int width, const StyledLine& continuation_template)
-        : width_(width), continuation_template_(continuation_template), line_(std::move(first_line)) {
-        startLine();
+    SpanWrapper(const StyledLine& first_line, const int width, const StyledLine& continuation_template)
+        : width_(std::max(1, width)), continuation_template_(continuation_template) {
+        startLine(first_line);
     }
 
-    void appendSpan(const StyledSpan& span) {
-        for (std::size_t offset = 0; offset < span.text.size();) {
-            auto [codepoint, length] = decodeCodepoint(span.text, offset);
-            if (length == 0) {
-                break;
-            }
-            offset += length;
-            appendCodepoint(codepoint, span.foreground);
+    void appendText(std::string_view text, const uintattr_t foreground) {
+        while (!text.empty()) {
+            auto [codepoint, length] = decodeCodepoint(text, 0);
+            appendCodepoint(codepoint, foreground);
+            text.remove_prefix(length);
         }
     }
 
-    std::vector<StyledLine> finish() && {
-        result_.push_back(std::move(line_));
-        return std::move(result_);
-    }
+    std::vector<StyledLine> finish() && { return std::move(result_); }
 
 private:
-    void startLine() {
+    void startLine(const StyledLine& prefix) {
+        result_.push_back(prefix);
         column_ = 0;
-        for (const StyledSpan& span : line_.spans) {
+        for (const StyledSpan& span : prefix.spans) {
             column_ += textWidth(span.text);
         }
         content_start_ = column_;
-    }
-
-    void startContinuation() {
-        result_.push_back(std::move(line_));
-        line_ = continuation_template_;
-        startLine();
     }
 
     void appendTab(const uintattr_t foreground) {
         const int spaces = tab_width - (column_ % tab_width);
         for (int index = 0; index < spaces; ++index) {
             if (column_ >= width_ && column_ > content_start_) {
-                startContinuation();
+                startLine(continuation_template_);
             }
-            ui::appendSpan(line_, " ", foreground);
+            appendSpan(result_.back(), " ", foreground);
             ++column_;
         }
     }
@@ -134,7 +123,7 @@ private:
             return;
         }
         if (codepoint == '\n') {
-            startContinuation();
+            startLine(continuation_template_);
             return;
         }
         if (codepoint == '\t') {
@@ -148,13 +137,13 @@ private:
             codepoint_width = 1;
         }
         if (codepoint_width > 0 && column_ + codepoint_width > width_ && column_ > content_start_) {
-            startContinuation();
+            startLine(continuation_template_);
         }
 
         std::array<char, 7> utf8{};
         const int encoded = tb_utf8_unicode_to_char(utf8.data(), codepoint);
         if (encoded > 0) {
-            ui::appendSpan(line_, std::string_view(utf8.data(), static_cast<std::size_t>(encoded)), foreground);
+            appendSpan(result_.back(), std::string_view(utf8.data(), static_cast<std::size_t>(encoded)), foreground);
         }
         column_ += std::max(0, codepoint_width);
     }
@@ -162,7 +151,6 @@ private:
     int width_;
     const StyledLine& continuation_template_;
     std::vector<StyledLine> result_;
-    StyledLine line_;
     int column_ = 0;
     int content_start_ = 0;
 };
@@ -171,17 +159,18 @@ private:
 
 std::vector<StyledLine> wrapStyledSpans(const std::span<const StyledSpan> spans, const int requested_width,
                                         const StyledLine& first_template, const StyledLine& continuation_template) {
-    SpanWrapper wrapper(first_template, std::max(1, requested_width), continuation_template);
+    SpanWrapper wrapper(first_template, requested_width, continuation_template);
     for (const StyledSpan& span : spans) {
-        wrapper.appendSpan(span);
+        wrapper.appendText(span.text, span.foreground);
     }
     return std::move(wrapper).finish();
 }
 
 std::vector<StyledLine> wrapStyledText(const std::string_view text, const int width, const StyledLine& first_template,
                                        const StyledLine& continuation_template, const uintattr_t foreground) {
-    const StyledSpan span{.text = std::string(text), .foreground = foreground};
-    return wrapStyledSpans(std::span<const StyledSpan>(&span, 1), width, first_template, continuation_template);
+    SpanWrapper wrapper(first_template, width, continuation_template);
+    wrapper.appendText(text, foreground);
+    return std::move(wrapper).finish();
 }
 
 }  // namespace microcodex::ui
