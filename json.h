@@ -32,7 +32,7 @@ template <std::unsigned_integral Integer>
 std::optional<Integer> unsignedInteger(const std::string_view value) {
     Integer result = 0;
     const char* end = std::to_address(value.end());
-    const auto [parsed_end, error] = std::from_chars(value.data(), end, result);
+    const auto [parsed_end, error] = std::from_chars(std::to_address(value.begin()), end, result);
     if (error != std::errc{} || parsed_end != end) return std::nullopt;
     return result;
 }
