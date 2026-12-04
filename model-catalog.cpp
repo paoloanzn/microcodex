@@ -154,7 +154,7 @@ std::expected<std::vector<ModelContextLimits>, std::string> fetchModelContextLim
         .maximum_response_bytes = maximum_models_response_bytes,
         .stop_token = {},
     });
-    if (!response) return std::unexpected("Could not retrieve model context limits: " + response.error());
+    if (!response) return std::unexpected("Could not retrieve model context limits: " + response.error().message);
     if (response->status < 200 || response->status >= 300)
         return std::unexpected(modelsError(response->body, response->status));
     return parseModelContextLimits(response->body);
