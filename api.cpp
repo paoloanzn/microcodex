@@ -376,16 +376,16 @@ std::expected<void, std::string> handleSseLine(std::string_view line, StreamStat
     return {};
 }
 
-std::expected<void, std::string> consumeSse(const std::string_view bytes, StreamState& state) {
-    state.line_buffer += bytes;
-    std::size_t line_end = 0;
-    while ((line_end = state.line_buffer.find('\n')) != std::string::npos) {
-        const std::string line = state.line_buffer.substr(0, line_end);
-        state.line_buffer.erase(0, line_end + 1);
-        auto result = handleSseLine(line, state);
-        if (!result) {
-            return result;
-        }
+std::expected<void, std::string> receiveResponseBody(std::string_view bytes, void* user_data) {
+    auto& state = *static_cast<StreamState*>(user_data);
+    while (!bytes.empty()) {
+        const std::size_t newline = bytes.find('\n');
+        state.line_buffer += bytes.substr(0, newline);
+        if (newline == std::string_view::npos) break;
+        auto result = handleSseLine(state.line_buffer, state);
+        state.line_buffer.clear();
+        if (!result) return result;
+        bytes.remove_prefix(newline + 1);
     }
     return {};
 }
@@ -399,10 +399,6 @@ std::expected<void, std::string> finishSse(StreamState& state) {
         }
     }
     return finishEvent(state);
-}
-
-std::expected<void, std::string> receiveResponseBody(const std::string_view data, void* user_data) {
-    return consumeSse(data, *static_cast<StreamState*>(user_data));
 }
 
 std::string trim(std::string_view value) {
