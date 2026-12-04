@@ -85,6 +85,10 @@ public:
 
     std::expected<void, std::string> appendCheckpoint(const CompactionCheckpoint& checkpoint);
 
+    // Records that only turns 1..to_turn remain. Later turns stay in the
+    // file but resume() skips them, so the next turn is to_turn + 1.
+    std::expected<void, std::string> appendRewind(std::uint64_t to_turn);
+
     // Records that the following turns use `model`. resume() reports the
     // newest one as the metadata's model.
     std::expected<void, std::string> appendModel(std::string_view model);

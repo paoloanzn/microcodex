@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <iomanip>
 #include <ios>
@@ -17,6 +18,7 @@
 #include <vector>
 
 #include "api.h"
+#include "json.h"
 
 namespace {
 
@@ -154,6 +156,21 @@ public:
     }
 };
 
+class RewindCommand final : public microcodex::SlashCommand {
+public:
+    [[nodiscard]] std::string_view name() const override { return "rewind"; }
+    [[nodiscard]] std::string_view description() const override { return "Go back to an earlier message and edit it"; }
+    [[nodiscard]] std::string_view argumentHint() const override { return "[turn]"; }
+
+    [[nodiscard]] std::vector<CommandEffect> run(const std::string_view arguments,
+                                                 const CommandSnapshot& /*snapshot*/) const override {
+        if (arguments.empty()) return {microcodex::RewindConversation{}};
+        auto turn = microcodex::json::unsignedInteger<std::uint64_t>(arguments);
+        if (!turn || *turn == 0) return {microcodex::ShowError{"Usage: /rewind [turn]"}};
+        return {microcodex::RewindConversation{turn}};
+    }
+};
+
 class NewCommand final : public microcodex::SlashCommand {
 public:
     [[nodiscard]] std::string_view name() const override { return "new"; }
@@ -256,6 +273,7 @@ std::expected<SlashCommandRegistry, std::string> makeBuiltinSlashCommands() {
              std::shared_ptr<const SlashCommand>(std::make_shared<ModelCommand>()),
              std::shared_ptr<const SlashCommand>(std::make_shared<EffortCommand>()),
              std::shared_ptr<const SlashCommand>(std::make_shared<CompactCommand>()),
+             std::shared_ptr<const SlashCommand>(std::make_shared<RewindCommand>()),
              std::shared_ptr<const SlashCommand>(std::make_shared<NewCommand>()),
              std::shared_ptr<const SlashCommand>(std::make_shared<StatusCommand>()),
              std::shared_ptr<const SlashCommand>(std::make_shared<QuitCommand>()),

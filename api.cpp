@@ -9,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <ctime>
 #include <exception>
 #include <expected>
@@ -788,13 +789,7 @@ std::expected<void, std::string> CodexApi::initializeConversation() {
             if (!saved) return std::unexpected(saved.error());
         }
 
-        session_id_ = resumed->metadata.id;
-        input_items_ = std::move(resumed->input_items);
-        completed_turns_ = std::move(resumed->completed_turns);
-        has_summary_ = resumed->has_summary;
-        compaction_generation_ = resumed->compaction_generation;
-        turn_number_ = resumed->next_turn_number - 1;
-        conversation_file_.emplace(std::move(*file));
+        installResumed(std::move(*resumed), std::move(*file));
         conversation_initialized_ = true;
         return {};
     }
@@ -820,6 +815,36 @@ std::expected<void, std::string> CodexApi::initializeConversation() {
     return {};
 }
 
+namespace {
+
+// The user message that starts saved turn `turn`.
+std::expected<std::string, std::string> savedUserMessage(const ConversationFile& file, const std::uint64_t turn) {
+    if (turn == 0 || turn > file.turnCount()) {
+        return std::unexpected("There is no saved turn " + std::to_string(turn));
+    }
+    auto turns = file.readTurnsBefore(static_cast<std::size_t>(turn), 1);
+    if (!turns) return std::unexpected(turns.error());
+    auto message = responseMessage(turns->back().items.front());
+    if (!message) return std::unexpected(message.error());
+    std::optional<ResponseMessage>& value = *message;
+    if (!value || value->role != "user") return std::unexpected("Saved turn does not start with a user message");
+    return std::move(value->text);
+}
+
+}  // namespace
+
+void CodexApi::installResumed(ResumedConversation resumed, ConversationFile file) {
+    session_id_ = std::move(resumed.metadata.id);
+    input_items_ = std::move(resumed.input_items);
+    completed_turns_ = std::move(resumed.completed_turns);
+    has_summary_ = resumed.has_summary;
+    compaction_generation_ = resumed.compaction_generation;
+    turn_number_ = resumed.next_turn_number - 1;
+    reported_input_tokens_ = 0;
+    turn_state_.clear();
+    conversation_file_.emplace(std::move(file));
+}
+
 std::expected<std::stop_token, std::string> CodexApi::beginOperation() {
     auto initialized = initializeConversation();
     if (!initialized) return std::unexpected(initialized.error());
@@ -830,6 +855,24 @@ std::expected<std::stop_token, std::string> CodexApi::beginOperation() {
     active_turn_stop_.emplace();
     turn_running_ = true;
     return active_turn_stop_->get_token();
+}
+
+std::expected<std::string, std::string> CodexApi::rewindConversation(const std::uint64_t turn) {
+    const std::lock_guard lock(turn_mutex_);
+    if (turn_running_) return std::unexpected("Cannot rewind while a turn is running");
+    if (!conversation_file_) return std::unexpected("There is no saved conversation to rewind");
+    auto text = savedUserMessage(*conversation_file_, turn);
+    if (!text) return std::unexpected(text.error());
+
+    // Append the marker, then rebuild the context exactly as a resume would,
+    // which also restores turns that compaction had summarized.
+    auto rewound = conversation_file_->appendRewind(turn - 1);
+    if (!rewound) return std::unexpected(rewound.error());
+    auto resumed = conversation_file_->resume();
+    if (!resumed) return std::unexpected(resumed.error());
+    ConversationFile file = std::move(*conversation_file_);
+    installResumed(std::move(*resumed), std::move(file));
+    return text;
 }
 
 std::expected<void, std::string> CodexApi::compactConversation() {

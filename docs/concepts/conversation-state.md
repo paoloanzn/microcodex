@@ -149,7 +149,7 @@ flowchart LR
     t3 -. replayed .-> i3
 ```
 
-There are four record types:
+There are five record types:
 
 - **`conversation`**: the first line, holding the metadata (ID, creation
   time, working directory, model).
@@ -159,6 +159,8 @@ There are four record types:
   number of the first turn it did not summarize (`keep_from_turn`).
 - **`model`**: written by each model change, holding the model of the turns
   that follow. Resume uses the newest one.
+- **`rewind`**: written by `/rewind`, holding the last turn that is still in
+  effect (`to_turn`). Later turns stay in the file but no longer count.
 
 A turn record is written once, when its turn ends. The record holds exactly
 the slice `input_items_[turn_start, end)` of that turn, so the file and the
@@ -171,14 +173,18 @@ by `fsync()`.
 record, and returns a `ResumedConversation`:
 
 1. Remember where each turn record starts (`TurnLocation`: number, offset,
-   length) and keep the last checkpoint.
+   length) and keep the last checkpoint. A `rewind` record forgets every
+   turn after its `to_turn`, and every checkpoint that summarized one of
+   them, so the next turn is numbered `to_turn + 1` again.
 2. If there is a checkpoint, start `input_items_` with its summary item.
 3. Append the items of every turn whose number is at least the checkpoint's
    `keep_from_turn` (all turns when there is no checkpoint), and add a
    `TurnBoundary` after each one.
 
 The result is the same `input_items_` and `completed_turns_` the previous
-process had after its last saved turn. Turns before `keep_from_turn` stay in
+process had after its last saved turn. `/rewind` uses the same path: it
+appends a `rewind` record and runs `resume()` again, which brings back, word
+for word, turns that compaction had replaced with a summary. Turns before `keep_from_turn` stay in
 the file, but are not loaded into memory.
 
 ### Reading history without loading it

@@ -281,6 +281,7 @@ prevent `mutable` members, global variables or I/O:
 | `SetComposerText{text}` | Replaces the editable input and places the cursor at the end without submitting. |
 | `ResetConversation` | The same as Ctrl-R. |
 | `CompactConversation` | Starts a summary request on the turn worker. The UI remains responsive and shows a notice or error when the request finishes. |
+| `RewindConversation{turn}` | Without a turn, opens a picker of recent user messages. With one, calls `CodexApi::rewindConversation()`, reloads the transcript and puts that turn's message in the composer. |
 | `Quit` | The same as Ctrl-Q. |
 | `OpenPicker{title, options, selected}` | Opens a picker. Each option holds a full command line, such as `/effort high`. |
 | `UpdateApi{apply}` | Calls `apply(CodexApi&)` on the main thread, and shows the text it returns as a notice or an error. Refused while a turn is running. |
@@ -329,7 +330,7 @@ flowchart LR
     run --> effects["effects"]
     error --> effects
     effects --> apply["applyCommandEffect()"] --> state[("UiState")]
-    apply -. "UpdateApi, ResetConversation, CompactConversation" .-> api["CodexApi"]
+    apply -. "UpdateApi, ResetConversation, CompactConversation, RewindConversation" .-> api["CodexApi"]
 ```
 
 `SlashCommandRegistry::dispatch()` reads the name up to the first whitespace.

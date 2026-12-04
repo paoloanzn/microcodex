@@ -7,7 +7,7 @@ write_test_credentials "$slash_home" || exit 1
 # expect_process increments tests_run before run_with_mock allocates its fixture.
 mock_number=$((tests_run + 2))
 mock_dir=$TEST_WORKDIR/mock-$mock_number
-expect_process "T11.1: slash commands change effort and model, reset, compact, refuse during a turn and quit" 0 \
+expect_process "T11.1: slash commands change effort and model, reset, compact, rewind, refuse during a turn and quit" 0 \
     run_with_mock slash-commands env CODEX_HOME="$slash_home" PATH="$TEST_BIN_DIR:$PATH" MICROCODEX_COMPACT_AT_TOKENS=0 \
         "$RUBY" "$TEST_DIR/slash-commands-ui.rb" microcodex "$mock_dir" <<'STDOUT' 3<<'STDERR'
 STDOUT
@@ -35,12 +35,23 @@ STDERR
 
 compacted_file=$(grep -l '"type":"checkpoint"' "$slash_home"/conversations/*.jsonl)
 [ -f "$compacted_file" ] || exit 1
-expect_process "T11.4: manual compaction saves one checkpoint without adding or removing turns" 0 \
+expect_process "T11.4: compaction saves one checkpoint, and rewind appends a marker instead of removing turns" 0 \
     "$RUBY" -rjson -e 'puts File.readlines(ARGV.first).map { |line| JSON.parse(line).fetch("type") }' \
         "$compacted_file" <<'STDOUT' 3<<'STDERR'
 conversation
 turn
 checkpoint
 turn
+rewind
+turn
+STDOUT
+STDERR
+
+compacted_id=$(basename "$compacted_file" .jsonl)
+expect_process "T11.5: show skips the turns a rewind dropped" 0 \
+    env CODEX_HOME="$slash_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex show "$compacted_id" <<'STDOUT' 3<<'STDERR'
+user: third again
+assistant: Command test reply
 STDOUT
 STDERR

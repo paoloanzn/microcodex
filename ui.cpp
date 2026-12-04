@@ -1518,6 +1518,50 @@ void resetConversation(UiState& state, microcodex::CodexApi& api, const TurnFutu
     state.dirty = true;
 }
 
+// Without a turn, opens a picker of recent user messages. With one, rewinds
+// the agent, reloads the transcript and puts that message in the composer.
+void rewindConversation(UiState& state, microcodex::CodexApi& api, const TurnFuture& turn,
+                        const std::optional<std::uint64_t> target) {
+    if (turn.valid()) {
+        addMessage(state, EntryKind::Error, "Cannot rewind while a turn is running");
+        return;
+    }
+    if (!target) {
+        auto turns = api.readHistoryBefore(api.savedTurnCount(), std::size_t{64} * 1024);
+        microcodex::OpenPicker picker{.title = "Rewind to", .options = {}, .selected = 0};
+        if (turns) {
+            for (const microcodex::SavedTurn& saved : *turns) {
+                auto message = microcodex::responseMessage(saved.items.front());
+                if (!message) continue;
+                const std::optional<microcodex::ResponseMessage>& value = *message;
+                if (!value) continue;
+                std::string label = value->text.substr(0, value->text.find('\n'));
+                picker.options.push_back({.label = std::move(label),
+                                          .description = "turn " + std::to_string(saved.number),
+                                          .command = "/rewind " + std::to_string(saved.number)});
+            }
+        }
+        if (picker.options.empty()) {
+            addMessage(state, EntryKind::Error, "There is no earlier message to rewind to");
+            return;
+        }
+        picker.selected = picker.options.size() - 1;
+        state.picker = std::move(picker);
+        return;
+    }
+    auto text = api.rewindConversation(*target);
+    if (!text) {
+        addMessage(state, EntryKind::Error, text.error());
+        return;
+    }
+    state.transcript.clear();
+    state.transcript_bytes = 0;
+    auto loaded = loadSavedHistory(state, api);
+    if (!loaded) addMessage(state, EntryKind::Error, loaded.error());
+    setComposerText(state, std::move(*text));
+    state.status = "Rewound to turn " + std::to_string(*target);
+}
+
 template <typename... Handlers>
 struct Overloaded : Handlers... {
     using Handlers::operator()...;
@@ -1537,6 +1581,7 @@ void applyCommandEffect(UiState& state, microcodex::CodexApi& api, TurnFuture& t
                        }
                        startWorker(state, api, turn, std::nullopt);
                    },
+                   [&](microcodex::RewindConversation& rewind) { rewindConversation(state, api, turn, rewind.turn); },
                    [&state](microcodex::Quit& /*quit*/) { state.quitting = true; },
                    [&state](microcodex::OpenPicker& picker) {
                        if (picker.options.empty()) return;
