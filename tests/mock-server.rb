@@ -67,21 +67,17 @@ end
 
 # The slash-commands UI test answers these: option 2 of the first question by
 # its number, then Linux and macOS and a typed "BSD" for the second.
-QUESTIONS = {questions: [
-  {question: "Which storage should the cache use?", header: "Storage", multiSelect: false,
-   options: [{label: "SQLite", description: "One file"}, {label: "Flat JSON files", description: "No dependency"}]},
-  {question: "Which platforms must it support?", header: "Platforms", multiSelect: true,
-   options: [{label: "Linux", description: "x86_64 and arm64"}, {label: "macOS", description: "arm64"},
-             {label: "Windows", description: "x86_64"}]}
-]}.freeze
+QUESTIONS = {
+  question_1: "Which storage should the cache use?", header_1: "Storage",
+  options_1: "SQLite: One file\nFlat JSON files: No dependency",
+  question_2: "Which platforms must it support?", header_2: "Platforms", multi_select_2: true,
+  options_2: "- Linux: x86_64 and arm64\n- macOS: arm64\n- Windows: x86_64"
+}.freeze
 QUESTION_ANSWERS = "My answers to your questions:\n" \
                    "- Which storage should the cache use? Flat JSON files\n" \
                    "- Which platforms must it support? Linux, macOS, BSD"
 # Asked again after the answers; the test dismisses it.
-DISMISSED_QUESTIONS = {questions: [
-  {question: "Anything else?", header: "Again", multiSelect: false,
-   options: [{label: "Yes", description: "Keep going"}, {label: "No", description: "Stop"}]}
-]}.freeze
+DISMISSED_QUESTIONS = {question_1: "Anything else?", header_1: "Again", options_1: "Yes: Keep going\nNo: Stop"}.freeze
 
 def question_call_response(call_id, questions)
   sse(

@@ -358,13 +358,14 @@ visible. The footer shows their keys.
 
 `ask_user_question` (see
 [built-in tools](../reference/built-in-tools.md#ask_user_question)) does not
-block its turn. `applyEvent()` keeps the questions of its last
-`ToolStarted` event in `UiState::asked_questions`, and
-`collectFinishedTurn()` opens them in `UiState::question` once the turn has
-succeeded. Like the picker, the open questions take every key except Ctrl-Q,
-Ctrl-L and scrolling. The last answer closes them and starts a turn with the
-answers as its message, through the same `sendMessage()` that the composer
-uses.
+block its turn. When one of its calls finishes successfully, `applyEvent()`
+reads the call's arguments with `readUserQuestions()` from
+`ask-user-question.h`, the same reader the tool's adapter uses, and keeps
+them in `UiState::asked_questions`. `collectFinishedTurn()` opens them in
+`UiState::question` once the turn has succeeded. Like the picker, the open
+questions take every key except Ctrl-Q, Ctrl-L and scrolling. The last answer
+closes them and starts a turn with the answers as its message, through the
+same `sendMessage()` that the composer uses.
 
 ### Adding a command
 

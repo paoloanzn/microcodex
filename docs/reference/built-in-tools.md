@@ -254,25 +254,26 @@ gets `SIGKILL`.
 ## `ask_user_question`
 
 Asks the user 1 to 4 multiple-choice questions. Only the interactive terminal
-UI offers it: one-shot prompts, `serve` and sub-agents have no user to answer.
-It is modeled on Claude Code's question tool.
+UI offers it (`makeCodingTools(true)`): one-shot prompts, `serve` and
+sub-agents have no user to answer. It is modeled on Claude Code's question
+tool, with flat arguments because `ToolArguments` reads only top-level
+scalars. Question N is these four members, for N from 1 to 4:
 
 | Argument | Type | Default | Notes |
 |---|---|---|---|
-| `questions` | array | required | 1 to 4 questions, at most 8 KiB of arguments in all. |
-| `questions[].question` | string | required | The full question. |
-| `questions[].header` | string | required | A short label shown before the question, such as `Approach`. |
-| `questions[].multiSelect` | boolean | required | Whether the user may choose several options. |
-| `questions[].options` | array | required | 2 to 4 options, each with a `label` and a `description`. |
+| `question_N` | string | required for N = 1 | The full question. Leave it out to ask fewer questions. |
+| `header_N` | string | required for N = 1 | A short label shown before the question, such as `Approach`. |
+| `multi_select_N` | boolean | `false` | Whether the user may choose several options. |
+| `options_N` | string | required for N = 1 | 2 to 4 options, one per line as `Label: description`. A line without `: ` is a label alone, and a leading `- ` is dropped. |
 
 The call does not wait for the user. It checks the questions and returns a
 fixed text that tells the model to end its turn. When the turn ends, the UI
-shows the last call's questions one at a time below the composer:
+shows the last successful call's questions one at a time below the composer:
 
 - Up and Down select, Enter chooses. A digit picks its option, or toggles it
-  when `multiSelect` is set; Space also toggles.
+  when `multi_select_N` is set; Space also toggles.
 - Typing fills an extra "Other" row, so the user can always answer in their
-  own words. With `multiSelect`, the typed text is added to the options
+  own words. With `multi_select_N`, the typed text is added to the options
   chosen.
 - Esc or Ctrl-C closes the questions without sending anything, so the user
   can write a message instead.
@@ -290,6 +291,7 @@ A turn that fails or is interrupted shows no questions.
 
 | Error | Cause |
 |---|---|
-| `Ask 1 to 4 questions`, `Give each question 2 to 4 options` | Too few or too many. |
-| `Keep the questions under 8 KiB` | The arguments are longer. The UI previews at most 16 KiB of a call, and needs the whole call to show the questions. |
-| `… is required`, and JSON errors | A required member is missing or malformed. |
+| `Ask at least one question in question_1` | No `question_N` is set. |
+| `Give question N 2 to 4 options, one per line in its options member` | `options_N` has too few or too many lines. |
+| `Keep the questions under 8 KiB` | The questions, headers and options are longer. The UI previews at most 16 KiB of a call, and needs the whole call to show the questions. |
+| `Expected a JSON string`, `JSON member '…' is not a boolean` | A member has the wrong type. |

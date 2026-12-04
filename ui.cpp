@@ -28,6 +28,7 @@
 
 #include "agent.h"
 #include "api.h"
+#include "ask-user-question.h"
 #include "conversation.h"
 #include "edit.h"
 #include "event-emitter.h"
@@ -122,8 +123,8 @@ struct UiState {
     std::string active_effort;
     // The open slash-command picker. While it is set it takes the keys.
     std::optional<microcodex::OpenPicker> picker;
-    // The questions of the running turn's last ask_user_question call. They
-    // open in `question` when the turn ends.
+    // The questions of the running turn's last successful ask_user_question
+    // call. They open in `question` when the turn ends.
     std::vector<microcodex::UserQuestion> asked_questions;
     // The open ask_user_question panel. While it is set it takes the keys.
     std::optional<OpenQuestions> question;
@@ -403,11 +404,6 @@ void applyEvent(UiState& state, const microcodex::CodexEvent& event) {
             break;
 
         case CodexEventType::ToolStarted:
-            if (event.tool_name == "ask_user_question") {
-                if (auto questions = microcodex::parseUserQuestions(event.text)) {
-                    state.asked_questions = std::move(*questions);
-                }
-            }
             addEntry(state, {
                                 .kind = EntryKind::Tool,
                                 .turn_id = event.turn_id,
@@ -443,6 +439,13 @@ void applyEvent(UiState& state, const microcodex::CodexEvent& event) {
             replaceEntryEdit(state, *entry, event.edit);
             entry->finished = true;
             entry->succeeded = event.succeeded;
+            // A successful ask_user_question call has valid questions in its
+            // arguments; they open when the turn ends.
+            if (event.succeeded && event.tool_name == "ask_user_question") {
+                if (auto questions = microcodex::readUserQuestions(microcodex::ToolArguments{entry->text})) {
+                    state.asked_questions = std::move(*questions);
+                }
+            }
             state.status = event.succeeded ? "Tool completed" : "Tool failed";
             break;
         }
@@ -881,7 +884,7 @@ std::string toolInvocation(const UiEntry& entry) {
         return entry.title;
     }
     if (entry.title == "ask_user_question") {
-        if (auto questions = microcodex::parseUserQuestions(entry.text)) {
+        if (auto questions = microcodex::readUserQuestions(microcodex::ToolArguments{entry.text})) {
             std::string asked = "Asked: ";
             for (const microcodex::UserQuestion& question : *questions) {
                 if (&question != &questions->front()) asked += " · ";
@@ -2125,7 +2128,6 @@ namespace microcodex {
 
 std::expected<void, std::string> runInteractive(CodexApiConfig config, const SlashCommandRegistry& commands) {
     PendingEvents pending;
-    config.tools.push_back(makeQuestionTool());
     CodexEventEmitter emitter([&pending](const CodexEvent& event) { pending.push(event); });
     UiState state;
     state.active_model = config.model;

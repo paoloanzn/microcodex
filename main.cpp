@@ -585,7 +585,9 @@ std::expected<std::optional<std::filesystem::path>, std::string> prepareResume(A
 std::expected<microcodex::CodexApiConfig, std::string> configureAgent(AgentRequest& request,
                                                                       std::optional<std::filesystem::path> resume_path,
                                                                       const microcodex::OAuthCredentials& credentials) {
-    auto config = microcodex::makeCodingAgentConfig(std::move(request.model));
+    // Only the terminal UI has a user to answer ask_user_question.
+    const bool interactive = !request.serve && !request.prompt;
+    auto config = microcodex::makeCodingAgentConfig(std::move(request.model), interactive);
     config.reasoning_effort = std::move(request.reasoning_effort);
     config.resume_conversation = std::move(resume_path);
     microcodex::applyOAuthCredentials(config, credentials);
