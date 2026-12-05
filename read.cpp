@@ -5,10 +5,13 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
-#include <fstream>
-#include <ios>
+#include <optional>
 #include <string>
+#include <utility>
+
+#include "io.h"
 
 namespace {
 
@@ -19,35 +22,28 @@ size_t bytesToRead(size_t size, size_t offset, size_t limit) { return std::min(l
 namespace microcodex {
 
 std::expected<std::string, std::string> read(const std::string& path, size_t offset, size_t limit) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-
+    const io::File file(path);
     if (!file) {
         return std::unexpected("Could not open file");
     }
 
-    const std::streamsize stream_size = file.tellg();
-    if (stream_size < 0) {
+    const std::optional<std::uint64_t> file_size = file.size();
+    if (!file_size) {
         return std::unexpected("Could not get file size");
     }
 
-    const auto size = static_cast<size_t>(stream_size);
+    const auto size = static_cast<size_t>(*file_size);
     if (offset > size) {
         return std::unexpected("Offset is beyond file size");
     }
 
-    file.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
-    if (!file) {
-        return std::unexpected("Could not seek in file");
-    }
-
     const size_t length = bytesToRead(size, offset, limit);
-    std::string data(length, '\0');
-
-    if (length > 0 && !file.read(data.data(), static_cast<std::streamsize>(length))) {
+    std::optional<std::string> data = file.readAt(offset, length);
+    if (!data || data->size() != length) {
         return std::unexpected("Could not read file");
     }
 
-    return data;
+    return std::move(*data);
 }
 
 }  // namespace microcodex

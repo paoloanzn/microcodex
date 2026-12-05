@@ -6,24 +6,20 @@
 #include <algorithm>
 #include <cstddef>
 #include <expected>
-#include <fstream>
-#include <ios>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "io.h"
 #include "read.h"
 
 namespace {
 
 constexpr std::size_t maximum_edit_size = static_cast<std::size_t>(-1);
 
-bool doesFileExist(const std::string& path) {
-    const std::ifstream file(path, std::ios::binary);
-    return !!file;
-}
+bool doesFileExist(const std::string& path) { return microcodex::io::canOpen(path); }
 
 struct Line {
     std::size_t begin;
@@ -210,14 +206,11 @@ std::expected<EditResult, std::string> edit(const std::string& path, const std::
     std::vector<EditHunk> hunks = makeHunks(*file_content, content, positions,
                                             {.old_length = old_content.size(), .new_length = new_content.size()});
 
-    std::ofstream file(path, std::ios::out | std::ios::trunc);
-    if (!file) {
+    const io::WriteStatus written = io::writeAll(path, content);
+    if (written == io::WriteStatus::OpenFailed) {
         return std::unexpected("Could not create file");
     }
-
-    file << content;
-
-    if (!file) {
+    if (written == io::WriteStatus::WriteFailed) {
         return std::unexpected("Failed to write to file");
     }
 

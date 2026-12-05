@@ -91,6 +91,7 @@ flowchart TB
 | `tool.h`, `tool.cpp` | The tool interface. See [tools](tools.md). |
 | `read.cpp`, `write.cpp`, `edit.cpp`, `glob.cpp`, `bash.cpp`, `bash-safety.cpp`, `ask-user-question.cpp` | The built-in tools. See [built-in tools](../reference/built-in-tools.md). |
 | `http.cpp` | `performHttpRequest()`: one synchronous libcurl request with streaming callbacks, timeouts and cancellation. |
+| `io.h` | File reads and writes, a line reader and a stdout/stderr printer on POSIX calls, in place of the C++ streams, whose locale code is the largest part of a static executable. |
 | `json.cpp` | A small JSON scanner. There is no JSON library; see [design rules](#design-rules). |
 | `oauth.cpp` | Browser and device-code login, and the `auth.json` credential file. |
 | `markdown.cpp`, `styled-text.cpp`, `shell-highlight.cpp`, `termbox.cpp` | Turning text into styled terminal rows, and the termbox2 input hooks for bracketed paste. |

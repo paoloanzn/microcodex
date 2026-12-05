@@ -7,15 +7,14 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
-#include <ios>
-#include <istream>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
+
+#include "io.h"
 
 namespace microcodex {
 
@@ -82,11 +81,11 @@ std::string* frontMatterField(FrontMatter& front_matter, const std::string_view 
 // Read the name and description from the YAML front matter that follows the
 // opening "---" line, up to the closing "---". Folded and literal block
 // scalars (">", ">-", "|", "|-") join their indented lines with spaces.
-FrontMatter readFrontMatter(std::istream& input) {
+FrontMatter readFrontMatter(io::LineReader& input) {
     FrontMatter front_matter;
     std::string line;
     std::string* folded = nullptr;
-    while (std::getline(input, line)) {
+    while (input.getline(line)) {
         if (trim(line) == "---") {
             front_matter.closed = true;
             break;
@@ -133,11 +132,11 @@ std::optional<SkillMetadata> readSkillMetadata(const std::filesystem::path& path
     const auto size = std::filesystem::file_size(path, error);
     if (error || size > maximum_skill_file_bytes) return std::nullopt;
 
-    std::ifstream input(path, std::ios::binary);
+    io::LineReader input(path.string());
     if (!input) return std::nullopt;
 
     std::string line;
-    if (!std::getline(input, line) || trim(line) != "---") return std::nullopt;
+    if (!input.getline(line) || trim(line) != "---") return std::nullopt;
 
     FrontMatter front_matter = readFrontMatter(input);
     if (!isValidFrontMatter(front_matter)) {
@@ -224,11 +223,9 @@ std::string loadGlobalInstructions() {
         std::error_code error;
         if (!std::filesystem::is_regular_file(path, error)) continue;
 
-        std::ifstream input(path, std::ios::binary);
-        std::string text(maximum_global_instructions_bytes + 1, '\0');
-        input.read(text.data(), static_cast<std::streamsize>(text.size()));
-        if (input.bad() || (!input && !input.eof())) continue;
-        text.resize(static_cast<std::size_t>(input.gcount()));
+        std::optional<std::string> read = io::readAt(path.string(), 0, maximum_global_instructions_bytes + 1);
+        if (!read) continue;
+        std::string text = std::move(*read);
 
         const bool cut = text.size() > maximum_global_instructions_bytes;
         if (cut) {
