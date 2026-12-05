@@ -104,6 +104,8 @@ make
 
 The executable is written to `build/microcodex`. Run the test suite with `make test`.
 
+`make` links the system's C and C++ libraries. The Linux release executables come from `make static` instead: one static file on musl and LLVM's libc++, which loads no shared library and so keeps a session's memory around 1 MiB. It needs [zig](https://ziglang.org) 0.14.1 for its bundled clang (`make static ZIG=/path/to/zig` when `zig` is not on `PATH`) and writes `build/static/microcodex`; `make test-static` tests it.
+
 ## Known bugs and issues
 
 - [View all issues](https://github.com/paoloanzn/microcodex/issues)

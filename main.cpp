@@ -25,6 +25,10 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#ifdef MICROCODEX_STATIC_RUNTIME
+#include <exception>
+#include <new>
+#endif
 
 #include "agent.h"
 #include "api.h"
@@ -653,3 +657,48 @@ int main(const int argc, char* argv[]) {
     }
     return runAgent(arguments, executable);
 }
+
+#ifdef MICROCODEX_STATIC_RUNTIME
+// Size, static build only: libc++abi's default terminate handler names the
+// uncaught exception's type, which links its whole C++ demangler (about
+// 90 KiB). Defining the handler variables and their setters here, as
+// libc++abi's cxa_handlers.cpp does, keeps that object out of the link. An
+// uncaught exception still prints its message and aborts.
+namespace {
+
+[[noreturn]] void terminateWithoutDemangling() noexcept {
+    std::string message = "microcodex: terminating due to an uncaught exception";
+    if (const std::exception_ptr exception = std::current_exception()) {
+        try {
+            std::rethrow_exception(exception);
+        } catch (const std::exception& error) {
+            message += std::string(": ") + error.what();
+        } catch (...) {
+            message += " of an unknown type";
+        }
+    }
+    message += '\n';
+    static_cast<void>(::write(STDERR_FILENO, message.data(), message.size()));
+    std::abort();
+}
+
+}  // namespace
+
+// NOLINTBEGIN: these names, types and definitions are libc++abi's ABI.
+extern "C" {
+void (*__cxa_terminate_handler)() = terminateWithoutDemangling;
+void (*__cxa_unexpected_handler)() = terminateWithoutDemangling;
+void (*__cxa_new_handler)() = nullptr;
+}
+
+namespace std {
+terminate_handler set_terminate(const terminate_handler handler) noexcept {
+    return __atomic_exchange_n(&__cxa_terminate_handler, handler != nullptr ? handler : terminateWithoutDemangling,
+                               __ATOMIC_ACQ_REL);
+}
+new_handler set_new_handler(const new_handler handler) noexcept {
+    return __atomic_exchange_n(&__cxa_new_handler, handler, __ATOMIC_ACQ_REL);
+}
+}  // namespace std
+// NOLINTEND
+#endif
