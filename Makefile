@@ -1,6 +1,5 @@
 UNAME_S := $(shell uname -s)
 PLATFORM_FLAGS :=
-PLATFORM_LIBS :=
 
 ifeq ($(UNAME_S),Darwin)
 CXX := clang++
@@ -10,7 +9,6 @@ PLATFORM_FLAGS += -isysroot $(SDKROOT)
 else ifeq ($(UNAME_S),Linux)
 CXX := g++
 CC  := gcc
-PLATFORM_LIBS += -lcrypto
 else
 $(error Unsupported operating system: $(UNAME_S))
 endif
@@ -50,10 +48,13 @@ OPTIMIZATION += -flto=auto
 DEAD_STRIP := -Wl,--gc-sections
 endif
 
-CXXFLAGS := -std=c++23 $(OPTIMIZATION) $(WARNINGS) -pthread $(PLATFORM_FLAGS) -isystem vendor/termbox2 -isystem vendor/md4c/src
-CFLAGS   := -std=c17 $(OPTIMIZATION) -Wall -Wextra $(PLATFORM_FLAGS)
+# TLS comes from BearSSL, built from vendor/bearssl with the other sources, so
+# the executable links only the C and C++ runtime libraries.
+CXXFLAGS := -std=c++23 $(OPTIMIZATION) $(WARNINGS) -pthread $(PLATFORM_FLAGS) -isystem vendor/termbox2 \
+	-isystem vendor/md4c/src -isystem vendor/bearssl/inc
+CFLAGS   := -std=c17 $(OPTIMIZATION) -Wall -Wextra $(PLATFORM_FLAGS) -Ivendor/bearssl/inc -Ivendor/bearssl/src
 LDFLAGS  := $(OPTIMIZATION) $(DEAD_STRIP) -pthread $(PLATFORM_FLAGS)
-LDLIBS   := -lcurl $(PLATFORM_LIBS)
+LDLIBS   :=
 
 # The linked executable keeps its symbol table for debuggers and profilers.
 # build/microcodex, the binary that is tested and released, is a stripped copy
@@ -64,10 +65,13 @@ STRIP ?= strip
 
 CPP_SOURCES := $(wildcard *.cpp)
 HEADERS     := $(wildcard *.h)
-C_SOURCES   := $(wildcard *.c) vendor/md4c/src/md4c.c
+BEARSSL_SOURCES := $(wildcard vendor/bearssl/src/*.c vendor/bearssl/src/*/*.c)
+C_SOURCES   := $(wildcard *.c) vendor/md4c/src/md4c.c $(BEARSSL_SOURCES)
 
 CPP_OBJECTS := $(patsubst %.cpp,build/%.cpp.o,$(CPP_SOURCES))
 C_OBJECTS   := $(patsubst %.c,build/%.c.o,$(C_SOURCES))
+# BearSSL seeds its random generator with getentropy(), which strict C17 hides.
+$(patsubst %.c,build/%.c.o,$(BEARSSL_SOURCES)): CFLAGS += -D_DEFAULT_SOURCE
 OBJECTS     := $(CPP_OBJECTS) $(C_OBJECTS)
 DEPENDENCIES := $(OBJECTS:.o=.d)
 

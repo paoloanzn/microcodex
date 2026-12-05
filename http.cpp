@@ -3,127 +3,786 @@
 
 #include "http.h"
 
-#include <curl/curl.h>
+// A small HTTP/1.1 client on BearSSL. It covers what microcodex needs: http
+// and https URLs, an HTTP proxy from the environment (CONNECT tunnels for
+// https), NO_PROXY, Content-Length, chunked and close-delimited bodies, idle and
+// total timeouts, and prompt interruption through the request's stop token.
+// Each request uses its own connection, closed when the response ends.
+
+#include <bearssl_ec.h>
+#include <bearssl_hash.h>
+#include <bearssl_pem.h>
+#include <bearssl_prf.h>
+#include <bearssl_rsa.h>
+#include <bearssl_ssl.h>
+#include <bearssl_x509.h>
+#include <netdb.h>
+
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <fcntl.h>
+#endif
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <expected>
+#include <limits>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <utility>
+#include <vector>
+
+#include "io.h"
 
 namespace microcodex {
 
 namespace {
 
-class CurlHeaders {
-public:
-    CurlHeaders() = default;
-    CurlHeaders(const CurlHeaders&) = delete;
-    CurlHeaders& operator=(const CurlHeaders&) = delete;
-    CurlHeaders(CurlHeaders&&) = delete;
-    CurlHeaders& operator=(CurlHeaders&&) = delete;
-    ~CurlHeaders() { curl_slist_free_all(headers_); }
+using Clock = std::chrono::steady_clock;
 
-    bool append(const std::string& header) {
-        curl_slist* appended = curl_slist_append(headers_, header.c_str());
-        if (appended == nullptr) return false;
-        headers_ = appended;
+char lower(const char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
+
+bool equalsIgnoringCase(const std::string_view left, const std::string_view right) {
+    return std::ranges::equal(left, right, [](const char a, const char b) { return lower(a) == lower(b); });
+}
+
+std::string errorText(const int error) { return std::generic_category().message(error); }
+
+// Parses the leading digits of `text` in base 10 or 16; nullopt when there is
+// no digit or the value overflows.
+std::optional<std::uint64_t> parseNumber(const std::string_view text, const unsigned base) {
+    std::uint64_t value = 0;
+    bool any_digit = false;
+    for (const char c : text) {
+        unsigned digit = 0;
+        if (c >= '0' && c <= '9') {
+            digit = static_cast<unsigned>(c - '0');
+        } else if (base == 16 && lower(c) >= 'a' && lower(c) <= 'f') {
+            digit = static_cast<unsigned>(lower(c) - 'a' + 10);
+        } else {
+            break;
+        }
+        if (value > (std::numeric_limits<std::uint64_t>::max() - digit) / base) return std::nullopt;
+        value = (value * base) + digit;
+        any_digit = true;
+    }
+    return any_digit ? std::optional(value) : std::nullopt;
+}
+
+// The status code of an "HTTP/1.1 200 OK" line.
+std::optional<std::uint64_t> parseStatus(const std::string_view line) {
+    if (!line.starts_with("HTTP/") || line.size() < 12) return std::nullopt;
+    return parseNumber(line.substr(9, 3), 10);
+}
+
+// --- Trust anchors -----------------------------------------------------------
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): BearSSL's destination callback signature.
+void appendBytes(void* context, const void* data, const std::size_t size) {
+    auto& out = *static_cast<std::vector<unsigned char>*>(context);
+    const std::span bytes(static_cast<const unsigned char*>(data), size);
+    out.insert(out.end(), bytes.begin(), bytes.end());
+}
+
+// The system's trusted root certificates as BearSSL trust anchors: each
+// root's name and public key, about 400 bytes per root. They are loaded once,
+// from SSL_CERT_FILE or the first CA bundle found in the usual places.
+class TrustStore {
+public:
+    static const TrustStore& system() {
+        static const TrustStore store = [] {
+            TrustStore loaded;
+            std::vector<std::string> paths;
+            if (const char* file = std::getenv("SSL_CERT_FILE"); file != nullptr && *file != '\0') {
+                paths.emplace_back(file);
+            }
+            // Debian, Ubuntu and Alpine; Fedora and RHEL; openSUSE; macOS and
+            // the BSDs; older RHEL.
+            for (const char* path : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
+                                     "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem", "/etc/pki/tls/cacert.pem"}) {
+                paths.emplace_back(path);
+            }
+            for (const std::string& path : paths) {
+                if (const std::optional<std::string> pem = io::readAll(path)) loaded.loadPem(*pem);
+                if (!loaded.anchors_.empty()) break;
+            }
+            return loaded;
+        }();
+        return store;
+    }
+
+    [[nodiscard]] std::span<const br_x509_trust_anchor> anchors() const { return anchors_; }
+
+private:
+    // Copies key material into storage that outlives the decoder. Each copy is
+    // its own vector, so its bytes stay in place as more are added.
+    unsigned char* keep(const unsigned char* data, const std::size_t size) {
+        const std::span bytes(data, size);
+        return storage_.emplace_back(bytes.begin(), bytes.end()).data();
+    }
+
+    void addCertificate(const std::vector<unsigned char>& der) {
+        std::vector<unsigned char> name;
+        br_x509_decoder_context decoder{};
+        br_x509_decoder_init(&decoder, &appendBytes, &name);
+        br_x509_decoder_push(&decoder, der.data(), der.size());
+        const br_x509_pkey* key = br_x509_decoder_get_pkey(&decoder);
+        if (key == nullptr) return;
+
+        br_x509_trust_anchor anchor{};
+        anchor.dn.data = keep(name.data(), name.size());
+        anchor.dn.len = name.size();
+        anchor.flags = br_x509_decoder_isCA(&decoder) != 0 ? BR_X509_TA_CA : 0;
+        anchor.pkey.key_type = key->key_type;
+        // NOLINTBEGIN(cppcoreguidelines-pro-type-union-access): BearSSL tags the key union with key_type.
+        if (key->key_type == BR_KEYTYPE_RSA) {
+            anchor.pkey.key.rsa = {.n = keep(key->key.rsa.n, key->key.rsa.nlen),
+                                   .nlen = key->key.rsa.nlen,
+                                   .e = keep(key->key.rsa.e, key->key.rsa.elen),
+                                   .elen = key->key.rsa.elen};
+        } else if (key->key_type == BR_KEYTYPE_EC) {
+            anchor.pkey.key.ec = {
+                .curve = key->key.ec.curve, .q = keep(key->key.ec.q, key->key.ec.qlen), .qlen = key->key.ec.qlen};
+        } else {
+            return;
+        }
+        // NOLINTEND(cppcoreguidelines-pro-type-union-access)
+        anchors_.push_back(anchor);
+    }
+
+    void loadPem(const std::string_view pem) {
+        br_pem_decoder_context decoder{};
+        br_pem_decoder_init(&decoder);
+        std::vector<unsigned char> der;
+        bool in_certificate = false;
+        // A final newline lets the decoder end a last object that lacks one.
+        for (std::string_view rest : {pem, std::string_view("\n")}) {
+            while (!rest.empty()) {
+                rest.remove_prefix(br_pem_decoder_push(&decoder, rest.data(), rest.size()));
+                switch (br_pem_decoder_event(&decoder)) {
+                    case BR_PEM_BEGIN_OBJ: {
+                        const std::string_view name = br_pem_decoder_name(&decoder);
+                        in_certificate = name == "CERTIFICATE" || name == "X509 CERTIFICATE";
+                        der.clear();
+                        br_pem_decoder_setdest(&decoder, in_certificate ? &appendBytes : nullptr, &der);
+                        break;
+                    }
+                    case BR_PEM_END_OBJ:
+                        if (in_certificate) addCertificate(der);
+                        in_certificate = false;
+                        break;
+                    case BR_PEM_ERROR: return;
+                    default: break;
+                }
+            }
+        }
+    }
+
+    std::vector<br_x509_trust_anchor> anchors_;
+    std::vector<std::vector<unsigned char>> storage_;
+};
+
+// A TLS 1.2 client with only forward-secret AEAD cipher suites. Configuring
+// it by hand, instead of br_ssl_client_init_full(), keeps CBC, 3DES, static RSA
+// key exchange and SHA-1 out of the executable.
+void initClient(br_ssl_client_context& client, br_x509_minimal_context& x509,
+                const std::span<const br_x509_trust_anchor> anchors) {
+    static constexpr std::array<std::uint16_t, 6> suites{
+        BR_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, BR_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+        BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,       BR_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+        BR_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,       BR_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+    };
+    br_ssl_client_zero(&client);
+    br_ssl_engine_set_versions(&client.eng, BR_TLS12, BR_TLS12);
+    br_x509_minimal_init(&x509, &br_sha256_vtable, anchors.data(), anchors.size());
+    br_x509_minimal_set_hash(&x509, br_sha256_ID, &br_sha256_vtable);
+    br_x509_minimal_set_hash(&x509, br_sha384_ID, &br_sha384_vtable);
+    br_x509_minimal_set_hash(&x509, br_sha512_ID, &br_sha512_vtable);
+    br_x509_minimal_set_rsa(&x509, br_rsa_pkcs1_vrfy_get_default());
+    br_x509_minimal_set_ecdsa(&x509, br_ec_get_default(), br_ecdsa_vrfy_asn1_get_default());
+    br_ssl_engine_set_suites(&client.eng, suites.data(), suites.size());
+    br_ssl_engine_set_default_ecdsa(&client.eng);
+    br_ssl_client_set_default_rsapub(&client);
+    br_ssl_engine_set_default_rsavrfy(&client.eng);
+    br_ssl_engine_set_hash(&client.eng, br_sha256_ID, &br_sha256_vtable);
+    br_ssl_engine_set_hash(&client.eng, br_sha384_ID, &br_sha384_vtable);
+    br_ssl_engine_set_prf_sha256(&client.eng, &br_tls12_sha256_prf);
+    br_ssl_engine_set_prf_sha384(&client.eng, &br_tls12_sha384_prf);
+    br_ssl_engine_set_default_aes_gcm(&client.eng);
+    br_ssl_engine_set_default_chapol(&client.eng);
+    br_ssl_engine_set_x509(&client.eng, &x509.vtable);
+}
+
+std::string certificateProblem(const int error) {
+    switch (error) {
+        case BR_ERR_X509_NOT_TRUSTED: return "unable to get local issuer certificate";
+        case BR_ERR_X509_EXPIRED: return "certificate has expired or is not yet valid";
+        case BR_ERR_X509_BAD_SERVER_NAME: return "certificate does not match the host name";
+        default: return "X.509 error " + std::to_string(error);
+    }
+}
+
+// --- Transport ---------------------------------------------------------------
+
+// A failed step. Transient failures (name lookup, connection, timeouts, a cut
+// transfer) may succeed on retry; configuration and certificate errors not.
+struct Failure {
+    std::string message;
+    bool transient = false;
+};
+
+#ifdef MSG_NOSIGNAL
+constexpr int send_flags = MSG_NOSIGNAL;
+#else
+constexpr int send_flags = 0;  // macOS: SO_NOSIGPIPE is set on the socket instead
+#endif
+
+// A non-blocking, close-on-exec stream socket that never raises SIGPIPE.
+int openSocket(const addrinfo& address) {
+#ifndef __APPLE__
+    return ::socket(address.ai_family, address.ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, address.ai_protocol);
+#else
+    const int socket = ::socket(address.ai_family, address.ai_socktype, address.ai_protocol);
+    if (socket < 0) return -1;
+    const int enable = 1;
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg): fcntl(2) is variadic for its argument.
+    const int status_flags = ::fcntl(socket, F_GETFL);
+    if (::fcntl(socket, F_SETFD, FD_CLOEXEC) != 0 || status_flags < 0 ||
+        ::fcntl(socket, F_SETFL, status_flags | O_NONBLOCK) != 0 ||
+        ::setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &enable, sizeof enable) != 0) {
+        ::close(socket);
+        return -1;
+    }
+    // NOLINTEND(cppcoreguidelines-pro-type-vararg)
+    return socket;
+#endif
+}
+
+// One connection to a server or proxy, optionally carrying TLS. Every wait
+// polls in short slices, so a stop request or a timeout ends it promptly.
+class Connection {
+public:
+    explicit Connection(const HttpRequest& request)
+        : request_(request),
+          deadline_(request.total_timeout_seconds > 0
+                        ? Clock::now() + std::chrono::seconds(request.total_timeout_seconds)
+                        : Clock::time_point::max()) {}
+    Connection(const Connection&) = delete;
+    Connection& operator=(const Connection&) = delete;
+    Connection(Connection&&) = delete;
+    Connection& operator=(Connection&&) = delete;
+    ~Connection() {
+        if (socket_ >= 0) ::close(socket_);
+    }
+
+    std::optional<Failure> connect(const std::string& host, const std::string& port) {
+        addrinfo hints{};
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        addrinfo* found = nullptr;
+        if (::getaddrinfo(host.c_str(), port.c_str(), &hints, &found) != 0 || found == nullptr) {
+            return Failure{.message = "Could not resolve host: " + host, .transient = true};
+        }
+        const std::unique_ptr<addrinfo, decltype(&::freeaddrinfo)> addresses(found, &::freeaddrinfo);
+        int last_error = ECONNREFUSED;
+        for (const addrinfo* address = found; address != nullptr; address = address->ai_next) {
+            const int socket = openSocket(*address);
+            if (socket < 0) {
+                last_error = errno;
+                continue;
+            }
+            if (::connect(socket, address->ai_addr, address->ai_addrlen) != 0 && errno != EINPROGRESS) {
+                last_error = errno;
+                ::close(socket);
+                continue;
+            }
+            if (std::optional<Failure> waited = waitFor(socket, POLLOUT)) {
+                ::close(socket);
+                return waited;
+            }
+            int error = 0;
+            socklen_t size = sizeof error;
+            if (::getsockopt(socket, SOL_SOCKET, SO_ERROR, &error, &size) != 0) error = errno;
+            if (error == 0) {
+                socket_ = socket;
+                return std::nullopt;
+            }
+            last_error = error;
+            ::close(socket);
+        }
+        return Failure{.message = "Failed to connect to " + host + " port " + port + ": " + errorText(last_error),
+                       .transient = true};
+    }
+
+    std::optional<Failure> startTls(const std::string& host) {
+        const TrustStore& store = TrustStore::system();
+        if (store.anchors().empty()) {
+            return Failure{.message = "No trusted CA certificates found; set SSL_CERT_FILE to a CA bundle"};
+        }
+        tls_ = std::make_unique<Tls>();
+        initClient(tls_->client, tls_->x509, store.anchors());
+        br_ssl_engine_set_buffer(&tls_->client.eng, tls_->buffer.data(), tls_->buffer.size(), 1);
+        if (br_ssl_client_reset(&tls_->client, host.c_str(), 0) == 0) return tlsFailure("TLS setup failed");
+        br_sslio_init(&tls_->io, &tls_->client.eng, &Connection::tlsRead, this, &Connection::tlsWrite, this);
+        return std::nullopt;
+    }
+
+    std::optional<Failure> writeAll(std::string_view data) {
+        if (tls_) {
+            if (br_sslio_write_all(&tls_->io, data.data(), data.size()) != 0 || br_sslio_flush(&tls_->io) != 0) {
+                return tlsFailure("Send failure");
+            }
+            return std::nullopt;
+        }
+        while (!data.empty()) {
+            const ssize_t sent = send(data.data(), data.size());
+            if (sent < 0) return failure_;
+            data.remove_prefix(static_cast<std::size_t>(sent));
+        }
+        return std::nullopt;
+    }
+
+    // Returns the bytes read, 0 at the end of the stream, or -1 with failure()
+    // set.
+    ssize_t read(const std::span<char> buffer) {
+        if (!tls_) return receive(buffer.data(), buffer.size());
+        const int count = br_sslio_read(&tls_->io, buffer.data(), buffer.size());
+        if (count > 0) return count;
+        // A clean TLS close, or a TCP close without close_notify, which many
+        // servers send; the HTTP framing still detects a cut response.
+        if (br_ssl_engine_last_error(&tls_->client.eng) == BR_ERR_OK || (end_of_stream_ && !failure_)) return 0;
+        failure_ = tlsFailure("Receive failure");
+        return -1;
+    }
+
+    [[nodiscard]] const std::optional<Failure>& failure() const { return failure_; }
+
+private:
+    struct Tls {
+        br_ssl_client_context client;
+        br_x509_minimal_context x509;
+        br_sslio_context io;
+        std::array<unsigned char, BR_SSL_BUFSIZE_BIDI> buffer;
+    };
+
+    std::optional<Failure> tlsFailure(const std::string& what) {
+        if (failure_) return failure_;
+        const int error = br_ssl_engine_last_error(&tls_->client.eng);
+        if (error >= BR_ERR_X509_OK) return Failure{.message = "SSL certificate problem: " + certificateProblem(error)};
+        return Failure{.message = what + " (TLS error " + std::to_string(error) + ")", .transient = true};
+    }
+
+    std::optional<Failure> waitFor(const int socket, const short events) {
+        const Clock::time_point idle_deadline = request_.idle_timeout_seconds > 0
+                                                    ? Clock::now() + std::chrono::seconds(request_.idle_timeout_seconds)
+                                                    : Clock::time_point::max();
+        for (;;) {
+            if (request_.stop_token.stop_requested()) return Failure{.message = "HTTP request interrupted"};
+            const Clock::time_point now = Clock::now();
+            if (now >= deadline_) {
+                return Failure{.message = "Operation timed out after " +
+                                          std::to_string(request_.total_timeout_seconds * 1000) + " milliseconds",
+                               .transient = true};
+            }
+            if (now >= idle_deadline) {
+                return Failure{.message = "Operation too slow: no data for " +
+                                          std::to_string(request_.idle_timeout_seconds) + " seconds",
+                               .transient = true};
+            }
+            pollfd entry{.fd = socket, .events = events, .revents = 0};
+            const int ready = ::poll(&entry, 1, 100);
+            if (ready > 0) return std::nullopt;
+            if (ready < 0 && errno != EINTR) return Failure{.message = errorText(errno), .transient = true};
+        }
+    }
+
+    ssize_t receive(void* data, const std::size_t size) {
+        for (;;) {
+            const ssize_t count = ::recv(socket_, data, size, 0);
+            if (count >= 0) {
+                end_of_stream_ = count == 0;
+                return count;
+            }
+            if (errno != EAGAIN && errno != EINTR) {  // EWOULDBLOCK is EAGAIN on Linux and macOS
+                failure_ = Failure{.message = "Receive failure: " + errorText(errno), .transient = true};
+                return -1;
+            }
+            failure_ = waitFor(socket_, POLLIN);
+            if (failure_) return -1;
+        }
+    }
+
+    ssize_t send(const void* data, const std::size_t size) {
+        for (;;) {
+            const ssize_t count = ::send(socket_, data, size, send_flags);
+            if (count >= 0) return count;
+            if (errno != EAGAIN && errno != EINTR) {  // EWOULDBLOCK is EAGAIN on Linux and macOS
+                failure_ = Failure{.message = "Send failure: " + errorText(errno), .transient = true};
+                return -1;
+            }
+            failure_ = waitFor(socket_, POLLOUT);
+            if (failure_) return -1;
+        }
+    }
+
+    // BearSSL's socket callbacks: bytes moved, or -1 for an error or the end
+    // of the stream.
+    static int tlsRead(void* context, unsigned char* data, const std::size_t size) {
+        const ssize_t count = static_cast<Connection*>(context)->receive(data, size);
+        return count > 0 ? static_cast<int>(count) : -1;
+    }
+    static int tlsWrite(void* context, const unsigned char* data, const std::size_t size) {
+        const ssize_t count = static_cast<Connection*>(context)->send(data, size);
+        return count > 0 ? static_cast<int>(count) : -1;
+    }
+
+    const HttpRequest& request_;
+    Clock::time_point deadline_;
+    int socket_ = -1;
+    bool end_of_stream_ = false;
+    std::unique_ptr<Tls> tls_;
+    std::optional<Failure> failure_;
+};
+
+// --- URL and proxy -----------------------------------------------------------
+
+struct Url {
+    bool https = false;
+    std::string host;
+    std::string port;
+    std::string target;  // path and query
+    bool has_credentials = false;
+};
+
+std::optional<Url> parseUrl(const std::string_view text) {
+    Url url;
+    std::string_view rest;
+    if (text.starts_with("https://")) {
+        url.https = true;
+        rest = text.substr(8);
+    } else if (text.starts_with("http://")) {
+        rest = text.substr(7);
+    } else {
+        return std::nullopt;
+    }
+    const std::size_t path = rest.find_first_of("/?#");
+    std::string_view authority = rest.substr(0, path);
+    url.target = path == std::string_view::npos || rest[path] == '#' ? "/" : std::string(rest.substr(path));
+    if (url.target.front() == '?') url.target.insert(0, "/");
+    url.target = url.target.substr(0, url.target.find('#'));
+    if (const std::size_t at = authority.rfind('@'); at != std::string_view::npos) {
+        url.has_credentials = true;
+        authority.remove_prefix(at + 1);
+    }
+    std::size_t colon = authority.rfind(':');
+    if (authority.starts_with('[')) {  // an IPv6 address
+        const std::size_t close = authority.find(']');
+        if (close == std::string_view::npos) return std::nullopt;
+        url.host = std::string(authority.substr(1, close - 1));
+        colon = authority.find(':', close);
+    } else {
+        url.host = std::string(authority.substr(0, colon));
+    }
+    if (colon == std::string_view::npos) {
+        url.port = url.https ? "443" : "80";
+    } else {
+        url.port = std::string(authority.substr(colon + 1));
+    }
+    if (url.host.empty() || url.port.empty()) return std::nullopt;
+    return url;
+}
+
+// The lowercase variable wins, as with curl; empty values count as unset.
+const char* environment(const char* lowercase, const char* uppercase) {
+    const char* value = std::getenv(lowercase);
+    if ((value == nullptr || *value == '\0') && uppercase != nullptr) value = std::getenv(uppercase);
+    return value != nullptr && *value != '\0' ? value : nullptr;
+}
+
+// NO_PROXY is a comma-separated list of host names, each matching itself and
+// its subdomains, or "*" for every host.
+bool bypassesProxy(const std::string_view host) {
+    const char* list = environment("no_proxy", "NO_PROXY");
+    if (list == nullptr) return false;
+    for (std::string_view entries(list); !entries.empty();) {
+        const std::size_t comma = entries.find(',');
+        std::string_view entry = entries.substr(0, comma);
+        entries = comma == std::string_view::npos ? std::string_view{} : entries.substr(comma + 1);
+        while (entry.starts_with(' ')) entry.remove_prefix(1);
+        while (entry.ends_with(' ')) entry.remove_suffix(1);
+        if (entry == "*") return true;
+        if (entry.starts_with('.')) entry.remove_prefix(1);
+        if (entry.empty()) continue;
+        if (equalsIgnoringCase(host, entry) ||
+            (host.size() > entry.size() && equalsIgnoringCase(host.substr(host.size() - entry.size()), entry) &&
+             host[host.size() - entry.size() - 1] == '.')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The proxy for `url` from https_proxy or http_proxy, if any. As with curl,
+// HTTP_PROXY in capitals is ignored: CGI servers set it from a request header.
+std::expected<std::optional<Url>, Failure> proxyFor(const Url& url) {
+    if (bypassesProxy(url.host)) return std::nullopt;
+    const char* value = url.https ? environment("https_proxy", "HTTPS_PROXY") : environment("http_proxy", nullptr);
+    if (value == nullptr) return std::nullopt;
+    std::string text(value);
+    if (text.find("://") == std::string::npos) text.insert(0, "http://");
+    std::optional<Url> proxy = parseUrl(text);
+    if (!proxy) return std::unexpected(Failure{.message = "Unsupported proxy URL: " + text});
+    if (proxy->https) return std::unexpected(Failure{.message = "HTTPS proxies are not supported"});
+    if (proxy->has_credentials) return std::unexpected(Failure{.message = "Proxy credentials are not supported"});
+    return proxy;
+}
+
+std::string requestHead(const HttpRequest& request, const Url& url, const bool via_proxy) {
+    const bool default_port = url.port == (url.https ? "443" : "80");
+    const bool has_accept = std::ranges::any_of(request.headers, [](const std::string_view header) {
+        return equalsIgnoringCase(header.substr(0, header.find(':')), "Accept");
+    });
+    std::string head = request.method == HttpMethod::Post ? "POST " : "GET ";
+    // Through a proxy, plain http requests name the whole URL.
+    head += via_proxy && !url.https ? std::string(request.url) : url.target;
+    head += " HTTP/1.1\r\nHost: " + url.host + (default_port ? "" : ":" + url.port) + "\r\nUser-Agent: microcodex\r\n";
+    if (!has_accept) head += "Accept: */*\r\n";
+    for (const std::string& header : request.headers) head += header + "\r\n";
+    if (request.method == HttpMethod::Post) head += "Content-Length: " + std::to_string(request.body.size()) + "\r\n";
+    head += "Connection: close\r\n\r\n";
+    return head;
+}
+
+// --- Response ----------------------------------------------------------------
+
+struct Handlers {
+    HttpDataHandler body;
+    HttpDataHandler header;
+    void* user_data;
+};
+
+// Reads one response and hands its header lines and body to the caller's
+// handlers. A step returns false once the transfer has to stop; result() then
+// says why.
+class Transfer {
+public:
+    Transfer(Connection& connection, const HttpRequest& request, const Handlers handlers)
+        : connection_(connection), request_(request), handlers_(handlers) {}
+
+    [[nodiscard]] long status() const { return status_; }
+    [[nodiscard]] const std::optional<Failure>& failure() const { return failure_; }
+
+    // Reads the status line and headers, skipping interim 1xx responses.
+    bool readHead() {
+        for (;;) {
+            const std::optional<std::string> status_line = line();
+            if (!status_line) return fail({.message = "Empty reply from server", .transient = true});
+            const std::optional<std::uint64_t> status = parseStatus(*status_line);
+            if (!status) return fail({.message = "Unsupported HTTP response"});
+            status_ = static_cast<long>(*status);
+            const bool interim = status_ >= 100 && status_ < 200;
+            if (!interim) return deliverHeader(*status_line) && readHeaders();
+            if (!skipHeaders()) return false;
+        }
+    }
+
+    bool readBody() {
+        if (status_ == 204 || status_ == 304) return true;
+        if (chunked_) return readChunked();
+        std::uint64_t received = 0;
+        while (!content_length_ || received < *content_length_) {
+            if (buffer_.empty() && !fill(1)) {
+                if (!content_length_ && !connection_.failure()) return true;  // the body ends with the connection
+                return fail({.message = "transfer closed with " +
+                                        std::to_string(content_length_.value_or(received) - received) +
+                                        " bytes remaining to read",
+                             .transient = true});
+            }
+            const std::size_t take =
+                content_length_
+                    ? static_cast<std::size_t>(std::min<std::uint64_t>(buffer_.size(), *content_length_ - received))
+                    : buffer_.size();
+            if (!deliverBody(std::string_view(buffer_).substr(0, take))) return false;
+            received += take;
+            buffer_.erase(0, take);
+        }
         return true;
     }
 
-    [[nodiscard]] curl_slist* get() const { return headers_; }
+    std::expected<HttpResponse, HttpError> result() {
+        if (request_.stop_token.stop_requested())
+            return std::unexpected(HttpError{.message = "HTTP request interrupted"});
+        if (!callback_error_.empty()) return std::unexpected(HttpError{.message = std::move(callback_error_)});
+        if (failure_) {
+            // A cut error body (such as HTTP 401) is no evidence that the
+            // request itself can succeed on retry.
+            const bool retryable = failure_->transient && (status_ == 0 || (status_ >= 200 && status_ < 300));
+            return std::unexpected(
+                HttpError{.message = "HTTP request failed: " + failure_->message, .retryable = retryable});
+        }
+        return HttpResponse{.status = status_, .body = std::move(body_)};
+    }
 
 private:
-    curl_slist* headers_ = nullptr;
-};
+    // Keeps the connection's own failure, which is more precise, if it has one.
+    bool fail(Failure failure) {
+        if (!failure_) failure_ = connection_.failure().value_or(std::move(failure));
+        return false;
+    }
 
-struct RequestState {
-    const HttpRequest& request;
-    HttpDataHandler body_handler;
-    HttpDataHandler header_handler;
-    void* user_data;
-    std::string body;
-    std::string error;
-};
+    // Hands each header line, then the blank line ending them, to the caller.
+    bool readHeaders() {
+        for (;;) {
+            const std::optional<std::string> header = line();
+            if (!header) return fail({.message = "Incomplete response head", .transient = true});
+            if (*header == "\r\n" || *header == "\n") return deliverHeader("\r\n");
+            noteFraming(*header);
+            if (!deliverHeader(*header)) return false;
+        }
+    }
 
-std::size_t receiveBody(char* data, const std::size_t size, const std::size_t count, void* user_data) {
-    const std::size_t byte_count = size * count;
-    auto& state = *static_cast<RequestState*>(user_data);
-    if (state.request.stop_token.stop_requested()) return 0;
+    // Skips the header lines of an interim response.
+    bool skipHeaders() {
+        for (;;) {
+            const std::optional<std::string> header = line();
+            if (!header) return fail({.message = "Incomplete response head", .transient = true});
+            if (*header == "\r\n" || *header == "\n") return true;
+        }
+    }
 
-    try {
-        if (state.body_handler != nullptr) {
-            auto handled = state.body_handler(std::string_view(data, byte_count), state.user_data);
-            if (!handled) {
-                state.error = handled.error();
-                return 0;
+    // Buffers at least `count` bytes; false at the end of the stream or on a
+    // read failure.
+    bool fill(const std::size_t count) {
+        std::array<char, 16384> chunk{};
+        while (buffer_.size() < count) {
+            const ssize_t received = connection_.read(chunk);
+            if (received <= 0) return false;
+            buffer_.append(chunk.data(), static_cast<std::size_t>(received));
+        }
+        return true;
+    }
+
+    // The next line, with its line ending.
+    std::optional<std::string> line() {
+        for (;;) {
+            if (const std::size_t end = buffer_.find('\n'); end != std::string::npos) {
+                std::string text = buffer_.substr(0, end + 1);
+                buffer_.erase(0, end + 1);
+                return text;
+            }
+            if (!fill(buffer_.size() + 1)) return std::nullopt;
+        }
+    }
+
+    void noteFraming(const std::string_view header) {
+        const std::size_t colon = header.find(':');
+        if (colon == std::string_view::npos) return;
+        std::string_view value = header.substr(colon + 1);
+        while (value.starts_with(' ') || value.starts_with('\t')) value.remove_prefix(1);
+        if (equalsIgnoringCase(header.substr(0, colon), "Content-Length")) {
+            content_length_ = parseNumber(value, 10);
+        } else if (equalsIgnoringCase(header.substr(0, colon), "Transfer-Encoding")) {
+            chunked_ = value.find("chunked") != std::string_view::npos;
+        }
+    }
+
+    bool readChunked() {
+        for (;;) {
+            const std::optional<std::string> size_line = line();
+            if (!size_line) {
+                return fail({.message = "transfer closed with outstanding read data remaining", .transient = true});
+            }
+            const std::optional<std::uint64_t> size = parseNumber(*size_line, 16);
+            if (!size) return fail({.message = "Illegal or missing hexadecimal sequence in chunked-encoding"});
+            if (*size == 0) return true;  // trailers are ignored; the connection closes
+            for (std::uint64_t remaining = *size; remaining > 0;) {
+                if (buffer_.empty() && !fill(1)) {
+                    return fail({.message = "transfer closed with outstanding read data remaining", .transient = true});
+                }
+                const auto take = static_cast<std::size_t>(std::min<std::uint64_t>(buffer_.size(), remaining));
+                if (!deliverBody(std::string_view(buffer_).substr(0, take))) return false;
+                buffer_.erase(0, take);
+                remaining -= take;
+            }
+            if (!line()) {  // the chunk's own line ending
+                return fail({.message = "transfer closed with outstanding read data remaining", .transient = true});
             }
         }
+    }
 
+    bool deliverBody(const std::string_view data) {
+        if (!deliver(handlers_.body, data, "HTTP body callback failed")) return false;
         const std::size_t remaining =
-            state.request.maximum_response_bytes - std::min(state.body.size(), state.request.maximum_response_bytes);
-        state.body.append(data, std::min(byte_count, remaining));
-        if (state.body_handler == nullptr && byte_count > remaining) {
-            state.error = "HTTP response exceeds its size limit";
-            return 0;
+            request_.maximum_response_bytes - std::min(body_.size(), request_.maximum_response_bytes);
+        body_.append(data.substr(0, remaining));
+        if (handlers_.body == nullptr && data.size() > remaining) {
+            callback_error_ = "HTTP response exceeds its size limit";
+            return false;
         }
-    } catch (const std::exception& error) {
-        state.error = std::string("HTTP body callback failed: ") + error.what();
-        return 0;
-    } catch (...) {
-        state.error = "HTTP body callback failed";
-        return 0;
+        return true;
     }
-    return byte_count;
-}
 
-std::size_t receiveHeader(char* data, const std::size_t size, const std::size_t count, void* user_data) {
-    const std::size_t byte_count = size * count;
-    auto& state = *static_cast<RequestState*>(user_data);
-    if (state.request.stop_token.stop_requested()) return 0;
-    if (state.header_handler == nullptr) return byte_count;
+    bool deliverHeader(const std::string_view line) {
+        return deliver(handlers_.header, line, "HTTP header callback failed");
+    }
 
-    try {
-        auto handled = state.header_handler(std::string_view(data, byte_count), state.user_data);
-        if (!handled) {
-            state.error = handled.error();
-            return 0;
+    // Handlers may throw; no exception leaves the transfer.
+    bool deliver(const HttpDataHandler handler, const std::string_view data, const char* what) {
+        if (request_.stop_token.stop_requested()) return false;
+        if (handler == nullptr) return true;
+        try {
+            if (auto handled = handler(data, handlers_.user_data); !handled) {
+                callback_error_ = std::move(handled.error());
+                return false;
+            }
+        } catch (const std::exception& error) {
+            callback_error_ = std::string(what) + ": " + error.what();
+            return false;
+        } catch (...) {
+            callback_error_ = what;
+            return false;
         }
-    } catch (const std::exception& error) {
-        state.error = std::string("HTTP header callback failed: ") + error.what();
-        return 0;
-    } catch (...) {
-        state.error = "HTTP header callback failed";
-        return 0;
+        return true;
     }
-    return byte_count;
-}
 
-int transferProgress(void* user_data, curl_off_t /*unused*/, curl_off_t /*unused*/, curl_off_t /*unused*/,
-                     curl_off_t /*unused*/) {
-    const auto& state = *static_cast<const RequestState*>(user_data);
-    return state.request.stop_token.stop_requested() ? 1 : 0;
-}
+    Connection& connection_;
+    const HttpRequest& request_;
+    Handlers handlers_;
+    std::string buffer_;  // received bytes not yet consumed
+    long status_ = 0;
+    std::optional<std::uint64_t> content_length_;
+    bool chunked_ = false;
+    std::string body_;
+    std::string callback_error_;
+    std::optional<Failure> failure_;
+};
 
-// Do not retry configuration, certificate, or callback errors. Use the curl
-// result, not the platform-dependent diagnostic text.
-bool isTransientTransferError(const CURLcode code) {
-    switch (code) {
-        case CURLE_COULDNT_RESOLVE_PROXY:
-        case CURLE_COULDNT_RESOLVE_HOST:
-        case CURLE_COULDNT_CONNECT:
-        case CURLE_OPERATION_TIMEDOUT:
-        case CURLE_SEND_ERROR:
-        case CURLE_RECV_ERROR:
-        case CURLE_GOT_NOTHING:
-        case CURLE_PARTIAL_FILE:
-        case CURLE_HTTP2:
-        case CURLE_HTTP2_STREAM: return true;
-        default: return false;
+// Asks the proxy for a tunnel to the server's https port.
+std::optional<Failure> openTunnel(Connection& connection, const HttpRequest& request, const Url& url) {
+    const std::string address =
+        (url.host.find(':') == std::string::npos ? url.host : "[" + url.host + "]") + ":" + url.port;
+    if (auto failure = connection.writeAll("CONNECT " + address + " HTTP/1.1\r\nHost: " + address +
+                                           "\r\nUser-Agent: microcodex\r\n\r\n")) {
+        return failure;
     }
+    Transfer tunnel(connection, request, {.body = nullptr, .header = nullptr, .user_data = nullptr});
+    if (!tunnel.readHead()) return tunnel.failure().value_or(Failure{.message = "HTTP request interrupted"});
+    if (tunnel.status() != 200) {
+        return Failure{.message = "CONNECT tunnel failed, response " + std::to_string(tunnel.status())};
+    }
+    return std::nullopt;
 }
 
 }  // namespace
@@ -131,75 +790,34 @@ bool isTransientTransferError(const CURLcode code) {
 std::expected<HttpResponse, HttpError> performHttpRequest(const HttpRequest& request,
                                                           const HttpDataHandler body_handler,
                                                           const HttpDataHandler header_handler, void* user_data) {
-    static const CURLcode curl_initialization = curl_global_init(CURL_GLOBAL_DEFAULT);
-    if (curl_initialization != CURLE_OK) {
-        return std::unexpected(HttpError{.message = std::string("Could not initialize HTTP client: ") +
-                                                    curl_easy_strerror(curl_initialization)});
-    }
-
-    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), &curl_easy_cleanup);
-    if (!curl) return std::unexpected(HttpError{.message = "Could not create HTTP request"});
-
-    CurlHeaders headers;
-    for (const std::string& header : request.headers) {
-        if (!headers.append(header)) return std::unexpected(HttpError{.message = "Could not allocate HTTP headers"});
-    }
-
-    RequestState state{
-        .request = request,
-        .body_handler = body_handler,
-        .header_handler = header_handler,
-        .user_data = user_data,
-        .body = {},
-        .error = {},
+    const auto failed = [&request](const Failure& failure) {
+        if (request.stop_token.stop_requested())
+            return std::unexpected(HttpError{.message = "HTTP request interrupted"});
+        return std::unexpected(
+            HttpError{.message = "HTTP request failed: " + failure.message, .retryable = failure.transient});
     };
-    const std::string url(request.url);
-    std::array<char, CURL_ERROR_SIZE> curl_error{};
-    const auto set_option = [&curl](const CURLoption option, const auto value) {
-        return curl_easy_setopt(curl.get(), option, value) == CURLE_OK;
-    };
+    const std::optional<Url> url = parseUrl(request.url);
+    if (!url) return failed({.message = "URL using bad/illegal format or missing URL"});
+    const std::expected<std::optional<Url>, Failure> proxy = proxyFor(*url);
+    if (!proxy) return failed(proxy.error());
 
-    if (!set_option(CURLOPT_URL, url.c_str()) || !set_option(CURLOPT_HTTPHEADER, headers.get()) ||
-        !set_option(CURLOPT_WRITEFUNCTION, &receiveBody) || !set_option(CURLOPT_WRITEDATA, &state) ||
-        !set_option(CURLOPT_HEADERFUNCTION, &receiveHeader) || !set_option(CURLOPT_HEADERDATA, &state) ||
-        !set_option(CURLOPT_XFERINFOFUNCTION, &transferProgress) || !set_option(CURLOPT_XFERINFODATA, &state) ||
-        !set_option(CURLOPT_NOPROGRESS, 0L) || !set_option(CURLOPT_ERRORBUFFER, curl_error.data()) ||
-        !set_option(CURLOPT_USERAGENT, "microcodex") || !set_option(CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS) ||
-        !set_option(CURLOPT_NOSIGNAL, 1L)) {
-        return std::unexpected(HttpError{.message = "Could not configure HTTP request"});
+    Connection connection(request);
+    const Url first_hop = proxy->value_or(*url);
+    if (auto failure = connection.connect(first_hop.host, first_hop.port)) return failed(*failure);
+    if (proxy->has_value() && url->https) {
+        if (auto failure = openTunnel(connection, request, *url)) return failed(*failure);
     }
-
-    if (request.method == HttpMethod::Post &&
-        (!set_option(CURLOPT_POST, 1L) || !set_option(CURLOPT_POSTFIELDS, request.body.data()) ||
-         !set_option(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size())))) {
-        return std::unexpected(HttpError{.message = "Could not configure HTTP request body"});
+    if (url->https) {
+        if (auto failure = connection.startTls(url->host)) return failed(*failure);
     }
-    if (request.method == HttpMethod::Get && !set_option(CURLOPT_HTTPGET, 1L)) {
-        return std::unexpected(HttpError{.message = "Could not configure HTTP GET request"});
-    }
-    if (request.idle_timeout_seconds > 0 && (!set_option(CURLOPT_LOW_SPEED_LIMIT, 1L) ||
-                                             !set_option(CURLOPT_LOW_SPEED_TIME, request.idle_timeout_seconds))) {
-        return std::unexpected(HttpError{.message = "Could not configure HTTP idle timeout"});
-    }
-    if (request.total_timeout_seconds > 0 && !set_option(CURLOPT_TIMEOUT, request.total_timeout_seconds)) {
-        return std::unexpected(HttpError{.message = "Could not configure HTTP timeout"});
+    if (auto failure =
+            connection.writeAll(requestHead(request, *url, proxy->has_value()) + std::string(request.body))) {
+        return failed(*failure);
     }
 
-    const CURLcode result = curl_easy_perform(curl.get());
-    long status = 0;
-    curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status);
-
-    if (request.stop_token.stop_requested()) return std::unexpected(HttpError{.message = "HTTP request interrupted"});
-    if (!state.error.empty()) return std::unexpected(HttpError{.message = std::move(state.error)});
-    if (result != CURLE_OK) {
-        const std::string detail =
-            curl_error[0] != '\0' ? std::string(curl_error.data()) : std::string(curl_easy_strerror(result));
-        // A truncated error body (e.g. HTTP 401) is not evidence that the
-        // request itself can succeed on retry.
-        const bool retryable = (status == 0 || (status >= 200 && status < 300)) && isTransientTransferError(result);
-        return std::unexpected(HttpError{.message = "HTTP request failed: " + detail, .retryable = retryable});
-    }
-    return HttpResponse{.status = status, .body = std::move(state.body)};
+    Transfer transfer(connection, request, {.body = body_handler, .header = header_handler, .user_data = user_data});
+    if (transfer.readHead()) transfer.readBody();
+    return transfer.result();
 }
 
 }  // namespace microcodex

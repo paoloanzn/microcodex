@@ -3,22 +3,12 @@
 
 #include "oauth.h"
 
-#include "api.h"
-#include "json.h"
-
-#ifdef __APPLE__
-#include <CommonCrypto/CommonDigest.h>
-#elif defined(__linux__)
-#include <openssl/sha.h>
-#else
-#error "OAuth SHA-256 is unsupported on this platform"
-#endif
-#include <curl/curl.h>
+#include <bearssl_hash.h>
 
 #include <arpa/inet.h>  // IWYU pragma: keep
 #include <fcntl.h>
 #include <netinet/in.h>
-#include <stdlib.h>  // NOLINT(modernize-deprecated-headers): arc4random_buf is not in <cstdlib>.
+#include <sys/random.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -49,6 +39,10 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "api.h"
+#include "http.h"
+#include "json.h"
 
 namespace {
 
@@ -203,22 +197,24 @@ std::expected<std::string, std::string> base64UrlDecode(std::string_view encoded
 // Generates the high-entropy PKCE verifier and anti-CSRF state value.
 std::string randomBase64Url(const std::size_t byte_count) {
     std::vector<unsigned char> bytes(byte_count);
-    // arc4random_buf is provided by macOS and modern glibc and needs no
-    // caller-managed state.
-    ::arc4random_buf(bytes.data(), bytes.size());
+    // getentropy reads the kernel's random source on Linux (glibc and musl)
+    // and macOS, at most 256 bytes per call.
+    constexpr std::size_t maximum_entropy_bytes = 256;
+    for (std::size_t done = 0; done < bytes.size();) {
+        const std::size_t chunk = std::min(bytes.size() - done, maximum_entropy_bytes);
+        if (::getentropy(&bytes[done], chunk) != 0) std::abort();  // no safe fallback for a PKCE secret
+        done += chunk;
+    }
     return base64UrlEncode(bytes);
 }
 
 // RFC 7636 defines an S256 challenge as BASE64URL(SHA256(verifier)).
 std::string sha256Base64Url(const std::string_view value) {
-#ifdef __APPLE__
-    std::array<unsigned char, CC_SHA256_DIGEST_LENGTH> digest{};
-    CC_SHA256(value.data(), static_cast<CC_LONG>(value.size()), digest.data());
-#else
-    std::array<unsigned char, SHA256_DIGEST_LENGTH> digest{};
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): OpenSSL hashes unsigned char bytes.
-    SHA256(reinterpret_cast<const unsigned char*>(value.data()), value.size(), digest.data());
-#endif
+    std::array<unsigned char, br_sha256_SIZE> digest{};
+    br_sha256_context context{};
+    br_sha256_init(&context);
+    br_sha256_update(&context, value.data(), value.size());
+    br_sha256_out(&context, digest.data());
     return base64UrlEncode(digest);
 }
 
@@ -521,30 +517,6 @@ void sendHttpResponse(const int connection, const HttpStatus status, const std::
     }
 }
 
-struct HttpResponse {
-    long status = 0;
-    std::string body;
-    std::string callback_error;
-};
-
-// libcurl invokes this through a C ABI. Catch every exception here so none
-// can cross that boundary, and cap the response before appending it.
-std::size_t receiveHttpBody(char* data, const std::size_t size, const std::size_t count, void* user_data) {
-    const std::size_t byte_count = size * count;
-    auto& response = *static_cast<HttpResponse*>(user_data);
-    try {
-        if (byte_count > maximum_token_response_size - std::min(response.body.size(), maximum_token_response_size)) {
-            response.callback_error = "OAuth token response is too large";
-            return 0;
-        }
-        response.body.append(data, byte_count);
-    } catch (...) {
-        response.callback_error = "Could not store OAuth token response";
-        return 0;
-    }
-    return byte_count;
-}
-
 // Reads one request and returns its target when it is a well-formed GET.
 // Anything else is answered with 400, and the caller keeps waiting.
 std::optional<std::string> readGetTarget(const int connection, const std::chrono::steady_clock::time_point deadline) {
@@ -582,7 +554,7 @@ struct TokenPost {
     long timeout_seconds;
 };
 
-std::expected<HttpResponse, std::string> postBody(const TokenPost& request) {
+std::expected<microcodex::HttpResponse, std::string> postBody(const TokenPost& request) {
     const std::string& url = request.url;
     const std::string& body = request.body;
     const long timeout_seconds = request.timeout_seconds;
@@ -590,48 +562,33 @@ std::expected<HttpResponse, std::string> postBody(const TokenPost& request) {
         return std::unexpected("OAuth token request timeout must be greater than zero");
     }
 
-    static const CURLcode curl_initialization = curl_global_init(CURL_GLOBAL_DEFAULT);
-    if (curl_initialization != CURLE_OK) {
-        return std::unexpected(std::string("Could not initialize HTTP client: ") +
-                               curl_easy_strerror(curl_initialization));
-    }
-    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), &curl_easy_cleanup);
-    if (!curl) {
-        return std::unexpected("Could not create OAuth token request");
-    }
-
-    HttpResponse response;
-    std::array<char, CURL_ERROR_SIZE> curl_error{};
-    curl_slist* raw_headers = curl_slist_append(nullptr, request.content_type.c_str());
-    if (raw_headers == nullptr) {
-        return std::unexpected("Could not allocate OAuth request headers");
-    }
-    const std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(raw_headers, &curl_slist_free_all);
-
-    const auto set_option = [&curl](const CURLoption option, const auto value) {
-        return curl_easy_setopt(curl.get(), option, value) == CURLE_OK;
+    const std::vector<std::string> headers{request.content_type};
+    // Enforces the size cap with its own message; the transport keeps a
+    // bounded copy of the body for the caller.
+    const auto check_size = [](const std::string_view data, void* user_data) -> std::expected<void, std::string> {
+        auto& received = *static_cast<std::size_t*>(user_data);
+        received += data.size();
+        if (received > maximum_token_response_size) return std::unexpected("too large");
+        return {};
     };
-    if (!set_option(CURLOPT_URL, url.c_str()) || !set_option(CURLOPT_HTTPHEADER, headers.get()) ||
-        !set_option(CURLOPT_POST, 1L) || !set_option(CURLOPT_POSTFIELDS, body.data()) ||
-        !set_option(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size())) ||
-        !set_option(CURLOPT_WRITEFUNCTION, &receiveHttpBody) || !set_option(CURLOPT_WRITEDATA, &response) ||
-        !set_option(CURLOPT_ERRORBUFFER, curl_error.data()) || !set_option(CURLOPT_USERAGENT, "microcodex") ||
-        !set_option(CURLOPT_CONNECTTIMEOUT, timeout_seconds) || !set_option(CURLOPT_TIMEOUT, timeout_seconds) ||
-        !set_option(CURLOPT_NOSIGNAL, 1L)) {
-        return std::unexpected("Could not configure OAuth token request");
+    std::size_t received = 0;
+    auto response = microcodex::performHttpRequest(
+        {
+            .method = microcodex::HttpMethod::Post,
+            .url = url,
+            .headers = headers,
+            .body = body,
+            .idle_timeout_seconds = timeout_seconds,
+            .total_timeout_seconds = timeout_seconds,
+            .maximum_response_bytes = maximum_token_response_size,
+            .stop_token = {},
+        },
+        check_size, nullptr, &received);
+    if (!response) {
+        if (received > maximum_token_response_size) return std::unexpected("OAuth token response is too large");
+        return std::unexpected("OAuth token request failed: " + response.error().message);
     }
-
-    const CURLcode result = curl_easy_perform(curl.get());
-    curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &response.status);
-    if (!response.callback_error.empty()) {
-        return std::unexpected(response.callback_error);
-    }
-    if (result != CURLE_OK) {
-        const std::string detail =
-            curl_error[0] == '\0' ? std::string(curl_easy_strerror(result)) : std::string(curl_error.data());
-        return std::unexpected("OAuth token request failed: " + detail);
-    }
-    return response;
+    return std::move(*response);
 }
 
 // Extract only the documented error fields. Never echo a successful token

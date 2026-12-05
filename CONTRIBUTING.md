@@ -16,7 +16,7 @@ Never include credentials, access tokens, or other sensitive information.
 
 ## Development setup
 
-MicroCodex requires a C++23 compiler, `make`, libcurl development files, and OpenSSL development files on Linux.
+MicroCodex requires a C++23 compiler and `make`. Its C dependencies (termbox2, md4c and BearSSL) are git submodules under `vendor/`.
 
 ```sh
 git clone --recurse-submodules https://github.com/paoloanzn/microcodex.git

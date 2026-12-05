@@ -36,7 +36,7 @@ Each archive contains a single entry with the platform baked into the name (for 
 
 </details>
 
-The installer selects the native build for the current architecture. Linux requires the libcurl and OpenSSL runtime libraries.
+The installer selects the native build for the current architecture.
 
 To install a specific release, set `MICROCODEX_RELEASE`:
 
@@ -94,7 +94,7 @@ the task.
 
 ### Building from source
 
-Building requires a C++23 compiler, `make`, libcurl development files, and OpenSSL development files on Linux.
+Building requires a C++23 compiler and `make`. TLS comes from BearSSL, vendored as a git submodule with termbox2 and md4c.
 
 ```shell
 git clone --recurse-submodules https://github.com/paoloanzn/microcodex.git

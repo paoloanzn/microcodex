@@ -12,7 +12,7 @@ Diagnostics:
   MissingIncludes: Strict
   Includes:
     # Mirrors misc-include-cleaner.IgnoreHeaders in .clang-tidy.
-    IgnoreHeader: ['curl/.*', 'bits/.*', 'asm/.*', 'asm-generic/.*', 'sched\.h', 'sys/poll\.h']
+    IgnoreHeader: ['bits/.*', 'asm/.*', 'asm-generic/.*', 'sched\.h', 'sys/poll\.h']
 
 Index:
   Background: Build
