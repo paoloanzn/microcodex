@@ -7,8 +7,9 @@
 #
 # Usage: sh tests/footprint.sh [--base REV] [--report FILE]
 #
-# `make footprint` builds the Linux release executable (`make static`, in
-# build/static) and build/peak-rss and runs this script; `make footprint
+# `make footprint` builds the release executable (on Linux `make static`, in
+# build/static; on macOS the default build) and build/peak-rss and runs this
+# script; `make footprint
 # FOOTPRINT_BASE=origin/main` adds the comparison.
 
 # --- Budgets: the single source of truth ------------------------------------
@@ -51,7 +52,12 @@ while [ "$#" -gt 0 ]; do
 done
 
 repo=$(cd "$(dirname "$0")/.." && pwd) || exit 1
-binary=$repo/build/static/microcodex
+# Linux releases ship the static executable, macOS releases the default build.
+if [ "$(uname -s)" = Darwin ]; then
+    binary=$repo/build/microcodex
+else
+    binary=$repo/build/static/microcodex
+fi
 peak_rss=$repo/build/peak-rss
 for required in "$binary" "$peak_rss"; do
     if [ ! -x "$required" ]; then
@@ -128,13 +134,13 @@ measure_peak_rss() {
 }
 
 # Builds REV's release executable in the worktree at base_tree and prints its
-# path. Commits from before `make static` released the default build. base_tree
-# is set by the caller, because this runs in a subshell and cleanup() must see
-# it.
+# path: the default build on macOS and for commits from before `make static`,
+# which released it. base_tree is set by the caller, because this runs in a
+# subshell and cleanup() must see it.
 build_base() {
     git -C "$repo" worktree add --quiet --detach "$base_tree" "$1" >&2 || return 1
     git -C "$base_tree" submodule --quiet update --init --recursive >&2 || return 1
-    if grep -q '^static:' "$base_tree/Makefile"; then
+    if [ "$(uname -s)" != Darwin ] && grep -q '^static:' "$base_tree/Makefile"; then
         goal=static
         built=$base_tree/build/static/microcodex
     else

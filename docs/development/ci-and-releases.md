@@ -53,7 +53,8 @@ Being small is MicroCodex's main promise, so CI checks it like a test. The
 Footprint job runs `tests/footprint.sh` through `make footprint`, which
 measures:
 
-- the size of the stripped release executable, `build/static/microcodex`;
+- the size of the stripped release executable: `build/static/microcodex` on
+  Linux, `build/microcodex` on macOS, where releases ship the default build;
 - the peak resident memory of a session, for each scenario listed in the
   script, against the mock server. Each scenario runs three times and the
   largest peak counts. `tests/peak-rss.c` measures it: the kernel counts the
