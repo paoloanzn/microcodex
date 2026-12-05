@@ -389,6 +389,20 @@ def validate_scenario!(scenario, request_number, payload)
                "Error: command denied: forced file removal is blocked",
              "dangerous shell command was not rejected by the denylist")
     end
+  when "tool-bash-denied-args"
+    validate_coding_tools!(payload)
+    if request_number.zero?
+      assert(input_text(payload) == "Try a denied git reset",
+             "denied shell scenario did not receive the prompt")
+    else
+      output = payload.fetch("input").find do |item|
+        item["type"] == "function_call_output" && item["call_id"] == "call_bash_denied_args"
+      end
+      assert(output, "denied shell request did not contain a tool output")
+      assert(output.fetch("output") ==
+               "Error: command denied: git reset --hard is blocked",
+             "dangerous shell command was not rejected by the denylist")
+    end
   when "tool-timeout"
     validate_coding_tools!(payload)
     if request_number.zero?
@@ -664,6 +678,16 @@ def denied_bash_call_response
   )
 end
 
+# An argument with an "n" before the flag once slipped past the regex deny-list.
+def denied_bash_args_call_response
+  sse(
+    {type: "response.output_item.done",
+     item: {type: "function_call", call_id: "call_bash_denied_args", name: "bash",
+            arguments: JSON.generate(command: "git reset main --hard")}},
+    completed
+  )
+end
+
 def sleep_call_response
   sse(
     {type: "response.output_item.done",
@@ -787,6 +811,9 @@ def response_for(scenario, request_number)
   when "tool-bash-denied"
     [200, "OK", "text/event-stream",
      request_number.zero? ? denied_bash_call_response : message_response("Dangerous command blocked")]
+  when "tool-bash-denied-args"
+    [200, "OK", "text/event-stream",
+     request_number.zero? ? denied_bash_args_call_response : message_response("Dangerous command blocked")]
   when "tool-timeout"
     [200, "OK", "text/event-stream",
      request_number.zero? ? timeout_call_response : message_response("Slow command timed out")]
@@ -920,7 +947,7 @@ expected_requests = if scenario == "context-error-retry"
                       TOOL_ROUND_LIMIT + 2
                     elsif scenario == "sub-agent-interrupt"
                       2
-                    elsif %w[tool-write tool-edit tool-shell-env tool-bash-denied tool-timeout tool-timeout-batch tool-finish-order tool-read-binary compaction-resume incomplete-output interrupt-output interrupt-tool].include?(scenario)
+                    elsif %w[tool-write tool-edit tool-shell-env tool-bash-denied tool-bash-denied-args tool-timeout tool-timeout-batch tool-finish-order tool-read-binary compaction-resume incomplete-output interrupt-output interrupt-tool].include?(scenario)
                       2
                     else
                       1
