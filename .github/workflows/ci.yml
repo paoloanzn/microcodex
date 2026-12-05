@@ -53,10 +53,10 @@ jobs:
           persist-credentials: false
 
       # clang-tidy 18 cannot parse libstdc++'s <expected>, so lint with 19.
-      - name: Install lint tools and headers
+      - name: Install lint tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang-tidy-19 libcurl4-openssl-dev libssl-dev
+          sudo apt-get install -y -qq clang-tidy-19
 
       - name: Lint with clang-tidy
         run: make --jobs 4 lint CLANG_TIDY=clang-tidy-19
@@ -113,8 +113,6 @@ jobs:
             ca-certificates \
             curl \
             git \
-            libcurl4-openssl-dev \
-            libssl-dev \
             ruby
 
       - name: Check out source and dependencies
@@ -193,6 +191,7 @@ jobs:
     container: debian:12
     timeout-minutes: 20
     steps:
+      # libcurl and OpenSSL are only for a base commit from before BearSSL.
       - name: Install build dependencies
         run: |
           apt-get update

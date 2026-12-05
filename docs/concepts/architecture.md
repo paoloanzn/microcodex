@@ -18,8 +18,9 @@ saved conversations, login) is built around that loop.
 The repository is flat: every `.cpp`/`.h` pair at the root is one module, and
 the `Makefile` compiles all `*.cpp` files it finds. The only third-party code
 is in `vendor/` as git submodules: [termbox2](https://github.com/termbox/termbox2)
-for terminal drawing and [md4c](https://github.com/mity/md4c) for Markdown
-parsing. libcurl handles HTTP, and OpenSSL provides SHA-256 on Linux.
+for terminal drawing, [md4c](https://github.com/mity/md4c) for Markdown
+parsing and [BearSSL](https://www.bearssl.org/) for TLS and SHA-256. HTTP is
+microcodex's own small HTTP/1.1 client in `http.cpp`.
 
 ## Modules
 
@@ -57,7 +58,7 @@ flowchart TB
         safety["bash-safety.cpp"]
     end
     subgraph infra["Infrastructure"]
-        http["http.cpp — libcurl"]
+        http["http.cpp — HTTP/1.1 on BearSSL"]
         json["json.cpp — scanner"]
         oauth["oauth.cpp"]
         render["markdown · styled-text<br/>shell-highlight · termbox"]
@@ -90,7 +91,7 @@ flowchart TB
 | `system-prompt.cpp`, `skills.cpp` | The base instructions, the catalog of `SKILL.md` files appended to them, and the global `AGENTS.md` loader. |
 | `tool.h`, `tool.cpp` | The tool interface. See [tools](tools.md). |
 | `read.cpp`, `write.cpp`, `edit.cpp`, `glob.cpp`, `bash.cpp`, `bash-safety.cpp`, `ask-user-question.cpp` | The built-in tools. See [built-in tools](../reference/built-in-tools.md). |
-| `http.cpp` | `performHttpRequest()`: one synchronous libcurl request with streaming callbacks, timeouts and cancellation. |
+| `http.cpp` | `performHttpRequest()`: one synchronous HTTP/1.1 request over BearSSL TLS, with proxy support, streaming callbacks, timeouts and cancellation. |
 | `io.h` | File reads and writes, a line reader and a stdout/stderr printer on POSIX calls, in place of the C++ streams, whose locale code is the largest part of a static executable. |
 | `json.cpp` | A small JSON scanner. There is no JSON library; see [design rules](#design-rules). |
 | `oauth.cpp` | Browser and device-code login, and the `auth.json` credential file. |
@@ -159,8 +160,8 @@ Two rules keep this safe:
   them. Methods that read or reset history refuse to run while a turn is
   active.
 - **Cancellation is a `std::stop_token`.** `interrupt()` requests a stop on
-  the turn's `std::stop_source`. The token reaches libcurl's progress callback
-  (which aborts the transfer), each tool task's own stop source, and the
+  the turn's `std::stop_source`. The token reaches the HTTP client, which checks
+  it at least every 100 ms and aborts the transfer, each tool task's own stop source, and the
   `bash` child process (which gets `SIGINT`, then `SIGKILL`).
 
 ## Design rules
@@ -170,7 +171,7 @@ predictable.
 
 **Errors are values.** Fallible functions return `std::expected<T, std::string>`,
 and the string is a message a user can read. Exceptions are caught at every
-boundary they must not cross: C callbacks from libcurl and md4c, tool tasks,
+boundary they must not cross: HTTP and md4c callbacks, tool tasks,
 and the event emitter.
 
 **Response items stay raw JSON.** Requests are sent with `"store": false`, so

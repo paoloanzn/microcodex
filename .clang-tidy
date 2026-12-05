@@ -19,10 +19,9 @@
 #   modernize-return-braced-init-list     `return Value(x)` names the variant type
 #                                         being produced; `return {x}` hides it.
 #   google-readability-todo               No TODO(username) convention.
-#   google-runtime-int                    libcurl takes and returns `long` (option
-#                                         values, CURLINFO_RESPONSE_CODE), and the
-#                                         int64_t alias is `long` on Linux but
-#                                         `long long` on macOS.
+#   google-runtime-int                    HTTP status codes and timeouts are `long`,
+#                                         and the int64_t alias is `long` on Linux
+#                                         but `long long` on macOS.
 Checks: >
   -*,
   bugprone-*,
@@ -62,12 +61,11 @@ CheckOptions:
   # std::stop_token is a shared handle meant to be passed by value, and tool
   # callbacks are stored as function pointers that take it by value.
   performance-unnecessary-value-param.AllowedTypes: 'std::stop_token'
-  # curl/curl.h is libcurl's documented umbrella header. The others are glibc
-  # internals that include-cleaner names instead of the POSIX header (pid_t from
+  # These are glibc internals that include-cleaner names instead of the POSIX header (pid_t from
   # <sched.h>, poll from <sys/poll.h>); including them directly would break or
   # mislead macOS builds. POSIX headers whose symbols glibc defines elsewhere
   # (<poll.h>, <arpa/inet.h>) are kept with `IWYU pragma: keep`.
-  misc-include-cleaner.IgnoreHeaders: 'curl/.*;bits/.*;asm/.*;asm-generic/.*;sched\.h;sys/poll\.h'
+  misc-include-cleaner.IgnoreHeaders: 'bits/.*;asm/.*;asm-generic/.*;sched\.h;sys/poll\.h'
   readability-identifier-naming.NamespaceCase: lower_case
   readability-identifier-naming.ClassCase: CamelCase
   readability-identifier-naming.EnumCase: CamelCase

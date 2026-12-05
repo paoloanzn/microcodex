@@ -144,7 +144,7 @@ bool isTurnUsageLimitError(const std::string_view error) { return error == turn_
 
 bool isToolRoundLimitError(const std::string_view error) { return error == tool_round_limit_error; }
 
-// Remote/transport failures (HTTP 5xx, curl-level transport errors) are
+// Remote/transport failures (HTTP 5xx, connection and transfer errors) are
 // resumable like interruptions and usage limits: the turn keeps whatever
 // partial output arrived before the failure, gains a <turn_aborted>
 // marker, and the user can continue from there. 4xx responses and
