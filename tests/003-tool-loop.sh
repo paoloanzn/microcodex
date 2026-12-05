@@ -66,6 +66,18 @@ STDOUT
 [tool bash failed] Error: command denied: forced file removal is blocked
 STDERR
 
+# Arguments before the flag may contain any letter: an "n" once disabled the
+# deny-list's regex.
+expect_process "T3.6b: bash rejects git reset --hard after another argument" 0 \
+    run_with_mock tool-bash-denied-args env CODEX_HOME="$tool_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex Try a denied git reset <<'STDOUT' 3<<'STDERR'
+Dangerous command blocked
+STDOUT
+
+[tool bash] {"command":"git reset main --hard"}
+[tool bash failed] Error: command denied: git reset --hard is blocked
+STDERR
+
 expect_process "T3.7: a stuck tool call times out instead of hanging the turn" 0 \
     run_with_mock tool-timeout env MICROCODEX_TOOL_EXECUTION_TIMEOUT_SECONDS=2 \
         CODEX_HOME="$tool_home" PATH="$TEST_BIN_DIR:$PATH" \
