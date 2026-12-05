@@ -115,3 +115,31 @@ expect_process "T2.13: AGENTS.override.md wins and is cut at 32 KiB with a note"
 Instructions received
 STDOUT
 STDERR
+
+# HTTP transport details the default replies do not exercise.
+transport_home=$TEST_WORKDIR/transport-home
+write_test_credentials "$transport_home" || exit 1
+
+expect_process "T2.14: a chunked reply whose coding is spelled Chunked is decoded" 0 \
+    run_with_mock chunked-mixed-case env CODEX_HOME="$transport_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex --model test-model Reply in chunks <<'STDOUT' 3<<'STDERR'
+Hello in chunks
+STDOUT
+STDERR
+
+expect_process "T2.15: a response header line over 64 KiB fails the request" 1 \
+    run_with_mock long-header-line env CODEX_HOME="$transport_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex --model test-model Send a huge header <<'STDOUT' 3<<'STDERR'
+STDOUT
+Agent failed: HTTP request failed: Response line exceeds 65536 bytes
+STDERR
+
+# Containers without IPv6 have no ::1 to listen on; skip the case there.
+if "$RUBY" -rsocket -e 'TCPServer.new("::1", 0).close' 2>/dev/null; then
+    expect_process "T2.16: an IPv6 endpoint on a non-default port sends Host [::1]:PORT" 0 \
+        run_with_mock ipv6-host env CODEX_HOME="$transport_home" PATH="$TEST_BIN_DIR:$PATH" \
+            microcodex --model test-model Connect over IPv6 <<'STDOUT' 3<<'STDERR'
+Hello over IPv6
+STDOUT
+STDERR
+fi

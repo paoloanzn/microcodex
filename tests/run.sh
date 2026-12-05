@@ -178,7 +178,7 @@ run_with_mock() {
         sleep 0.01
     done
 
-    endpoint=http://127.0.0.1:$(sed -n '1p' "$port_file")/responses
+    endpoint=http://$(sed -n '2p' "$port_file"):$(sed -n '1p' "$port_file")/responses
     MICROCODEX_API_ENDPOINT=$endpoint "$@"
     app_status=$?
     wait "$active_mock_pid"

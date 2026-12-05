@@ -246,7 +246,7 @@ def validate_scenario!(scenario, request_number, payload)
     assert(kept.bytesize == 32 * 1024 && kept.end_with?("x"), "AGENTS.override.md was not cut at 32 KiB")
     assert(%r{\AOnly the first 32768 of 40000 bytes of /\S+/AGENTS\.override\.md were loaded\.</truncated>\z}
              .match?(note.to_s), "the cut AGENTS.override.md has no truncation note")
-  when "http-error"
+  when "http-error", "chunked-mixed-case", "long-header-line", "ipv6-host"
     validate_coding_tools!(payload)
   when "remote-503", "interrupt-retry"
     validate_coding_tools!(payload)
@@ -762,6 +762,7 @@ def response_for(scenario, request_number)
     body = request_number.zero? ? sub_agent_call_response(task: "Run a long command") : long_command_call_response
     [200, "OK", "text/event-stream", body]
   when "text" then [200, "OK", "text/event-stream", text_response]
+  when "ipv6-host" then [200, "OK", "text/event-stream", message_response("Hello over IPv6")]
   when "effort" then [200, "OK", "text/event-stream", text_response]
   when "effort-env" then [200, "OK", "text/event-stream", text_response]
   when "effort-persistent" then [200, "OK", "text/event-stream", text_response]
@@ -921,6 +922,18 @@ def models_response(scenario)
   ])
 end
 
+# The same reply in chunked encoding, with the coding name and chunk sizes in
+# capitals: both are case-insensitive (RFC 9112 sections 7 and 7.1).
+def send_chunked_response(socket, status, reason, content_type, body)
+  chunks = body.b.scan(/.{1,40}/m).map { |chunk| "#{chunk.bytesize.to_s(16).upcase}\r\n#{chunk}\r\n" }
+  socket.write(
+    "HTTP/1.1 #{status} #{reason}\r\n" \
+    "Content-Type: #{content_type}\r\n" \
+    "Connection: close\r\n" \
+    "Transfer-Encoding: Chunked\r\n\r\n#{chunks.join}0\r\n\r\n"
+  )
+end
+
 def send_response(socket, status, reason, content_type, body)
   socket.write(
     "HTTP/1.1 #{status} #{reason}\r\n" \
@@ -952,8 +965,13 @@ expected_requests = if scenario == "context-error-retry"
                     else
                       1
                     end
-server = TCPServer.new("127.0.0.1", 0)
-File.write(port_file, "#{server.addr[1]}\n")
+# The IPv6 scenario listens on ::1; the second line of the port file tells the
+# runner which host to put in the endpoint URL.
+host = scenario == "ipv6-host" ? "::1" : "127.0.0.1"
+server = TCPServer.new(host, 0)
+url_host = host.include?(":") ? "[#{host}]" : host
+File.write(port_file, "#{server.addr[1]}\n#{url_host}\n")
+expected_host_header = "#{url_host}:#{server.addr[1]}"
 
 request_number = 0
 last_attempt_at = nil
@@ -964,6 +982,8 @@ while request_number < expected_requests
     Timeout.timeout(REQUEST_TIMEOUT) do
       socket = server.accept
       request_line, headers, body, payload = read_request(socket)
+      assert(headers["host"] == expected_host_header,
+             "request sent Host #{headers["host"].inspect}, not #{expected_host_header.inspect}")
       FileUtils.mkdir_p(request_directory)
       if request_line.start_with?("GET ")
         # Every MicroCodex process queries it once, and a sub-agent is another process.
@@ -972,7 +992,11 @@ while request_number < expected_requests
         models_requested = true
         File.binwrite(File.join(request_directory, "models-request.txt"),
                       "#{request_line}\r\n#{headers.inspect}\r\n\r\n")
-        send_response(socket, 200, "OK", "application/json", models_response(scenario))
+        if scenario == "chunked-mixed-case"
+          send_chunked_response(socket, 200, "OK", "application/json", models_response(scenario))
+        else
+          send_response(socket, 200, "OK", "application/json", models_response(scenario))
+        end
         next
       end
 
@@ -1007,6 +1031,21 @@ while request_number < expected_requests
           end
         rescue Errno::EPIPE, Errno::ECONNRESET
           File.write(File.join(request_directory, "interrupt-observed"), "observed\n")
+        end
+      elsif scenario == "chunked-mixed-case"
+        send_chunked_response(socket, 200, "OK", "text/event-stream", message_response("Hello in chunks"))
+      elsif scenario == "long-header-line"
+        # One header line over the client's 64 KiB limit. The client gives up
+        # reading it and closes the connection.
+        begin
+          socket.write(
+            "HTTP/1.1 200 OK\r\n" \
+            "Content-Type: text/event-stream\r\n" \
+            "X-Padding: #{"a" * 70_000}\r\n\r\n" \
+            "#{message_response("Never read")}"
+          )
+        rescue Errno::EPIPE, Errno::ECONNRESET
+          nil
         end
       elsif scenario == "stream-drop" && request_number.zero?
         # Declare more bytes than sent, then drop the connection: the client

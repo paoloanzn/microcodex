@@ -18,6 +18,8 @@
 #include <bearssl_x509.h>
 #include <netdb.h>
 
+#include <netinet/in.h>  // IWYU pragma: keep (IPPROTO_TCP on macOS)
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -29,18 +31,22 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <expected>
+#include <initializer_list>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -56,6 +62,14 @@ char lower(const char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - '
 
 bool equalsIgnoringCase(const std::string_view left, const std::string_view right) {
     return std::ranges::equal(left, right, [](const char a, const char b) { return lower(a) == lower(b); });
+}
+
+std::string_view trim(std::string_view text) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' || text.back() == '\n')) {
+        text.remove_suffix(1);
+    }
+    return text;
 }
 
 std::string errorText(const int error) { return std::generic_category().message(error); }
@@ -96,34 +110,42 @@ void appendBytes(void* context, const void* data, const std::size_t size) {
     out.insert(out.end(), bytes.begin(), bytes.end());
 }
 
-// The system's trusted root certificates as BearSSL trust anchors: each
-// root's name and public key, about 400 bytes per root. They are loaded once,
-// from SSL_CERT_FILE or the first CA bundle found in the usual places.
+// The trusted root certificates as BearSSL trust anchors: each root's name and
+// public key, about 400 bytes per root. They are loaded once, from
+// SSL_CERT_FILE when it is set, and otherwise from the first CA bundle found
+// in the usual places.
 class TrustStore {
 public:
     static const TrustStore& system() {
         static const TrustStore store = [] {
             TrustStore loaded;
-            std::vector<std::string> paths;
+            // A configured bundle is used alone, so a mistyped path cannot
+            // fall back to a wider set of roots.
             if (const char* file = std::getenv("SSL_CERT_FILE"); file != nullptr && *file != '\0') {
-                paths.emplace_back(file);
+                const std::optional<std::string> pem = io::readAll(file);
+                if (!pem) {
+                    loaded.error_ = std::string("Could not read SSL_CERT_FILE ") + file;
+                } else if (loaded.loadPem(*pem); loaded.anchors_.empty()) {
+                    loaded.error_ = std::string("No CA certificates in SSL_CERT_FILE ") + file;
+                }
+                return loaded;
             }
             // Debian, Ubuntu and Alpine; Fedora and RHEL; openSUSE; macOS and
             // the BSDs; older RHEL.
             for (const char* path : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
                                      "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem", "/etc/pki/tls/cacert.pem"}) {
-                paths.emplace_back(path);
-            }
-            for (const std::string& path : paths) {
                 if (const std::optional<std::string> pem = io::readAll(path)) loaded.loadPem(*pem);
-                if (!loaded.anchors_.empty()) break;
+                if (!loaded.anchors_.empty()) return loaded;
             }
+            loaded.error_ = "No trusted CA certificates found; set SSL_CERT_FILE to a CA bundle";
             return loaded;
         }();
         return store;
     }
 
     [[nodiscard]] std::span<const br_x509_trust_anchor> anchors() const { return anchors_; }
+    // Why no roots could be loaded; empty when anchors() has some.
+    [[nodiscard]] const std::string& error() const { return error_; }
 
 private:
     // Copies key material into storage that outlives the decoder. Each copy is
@@ -192,6 +214,7 @@ private:
 
     std::vector<br_x509_trust_anchor> anchors_;
     std::vector<std::vector<unsigned char>> storage_;
+    std::string error_;
 };
 
 // A TLS 1.2 client with only forward-secret AEAD cipher suites. Configuring
@@ -251,12 +274,14 @@ constexpr int send_flags = 0;  // macOS: SO_NOSIGPIPE is set on the socket inste
 
 // A non-blocking, close-on-exec stream socket that never raises SIGPIPE.
 int openSocket(const addrinfo& address) {
+    const int enable = 1;
 #ifndef __APPLE__
-    return ::socket(address.ai_family, address.ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, address.ai_protocol);
+    const int socket =
+        ::socket(address.ai_family, address.ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, address.ai_protocol);
+    if (socket < 0) return -1;
 #else
     const int socket = ::socket(address.ai_family, address.ai_socktype, address.ai_protocol);
     if (socket < 0) return -1;
-    const int enable = 1;
     // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg): fcntl(2) is variadic for its argument.
     const int status_flags = ::fcntl(socket, F_GETFL);
     if (::fcntl(socket, F_SETFD, FD_CLOEXEC) != 0 || status_flags < 0 ||
@@ -266,9 +291,14 @@ int openSocket(const addrinfo& address) {
         return -1;
     }
     // NOLINTEND(cppcoreguidelines-pro-type-vararg)
-    return socket;
 #endif
+    // A request is written in parts (head, then body). Without Nagle's delay
+    // the last part leaves at once instead of waiting for an acknowledgement.
+    static_cast<void>(::setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &enable, sizeof enable));
+    return socket;
 }
+
+using Addresses = std::unique_ptr<addrinfo, decltype(&::freeaddrinfo)>;
 
 // One connection to a server or proxy, optionally carrying TLS. Every wait
 // polls in short slices, so a stop request or a timeout ends it promptly.
@@ -288,16 +318,10 @@ public:
     }
 
     std::optional<Failure> connect(const std::string& host, const std::string& port) {
-        addrinfo hints{};
-        hints.ai_family = AF_UNSPEC;
-        hints.ai_socktype = SOCK_STREAM;
-        addrinfo* found = nullptr;
-        if (::getaddrinfo(host.c_str(), port.c_str(), &hints, &found) != 0 || found == nullptr) {
-            return Failure{.message = "Could not resolve host: " + host, .transient = true};
-        }
-        const std::unique_ptr<addrinfo, decltype(&::freeaddrinfo)> addresses(found, &::freeaddrinfo);
+        std::expected<Addresses, Failure> addresses = resolve(host, port);
+        if (!addresses) return std::move(addresses.error());
         int last_error = ECONNREFUSED;
-        for (const addrinfo* address = found; address != nullptr; address = address->ai_next) {
+        for (const addrinfo* address = addresses->get(); address != nullptr; address = address->ai_next) {
             const int socket = openSocket(*address);
             if (socket < 0) {
                 last_error = errno;
@@ -328,9 +352,7 @@ public:
 
     std::optional<Failure> startTls(const std::string& host) {
         const TrustStore& store = TrustStore::system();
-        if (store.anchors().empty()) {
-            return Failure{.message = "No trusted CA certificates found; set SSL_CERT_FILE to a CA bundle"};
-        }
+        if (!store.error().empty()) return Failure{.message = store.error()};
         tls_ = std::make_unique<Tls>();
         initClient(tls_->client, tls_->x509, store.anchors());
         br_ssl_engine_set_buffer(&tls_->client.eng, tls_->buffer.data(), tls_->buffer.size(), 1);
@@ -339,18 +361,21 @@ public:
         return std::nullopt;
     }
 
-    std::optional<Failure> writeAll(std::string_view data) {
-        if (tls_) {
-            if (br_sslio_write_all(&tls_->io, data.data(), data.size()) != 0 || br_sslio_flush(&tls_->io) != 0) {
-                return tlsFailure("Send failure");
+    // Sends the parts in order, without joining them into one copy, and
+    // flushes TLS once at the end.
+    std::optional<Failure> writeAll(const std::initializer_list<std::string_view> parts) {
+        for (std::string_view data : parts) {
+            if (tls_) {
+                if (br_sslio_write_all(&tls_->io, data.data(), data.size()) != 0) return tlsFailure("Send failure");
+                continue;
             }
-            return std::nullopt;
+            while (!data.empty()) {
+                const ssize_t sent = send(data.data(), data.size());
+                if (sent < 0) return failure_;
+                data.remove_prefix(static_cast<std::size_t>(sent));
+            }
         }
-        while (!data.empty()) {
-            const ssize_t sent = send(data.data(), data.size());
-            if (sent < 0) return failure_;
-            data.remove_prefix(static_cast<std::size_t>(sent));
-        }
+        if (tls_ && br_sslio_flush(&tls_->io) != 0) return tlsFailure("Send failure");
         return std::nullopt;
     }
 
@@ -384,23 +409,79 @@ private:
         return Failure{.message = what + " (TLS error " + std::to_string(error) + ")", .transient = true};
     }
 
+    [[nodiscard]] Clock::time_point idleDeadline() const {
+        return request_.idle_timeout_seconds > 0 ? Clock::now() + std::chrono::seconds(request_.idle_timeout_seconds)
+                                                 : Clock::time_point::max();
+    }
+
+    // A stop request or a passed deadline, if the wait has to end.
+    [[nodiscard]] std::optional<Failure> waitEnded(const Clock::time_point idle_deadline) const {
+        if (request_.stop_token.stop_requested()) return Failure{.message = "HTTP request interrupted"};
+        const Clock::time_point now = Clock::now();
+        if (now >= deadline_) {
+            return Failure{.message = "Operation timed out after " +
+                                      std::to_string(request_.total_timeout_seconds * 1000) + " milliseconds",
+                           .transient = true};
+        }
+        if (now >= idle_deadline) {
+            return Failure{.message = "Operation too slow: no data for " +
+                                      std::to_string(request_.idle_timeout_seconds) + " seconds",
+                           .transient = true};
+        }
+        return std::nullopt;
+    }
+
+    // getaddrinfo() cannot be interrupted, so it runs on a thread of its own
+    // while this waits for it like for a socket. A lookup given up on
+    // finishes in the background and frees its own result.
+    [[nodiscard]] std::expected<Addresses, Failure> resolve(const std::string& host, const std::string& port) const {
+        struct Lookup {
+            std::mutex mutex;
+            std::condition_variable finished;
+            bool done = false;
+            bool abandoned = false;
+            addrinfo* found = nullptr;
+        };
+        const auto lookup = std::make_shared<Lookup>();
+        try {
+            std::thread([lookup, host, port] {
+                addrinfo hints{};
+                hints.ai_family = AF_UNSPEC;
+                hints.ai_socktype = SOCK_STREAM;
+                addrinfo* found = nullptr;
+                if (::getaddrinfo(host.c_str(), port.c_str(), &hints, &found) != 0) found = nullptr;
+                const std::scoped_lock lock(lookup->mutex);
+                if (lookup->abandoned) {
+                    if (found != nullptr) ::freeaddrinfo(found);
+                    return;
+                }
+                lookup->found = found;
+                lookup->done = true;
+                lookup->finished.notify_one();
+            }).detach();
+        } catch (const std::system_error& error) {
+            return std::unexpected(
+                Failure{.message = std::string("Could not start name resolution: ") + error.what(), .transient = true});
+        }
+        const Clock::time_point idle_deadline = idleDeadline();
+        std::unique_lock lock(lookup->mutex);
+        while (!lookup->done) {
+            if (std::optional<Failure> ended = waitEnded(idle_deadline)) {
+                lookup->abandoned = true;
+                return std::unexpected(std::move(*ended));
+            }
+            lookup->finished.wait_for(lock, std::chrono::milliseconds(100));
+        }
+        if (lookup->found == nullptr) {
+            return std::unexpected(Failure{.message = "Could not resolve host: " + host, .transient = true});
+        }
+        return Addresses(lookup->found, &::freeaddrinfo);
+    }
+
     std::optional<Failure> waitFor(const int socket, const short events) {
-        const Clock::time_point idle_deadline = request_.idle_timeout_seconds > 0
-                                                    ? Clock::now() + std::chrono::seconds(request_.idle_timeout_seconds)
-                                                    : Clock::time_point::max();
+        const Clock::time_point idle_deadline = idleDeadline();
         for (;;) {
-            if (request_.stop_token.stop_requested()) return Failure{.message = "HTTP request interrupted"};
-            const Clock::time_point now = Clock::now();
-            if (now >= deadline_) {
-                return Failure{.message = "Operation timed out after " +
-                                          std::to_string(request_.total_timeout_seconds * 1000) + " milliseconds",
-                               .transient = true};
-            }
-            if (now >= idle_deadline) {
-                return Failure{.message = "Operation too slow: no data for " +
-                                          std::to_string(request_.idle_timeout_seconds) + " seconds",
-                               .transient = true};
-            }
+            if (std::optional<Failure> ended = waitEnded(idle_deadline)) return ended;
             pollfd entry{.fd = socket, .events = events, .revents = 0};
             const int ready = ::poll(&entry, 1, 100);
             if (ready > 0) return std::nullopt;
@@ -549,15 +630,23 @@ std::expected<std::optional<Url>, Failure> proxyFor(const Url& url) {
     return proxy;
 }
 
+// host:port as the Host header and CONNECT write it, with an IPv6 address in
+// brackets. The port is left out when it is the scheme's default, unless
+// `with_port` asks for it.
+std::string authority(const Url& url, const bool with_port) {
+    std::string text = url.host.find(':') == std::string::npos ? url.host : "[" + url.host + "]";
+    if (with_port || url.port != (url.https ? "443" : "80")) text += ":" + url.port;
+    return text;
+}
+
 std::string requestHead(const HttpRequest& request, const Url& url, const bool via_proxy) {
-    const bool default_port = url.port == (url.https ? "443" : "80");
     const bool has_accept = std::ranges::any_of(request.headers, [](const std::string_view header) {
         return equalsIgnoringCase(header.substr(0, header.find(':')), "Accept");
     });
     std::string head = request.method == HttpMethod::Post ? "POST " : "GET ";
     // Through a proxy, plain http requests name the whole URL.
     head += via_proxy && !url.https ? std::string(request.url) : url.target;
-    head += " HTTP/1.1\r\nHost: " + url.host + (default_port ? "" : ":" + url.port) + "\r\nUser-Agent: microcodex\r\n";
+    head += " HTTP/1.1\r\nHost: " + authority(url, false) + "\r\nUser-Agent: microcodex\r\n";
     if (!has_accept) head += "Accept: */*\r\n";
     for (const std::string& header : request.headers) head += header + "\r\n";
     if (request.method == HttpMethod::Post) head += "Content-Length: " + std::to_string(request.body.size()) + "\r\n";
@@ -601,6 +690,9 @@ public:
     bool readBody() {
         if (status_ == 204 || status_ == 304) return true;
         if (chunked_) return readChunked();
+        // With any other transfer coding the body ends with the connection,
+        // whatever Content-Length says (RFC 9112 section 6.3).
+        if (transfer_encoded_) content_length_.reset();
         std::uint64_t received = 0;
         while (!content_length_ || received < *content_length_) {
             if (buffer_.empty() && !fill(1)) {
@@ -674,27 +766,42 @@ private:
         return true;
     }
 
-    // The next line, with its line ending.
+    // The next status, header or chunk-size line, with its line ending. A
+    // line longer than maximum_line_bytes fails the transfer.
     std::optional<std::string> line() {
+        std::size_t searched = 0;  // bytes already known to hold no newline
         for (;;) {
-            if (const std::size_t end = buffer_.find('\n'); end != std::string::npos) {
-                std::string text = buffer_.substr(0, end + 1);
-                buffer_.erase(0, end + 1);
+            const std::size_t end = buffer_.find('\n', searched);
+            const std::size_t length = end == std::string::npos ? buffer_.size() : end + 1;
+            if (length > maximum_line_bytes) {
+                fail({.message = "Response line exceeds " + std::to_string(maximum_line_bytes) + " bytes"});
+                return std::nullopt;
+            }
+            if (end != std::string::npos) {
+                std::string text = buffer_.substr(0, length);
+                buffer_.erase(0, length);
                 return text;
             }
-            if (!fill(buffer_.size() + 1)) return std::nullopt;
+            searched = buffer_.size();
+            if (!fill(searched + 1)) return std::nullopt;
         }
     }
 
     void noteFraming(const std::string_view header) {
         const std::size_t colon = header.find(':');
         if (colon == std::string_view::npos) return;
-        std::string_view value = header.substr(colon + 1);
-        while (value.starts_with(' ') || value.starts_with('\t')) value.remove_prefix(1);
+        const std::string_view value = trim(header.substr(colon + 1));
         if (equalsIgnoringCase(header.substr(0, colon), "Content-Length")) {
             content_length_ = parseNumber(value, 10);
         } else if (equalsIgnoringCase(header.substr(0, colon), "Transfer-Encoding")) {
-            chunked_ = value.find("chunked") != std::string_view::npos;
+            // Codings are a comma-separated, case-insensitive list, applied in
+            // order; the body is chunked when chunked is the last one. A
+            // later Transfer-Encoding line adds codings after these.
+            const std::size_t comma = value.rfind(',');
+            std::string_view last = comma == std::string_view::npos ? value : value.substr(comma + 1);
+            last = trim(last.substr(0, last.find(';')));
+            transfer_encoded_ = true;
+            chunked_ = equalsIgnoringCase(last, "chunked");
         }
     }
 
@@ -757,12 +864,17 @@ private:
         return true;
     }
 
+    // Long enough for any real header; it bounds what a server can make the
+    // client buffer before the body's own limit applies.
+    static constexpr std::size_t maximum_line_bytes = std::size_t{64} * 1024;
+
     Connection& connection_;
     const HttpRequest& request_;
     Handlers handlers_;
     std::string buffer_;  // received bytes not yet consumed
     long status_ = 0;
     std::optional<std::uint64_t> content_length_;
+    bool transfer_encoded_ = false;
     bool chunked_ = false;
     std::string body_;
     std::string callback_error_;
@@ -771,10 +883,9 @@ private:
 
 // Asks the proxy for a tunnel to the server's https port.
 std::optional<Failure> openTunnel(Connection& connection, const HttpRequest& request, const Url& url) {
-    const std::string address =
-        (url.host.find(':') == std::string::npos ? url.host : "[" + url.host + "]") + ":" + url.port;
-    if (auto failure = connection.writeAll("CONNECT " + address + " HTTP/1.1\r\nHost: " + address +
-                                           "\r\nUser-Agent: microcodex\r\n\r\n")) {
+    const std::string address = authority(url, true);
+    if (auto failure = connection.writeAll(
+            {"CONNECT " + address + " HTTP/1.1\r\nHost: " + address + "\r\nUser-Agent: microcodex\r\n\r\n"})) {
         return failure;
     }
     Transfer tunnel(connection, request, {.body = nullptr, .header = nullptr, .user_data = nullptr});
@@ -810,8 +921,7 @@ std::expected<HttpResponse, HttpError> performHttpRequest(const HttpRequest& req
     if (url->https) {
         if (auto failure = connection.startTls(url->host)) return failed(*failure);
     }
-    if (auto failure =
-            connection.writeAll(requestHead(request, *url, proxy->has_value()) + std::string(request.body))) {
+    if (auto failure = connection.writeAll({requestHead(request, *url, proxy->has_value()), request.body})) {
         return failed(*failure);
     }
 
