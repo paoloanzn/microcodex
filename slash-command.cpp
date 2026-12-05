@@ -4,14 +4,12 @@
 #include "slash-command.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <iomanip>
-#include <ios>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -198,9 +196,8 @@ public:
         if (agent.context_limit_tokens != 0) {
             const double percent =
                 100.0 * static_cast<double>(agent.context_tokens) / static_cast<double>(agent.context_limit_tokens);
-            std::ostringstream usage;
-            usage << " (" << std::fixed << std::setprecision(1) << percent << "%)";
-            text += usage.str();
+            const auto tenths = static_cast<std::uint64_t>(std::llround(percent * 10.0));
+            text += " (" + std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + "%)";
         }
         text += agent.compact_at_tokens == 0 ? ", automatic compaction off"
                                              : ", compacts at " + groupDigits(agent.compact_at_tokens);

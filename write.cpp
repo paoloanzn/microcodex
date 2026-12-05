@@ -3,19 +3,15 @@
 
 #include "write.h"
 
-#include <cstddef>
 #include <expected>
-#include <fstream>
-#include <iostream>
 #include <string>
 #include <string_view>
 
+#include "io.h"
+
 namespace {
 
-bool doesFileExist(const std::string& path) {
-    const std::ifstream file(path, std::ios::binary);
-    return !!file;
-}
+bool doesFileExist(const std::string& path) { return microcodex::io::canOpen(path); }
 
 }  // namespace
 
@@ -26,18 +22,15 @@ std::expected<int, std::string> write(const std::string& path, std::string_view 
         return std::unexpected("Overwriting an existing file is not allowed");
     }
 
-    std::ofstream file(path, std::ios::out | std::ios::trunc);
-    if (!file) {
+    const io::WriteStatus written = io::writeAll(path, content);
+    if (written == io::WriteStatus::OpenFailed) {
         return std::unexpected("Could not create file");
     }
-
-    file << content;
-
-    if (!file) {
+    if (written == io::WriteStatus::WriteFailed) {
         return std::unexpected("Failed to write to file");
     }
 
-    return NULL;
+    return 0;
 }
 
 }  // namespace microcodex

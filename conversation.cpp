@@ -14,8 +14,6 @@
 #include <cstring>
 #include <expected>
 #include <filesystem>
-#include <fstream>
-#include <ios>
 #include <optional>
 #include <span>
 #include <string>
@@ -24,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "io.h"
 #include "json.h"
 #include "response-item.h"
 
@@ -217,17 +216,16 @@ struct RecordSpan {
 std::expected<std::string, std::string> readRecord(const std::filesystem::path& path, const RecordSpan span) {
     const std::uint64_t offset = span.offset;
     const std::uint64_t length = span.length;
-    std::ifstream file(path, std::ios::binary);
+    const io::File file(path.string());
     if (!file) {
         return std::unexpected("Could not open conversation '" + path.string() + "'");
     }
-    file.seekg(static_cast<std::streamoff>(offset));
-    if (!file) {
-        return std::unexpected("Could not seek in conversation '" + path.string() + "'");
+    std::optional<std::string> read = file.readAt(offset, static_cast<std::size_t>(length));
+    if (!read) {
+        return std::unexpected("Could not read conversation '" + path.string() + "'");
     }
-    std::string line(static_cast<std::size_t>(length), '\0');
-    file.read(line.data(), static_cast<std::streamsize>(length));
-    if (file.gcount() != static_cast<std::streamsize>(length)) {
+    std::string line = std::move(*read);
+    if (line.size() != static_cast<std::size_t>(length)) {
         return std::unexpected("Conversation ended while reading a saved turn");
     }
     if (!line.empty() && line.back() == '\n') line.pop_back();
@@ -351,9 +349,9 @@ std::expected<std::filesystem::path, std::string> conversationDirectory() {
 }
 
 std::expected<ConversationMetadata, std::string> readConversationMetadata(const std::filesystem::path& path) {
-    std::ifstream input(path, std::ios::binary);
+    io::LineReader input(path.string());
     std::string first_line;
-    if (!input || !std::getline(input, first_line)) {
+    if (!input || !input.getline(first_line)) {
         return std::unexpected("Could not read conversation metadata from '" + path.string() + "'");
     }
     return parseMetadata(first_line);
@@ -528,7 +526,7 @@ std::expected<void, std::string> ConversationFile::removeUnterminatedTail(const 
 }
 
 std::expected<ResumedConversation, std::string> ConversationFile::resume() {
-    std::ifstream input(path_, std::ios::binary);
+    io::LineReader input(path_.string());
     if (!input) {
         return std::unexpected("Could not read conversation '" + path_.string() + "'");
     }
@@ -538,7 +536,7 @@ std::expected<ResumedConversation, std::string> ConversationFile::resume() {
     std::uint64_t offset = 0;
     std::string line;
 
-    while (std::getline(input, line)) {
+    while (input.getline(line)) {
         const std::uint64_t record_offset = offset;
         const bool terminated = record_offset + line.size() < file_size_;
         if (!terminated) {
