@@ -46,6 +46,12 @@ DEAD_STRIP := -Wl,-dead_strip
 else
 OPTIMIZATION += -flto=auto
 DEAD_STRIP := -Wl,--gc-sections
+# Packed relative relocations (RELR) shrink the dynamic relocation table by
+# about 30 KiB. They need binutils 2.38 and glibc 2.36, so they are only used
+# when the linker accepts them.
+ifneq ($(shell printf 'int main(){}' | $(CXX) -x c++ - -Wl,-z,pack-relative-relocs -o /dev/null 2>/dev/null && echo yes),)
+DEAD_STRIP += -Wl,-z,pack-relative-relocs
+endif
 endif
 
 # TLS comes from BearSSL, built from vendor/bearssl with the other sources, so
