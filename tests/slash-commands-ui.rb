@@ -98,7 +98,26 @@ PTY.spawn(app) do |reader, writer, pid|
   type.call(" again\r")
   Timeout.timeout(10) { sleep 0.02 until File.exist?(request_file(mock_dir, 7)) }
 
+  # ask_user_question, in a new conversation so the files checked above stay
+  # as they are. The questions open once the turn ends. "2" picks the second
+  # option; then "1" and Space toggle Linux and macOS, and typing fills the
+  # "Other" row. The answers go out as the next message.
   sleep 0.5
+  type.call("/new\r")
+  type.call("Ask me\r")
+  wait_for_text.call("[Storage]")
+  type.call("2")
+  wait_for_text.call("[Platforms]")
+  type.call("1")
+  type.call("\x1b[B")
+  type.call(" ")
+  type.call("BSD\r")
+  Timeout.timeout(10) { sleep 0.02 until File.exist?(request_file(mock_dir, 10)) }
+  # Ctrl-C closes the next questions without sending anything.
+  wait_for_text.call("[Again]")
+  type.call("\x03")
+  wait_for_text.call("Questions dismissed")
+
   type.call("/quit\r")
   _, status = Timeout.timeout(5) { Process.wait2(pid) }
   drain.join

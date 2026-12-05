@@ -281,6 +281,14 @@ this so that sub-agents start on the parent's model: `connectAgentTool()` in
 after they create one. The pointer is set before any tool runs and never
 changes after, so parallel calls can read it without a lock.
 
+### Tools for the interactive UI only
+
+`makeCodingTools(interactive)` adds some tools only when `interactive` is
+true, which `main.cpp` sets for the terminal UI and not for one-shot prompts
+or `serve`. `ask_user_question` is one: it needs a user to answer. Register
+such a tool inside the `if (interactive)` block, the way `agent` is
+registered inside `if (!isSubAgent())`.
+
 ### Custom output in the UI
 
 The UI shows a tool's output as plain text. The `edit` tool is the one

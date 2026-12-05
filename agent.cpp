@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "api.h"
+#include "ask-user-question.h"
 #include "bash.h"
 #include "edit.h"
 #include "glob.h"
@@ -135,6 +136,19 @@ std::expected<microcodex::ToolResult, std::string> executeBash(
 }
 
 // Set in the environment of every sub-agent the agent tool starts.
+std::expected<microcodex::ToolResult, std::string> executeAskUserQuestion(
+    std::expected<std::string, std::string> (*callable)(const std::vector<microcodex::UserQuestion>&),
+    const ToolArguments& arguments, const std::stop_token stop_token) {
+    auto questions = microcodex::readUserQuestions(arguments);
+    if (!questions) return std::unexpected(questions.error());
+    if (stop_token.stop_requested()) {
+        return std::unexpected("Tool execution interrupted");
+    }
+    auto result = callable(*questions);
+    if (!result) return std::unexpected(result.error());
+    return microcodex::ToolResult{.output = std::move(*result), .edit = {}};
+}
+
 constexpr std::string_view sub_agent_variable = "MICROCODEX_SUB_AGENT";
 // How much of a failed sub-agent's stderr its result keeps, from the end.
 constexpr std::size_t agent_error_tail_bytes = 4096;
@@ -249,6 +263,8 @@ using EditTool = microcodex::Tool<std::expected<microcodex::EditResult, std::str
 using GlobTool = microcodex::Tool<std::expected<std::string, std::string>, const std::string&>;
 using AgentTool = microcodex::Tool<std::expected<microcodex::BashCommandResult, std::string>,
                                    const std::vector<std::string>&, std::string, std::stop_token>;
+using AskUserQuestionTool =
+    microcodex::Tool<std::expected<std::string, std::string>, const std::vector<microcodex::UserQuestion>&>;
 using BashTool =
     microcodex::Tool<std::expected<microcodex::BashCommandResult, std::string>, const std::string&, std::stop_token>;
 
@@ -256,7 +272,7 @@ using BashTool =
 
 namespace microcodex {
 
-std::vector<std::shared_ptr<const ToolBase>> makeCodingTools() {
+std::vector<std::shared_ptr<const ToolBase>> makeCodingTools(const bool interactive) {
     std::vector<std::shared_ptr<const ToolBase>> tools;
     tools.emplace_back(std::make_shared<ReadTool>(
         "read", "Read up to limit bytes from a file starting at offset.", read,
@@ -297,6 +313,19 @@ std::vector<std::shared_ptr<const ToolBase>> makeCodingTools() {
             // only an interruption stops it.
             std::chrono::seconds(0)));
     }
+    if (interactive) {
+        tools.emplace_back(std::make_shared<AskUserQuestionTool>(
+            "ask_user_question",
+            "Ask the user 1 to 4 multiple-choice questions when you need their decision to continue: an ambiguous "
+            "request, a choice between approaches, or a preference. Do not ask what you can find out yourself. "
+            "Question N is question_N with its header_N, multi_select_N and options_N; leave out the questions you "
+            "do not need. Give each 2 to 4 options, one per line as \"Label: what choosing it means\". The user can "
+            "always type another answer. The questions are shown when your turn ends and the answers arrive as the "
+            "user's next message, so end your turn right after calling it.",
+            microcodex::askUserQuestions,
+            R"({"type":"object","properties":{"question_1":{"type":"string","description":"The full question, ending with a question mark."},"header_1":{"type":"string","description":"A label of at most 12 characters, such as Approach."},"multi_select_1":{"type":"boolean","description":"Whether the user may choose several options. Defaults to false."},"options_1":{"type":"string","description":"2 to 4 options, one per line: \"Label: what choosing it means\"."},"question_2":{"type":"string"},"header_2":{"type":"string"},"multi_select_2":{"type":"boolean"},"options_2":{"type":"string"},"question_3":{"type":"string"},"header_3":{"type":"string"},"multi_select_3":{"type":"boolean"},"options_3":{"type":"string"},"question_4":{"type":"string"},"header_4":{"type":"string"},"multi_select_4":{"type":"boolean"},"options_4":{"type":"string"}},"required":["question_1","header_1","options_1"],"additionalProperties":false})",
+            executeAskUserQuestion));
+    }
     return tools;
 }
 
@@ -307,13 +336,13 @@ bool isSubAgent() {
     return value != nullptr && *value != '\0' && std::string_view(value) != "0";
 }
 
-CodexApiConfig makeCodingAgentConfig(std::string model) {
+CodexApiConfig makeCodingAgentConfig(std::string model, const bool interactive) {
     CodexApiConfig config;
     config.model = std::move(model);
     config.instructions = std::string(codingAgentSystemPrompt());
     config.instructions += availableSkillsInstructions();
     config.user_instructions = loadGlobalInstructions();
-    config.tools = makeCodingTools();
+    config.tools = makeCodingTools(interactive);
     return config;
 }
 

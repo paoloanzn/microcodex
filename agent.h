@@ -16,9 +16,10 @@ bool isSubAgent();
 
 // Creates the filesystem and command tools used by the first coding agent,
 // and the agent tool unless this process is already a sub-agent.
-// The tool definitions are immutable. Callers should still avoid
-// overlapping filesystem mutations when executing their calls in parallel.
-std::vector<std::shared_ptr<const ToolBase>> makeCodingTools();
+// `interactive` adds ask_user_question, which needs the terminal UI's user
+// to answer it. The tool definitions are immutable. Callers should still
+// avoid overlapping filesystem mutations when executing their calls in parallel.
+std::vector<std::shared_ptr<const ToolBase>> makeCodingTools(bool interactive);
 
 // Lets the agent tool start new sub-agents on api's current model and effort,
 // so they follow /model and /effort. Call it before api's first turn; api must
@@ -27,8 +28,8 @@ std::vector<std::shared_ptr<const ToolBase>> makeCodingTools();
 void connectAgentTool(const CodexApi& api);
 
 // Provides the model instructions, the global AGENTS.md and the tool set
-// common to the terminal agent. Authentication is deliberately left to the
-// caller.
-CodexApiConfig makeCodingAgentConfig(std::string model);
+// common to the terminal agent; `interactive` as for makeCodingTools().
+// Authentication is deliberately left to the caller.
+CodexApiConfig makeCodingAgentConfig(std::string model, bool interactive);
 
 }  // namespace microcodex
