@@ -296,8 +296,8 @@ microcodex::BashCommandResult runProcess(
         if (!waitForOutput(child)) {
             continue;
         }
-        readStream(child.descriptors[0], result.stdout, buffer, child.open_streams);
-        readStream(child.descriptors[1], result.stderr, buffer, child.open_streams);
+        readStream(child.descriptors[0], result.output, buffer, child.open_streams);
+        readStream(child.descriptors[1], result.errors, buffer, child.open_streams);
     }
 
     if (child.timed_out) {

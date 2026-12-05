@@ -13,6 +13,25 @@ else
 $(error Unsupported operating system: $(UNAME_S))
 endif
 
+# `make static` builds the Linux release executable with STATIC=1: one static
+# file on musl and LLVM's libc++, compiled by the clang that ships with zig
+# (https://ziglang.org; ZIG names the zig binary). With no shared libraries to
+# map, a session's resident memory is mostly microcodex's own. -mcpu=baseline
+# keeps it runnable on any CPU of the architecture. `make` stays the build for
+# development and macOS.
+ZIG ?= zig
+STATIC ?= 0
+BUILD_DIR := build
+ifeq ($(STATIC),1)
+ifneq ($(UNAME_S),Linux)
+$(error make static is for Linux)
+endif
+ZIG_TARGET := $(shell uname -m)-linux-musl
+CXX := $(ZIG) c++ -target $(ZIG_TARGET) -mcpu=baseline
+CC  := $(ZIG) cc -target $(ZIG_TARGET) -mcpu=baseline
+BUILD_DIR := build/static
+endif
+
 # Warnings for microcodex's own code: conversions, shadowing, casts and other
 # common sources of bugs are reported, so they cannot slip in silently. Missing
 # field initializers stay allowed: designated initializers deliberately omit
@@ -43,6 +62,9 @@ OPTIMIZATION := -Os -ffunction-sections -fdata-sections
 ifeq ($(UNAME_S),Darwin)
 OPTIMIZATION += -flto
 DEAD_STRIP := -Wl,-dead_strip
+else ifeq ($(STATIC),1)
+OPTIMIZATION += -flto
+DEAD_STRIP := -Wl,--gc-sections -static
 else
 OPTIMIZATION += -flto=auto
 DEAD_STRIP := -Wl,--gc-sections
@@ -61,12 +83,19 @@ CXXFLAGS := -std=c++23 $(OPTIMIZATION) $(WARNINGS) -pthread $(PLATFORM_FLAGS) -i
 CFLAGS   := -std=c17 $(OPTIMIZATION) -Wall -Wextra $(PLATFORM_FLAGS) -Ivendor/bearssl/inc -Ivendor/bearssl/src
 LDFLAGS  := $(OPTIMIZATION) $(DEAD_STRIP) -pthread $(PLATFORM_FLAGS)
 LDLIBS   :=
+ifeq ($(STATIC),1)
+# libc++ 19 still marks std::jthread and std::stop_token experimental.
+# MICROCODEX_STATIC_RUNTIME enables size work in main.cpp that only applies when
+# libc++abi is linked statically. A lower inlining threshold than -Os's 50
+# saves another 11 KiB.
+CXXFLAGS += -fexperimental-library -DMICROCODEX_STATIC_RUNTIME -mllvm -inline-threshold=25
+endif
 
 # The linked executable keeps its symbol table for debuggers and profilers.
-# build/microcodex, the binary that is tested and released, is a stripped copy
-# of it, about a fifth smaller.
-TARGET := build/microcodex
-UNSTRIPPED_TARGET := build/microcodex.unstripped
+# build/microcodex, the binary that is tested, is a stripped copy of it, about a
+# fifth smaller. `make static` puts its executable in build/static instead.
+TARGET := $(BUILD_DIR)/microcodex
+UNSTRIPPED_TARGET := $(BUILD_DIR)/microcodex.unstripped
 STRIP ?= strip
 
 CPP_SOURCES := $(wildcard *.cpp)
@@ -74,10 +103,10 @@ HEADERS     := $(wildcard *.h)
 BEARSSL_SOURCES := $(wildcard vendor/bearssl/src/*.c vendor/bearssl/src/*/*.c)
 C_SOURCES   := $(wildcard *.c) vendor/md4c/src/md4c.c $(BEARSSL_SOURCES)
 
-CPP_OBJECTS := $(patsubst %.cpp,build/%.cpp.o,$(CPP_SOURCES))
-C_OBJECTS   := $(patsubst %.c,build/%.c.o,$(C_SOURCES))
+CPP_OBJECTS := $(patsubst %.cpp,$(BUILD_DIR)/%.cpp.o,$(CPP_SOURCES))
+C_OBJECTS   := $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(C_SOURCES))
 # BearSSL seeds its random generator with getentropy(), which strict C17 hides.
-$(patsubst %.c,build/%.c.o,$(BEARSSL_SOURCES)): CFLAGS += -D_DEFAULT_SOURCE
+$(patsubst %.c,$(BUILD_DIR)/%.c.o,$(BEARSSL_SOURCES)): CFLAGS += -D_DEFAULT_SOURCE
 OBJECTS     := $(CPP_OBJECTS) $(C_OBJECTS)
 DEPENDENCIES := $(OBJECTS:.o=.d)
 
@@ -91,18 +120,21 @@ LINT_STAMPS  := $(patsubst %.cpp,build/lint/%.cpp.tidy,$(CPP_SOURCES))
 
 all: $(TARGET) $(COMPILE_DB)
 
+static:
+	@$(MAKE) --no-print-directory STATIC=1 build/static/microcodex
+
 $(UNSTRIPPED_TARGET): $(OBJECTS)
 	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 $(TARGET): $(UNSTRIPPED_TARGET)
 	$(STRIP) -o $@ $<
 
-build/%.cpp.o: %.cpp
+$(BUILD_DIR)/%.cpp.o: %.cpp
 	@mkdir -p $(dir $@)
 	@echo "Compiling $< -> $@"
 	@$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
-build/%.c.o: %.c
+$(BUILD_DIR)/%.c.o: %.c
 	@mkdir -p $(dir $@)
 	@echo "Compiling $< -> $@"
 	@$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
@@ -144,10 +176,13 @@ clean:
 test:
 	@sh tests/run.sh
 
+test-static:
+	@MICROCODEX_TEST_STATIC=1 sh tests/run.sh
+
 # Checks the executable's size and a session's peak memory against the budgets
 # at the top of tests/footprint.sh. FOOTPRINT_BASE=REV also fails on too much
 # growth over REV, and FOOTPRINT_REPORT=FILE saves the Markdown report.
-footprint: $(TARGET) build/peak-rss
+footprint: static build/peak-rss
 	@sh tests/footprint.sh $(if $(FOOTPRINT_BASE),--base '$(FOOTPRINT_BASE)') \
 		$(if $(FOOTPRINT_REPORT),--report '$(FOOTPRINT_REPORT)')
 
@@ -161,4 +196,4 @@ FORCE:
 
 -include $(DEPENDENCIES)
 
-.PHONY: all clean test footprint lint format format-check FORCE
+.PHONY: all static clean test test-static footprint lint format format-check FORCE

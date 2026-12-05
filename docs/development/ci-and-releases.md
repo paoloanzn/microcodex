@@ -19,7 +19,7 @@ All jobs run independently:
 | Format | Ubuntu 24.04 | `make format-check` with clang-format 18. |
 | Lint (clang-tidy, -Werror) | Ubuntu 24.04 | `make lint` with clang-tidy 19. Every finding is an error. |
 | Lint scripts | Ubuntu 24.04 | `shellcheck` on `install.sh`, `launcher.sh` and `tests/*.sh`. `ruby -wc` on every Ruby test file, failing on any warning. |
-| Verify x86_64-unknown-linux-gnu | Debian 12 container on x86_64 | Installer syntax, build with `WERROR=1`, `make test`, the glibc baseline, and the release archive. |
+| Verify x86_64-unknown-linux-gnu | Debian 12 container on x86_64 | Installer syntax, build with `WERROR=1` and `make test`, then the static release executable: `make static WERROR=1`, `make test-static`, a check that it loads no shared library, and the release archive. |
 | Verify aarch64-unknown-linux-gnu | Debian 12 container on arm64 | The same, on arm64. |
 | Verify aarch64-apple-darwin | macOS 26, Apple Silicon | Installer syntax, build with `WERROR=1`, `make test`, and the release archive. |
 | Verify x86_64-apple-darwin | macOS 26, Intel | The same, on Intel. |
@@ -29,19 +29,23 @@ clang-format is pinned to version 18 because different versions format the
 same code differently. clang-tidy needs version 19 or newer, because older
 versions cannot parse libstdc++'s `<expected>`.
 
-### Linux binary compatibility
+### Linux release executables
 
-The Linux binaries are built on Debian 12 so that they run on older
-distributions. A binary needs at least the glibc version it was linked
-against, so building on a recent distribution would raise that minimum. The
-build job checks this in two ways:
+The Linux release binaries come from `make static`: one static executable on
+musl and LLVM's libc++, built with the clang that ships with zig. CI pins the
+zig version and the SHA-256 of its download at the top of `ci.yml`. A static
+executable maps no shared library, which keeps a session's resident memory
+around 1 MiB instead of the 5 MiB or more that glibc, libstdc++ and their
+neighbours take, and it runs on any Linux distribution, whatever its C
+library. The build job fails if `readelf` finds a program interpreter or a
+needed shared library in it.
 
-- the container must report glibc 2.36;
-- `readelf` must find no symbol version newer than `GLIBC_2.36` or
-  `GLIBCXX_3.4.30` in `build/microcodex`.
+The release archives keep their `-unknown-linux-gnu` names, because installed
+launchers download by those names.
 
-A change that pulls in a newer symbol fails this step, even if it builds and
-passes the tests.
+The default `make` build, which CI also builds and tests, still links glibc
+and libstdc++ dynamically. It is built in a Debian 12 container, which must
+report glibc 2.36.
 
 ### Footprint budgets
 
@@ -49,7 +53,7 @@ Being small is MicroCodex's main promise, so CI checks it like a test. The
 Footprint job runs `tests/footprint.sh` through `make footprint`, which
 measures:
 
-- the size of the stripped `build/microcodex`;
+- the size of the stripped release executable, `build/static/microcodex`;
 - the peak resident memory of a session, for each scenario listed in the
   script, against the mock server. Each scenario runs three times and the
   largest peak counts. `tests/peak-rss.c` measures it: the kernel counts the
@@ -58,7 +62,8 @@ measures:
 
 The job fails when a number is over its budget. On a pull request it also
 builds the base commit and fails when a number grew by more than the allowed
-percentage. A scenario the base commit does not have yet shows `n/a`.
+percentage. A scenario the base commit does not have yet shows `n/a`, and a
+base commit from before `make static` is measured with its default build.
 
 The budgets and the growth limit are three variables at the top of
 `tests/footprint.sh`, the only place they are set:
@@ -66,7 +71,7 @@ The budgets and the growth limit are three variables at the top of
 | Variable | Value | Limits |
 |---|---|---|
 | `max_binary_bytes` | 1048576 (1 MiB) | The stripped executable. |
-| `max_peak_rss_kib` | 16384 (16 MiB) | The peak memory of a session against the mock server. A real session also sets up TLS and uses a few MiB more. |
+| `max_peak_rss_kib` | 16384 (16 MiB) | The peak memory of a session against the mock server. A real session also sets up TLS, which adds about 0.2 MiB. |
 | `max_growth_percent` | 5 | The growth of each number over the base commit. Identical builds differ by about 0.5% in peak memory. |
 
 Changing one is a product decision: change it in the pull request that needs

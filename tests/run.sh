@@ -5,7 +5,14 @@ set -u
 script_dir=$(CDPATH='' cd "$(dirname "$0")" && pwd) || exit 1
 ROOT_DIR=$(CDPATH='' cd "$script_dir/.." && pwd) || exit 1
 TEST_DIR=$script_dir
-APP=$ROOT_DIR/build/microcodex
+# MICROCODEX_TEST_STATIC=1 (`make test-static`) tests the static release build.
+if [ "${MICROCODEX_TEST_STATIC:-0}" = 1 ]; then
+    APP=$ROOT_DIR/build/static/microcodex
+    build_goal=static
+else
+    APP=$ROOT_DIR/build/microcodex
+    build_goal=all
+fi
 MOCK_SERVER=$ROOT_DIR/tests/mock-server.rb
 RUBY=${RUBY:-ruby}
 
@@ -15,7 +22,7 @@ if ! command -v "$RUBY" >/dev/null 2>&1; then
 fi
 
 printf '%s\n' "building microcodex"
-(cd "$ROOT_DIR" && make all) || exit 1
+(cd "$ROOT_DIR" && make "$build_goal") || exit 1
 
 TEST_WORKDIR=${MICROCODEX_TEST_WORKDIR:-}
 own_workdir=0

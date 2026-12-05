@@ -11,8 +11,8 @@
 namespace microcodex {
 
 struct BashCommandResult {
-    std::string stdout;
-    std::string stderr;
+    std::string output;  // not `stdout`: musl defines stdout and stderr as macros
+    std::string errors;
     int error_code;
 };
 

@@ -128,9 +128,9 @@ std::expected<microcodex::ToolResult, std::string> executeBash(
     }
 
     std::string output = "{\"stdout\":";
-    microcodex::json::appendString(output, result->stdout);
+    microcodex::json::appendString(output, result->output);
     output += ",\"stderr\":";
-    microcodex::json::appendString(output, result->stderr);
+    microcodex::json::appendString(output, result->errors);
     output += ",\"exit_code\":" + std::to_string(result->error_code) + '}';
     return microcodex::ToolResult{.output = std::move(output), .edit = {}};
 }
@@ -232,9 +232,9 @@ std::expected<microcodex::ToolResult, std::string> executeAgent(
     auto result = callable(*command, std::string(sub_agent_variable) + "=1", stop_token);
     if (!result) return std::unexpected(result.error());
 
-    std::string answer = std::move(result->stdout);
+    std::string answer = std::move(result->output);
     if (answer.ends_with('\n')) answer.pop_back();
-    const std::optional<std::string> id = takeConversationId(result->stderr);
+    const std::optional<std::string> id = takeConversationId(result->errors);
 
     std::string output = R"({"agent_id":)";
     if (id) {
@@ -246,7 +246,7 @@ std::expected<microcodex::ToolResult, std::string> executeAgent(
     microcodex::json::appendString(output, answer);
     output += R"(,"exit_code":)" + std::to_string(result->error_code);
     if (result->error_code != 0) {
-        const std::string_view errors(result->stderr);
+        const std::string_view errors(result->errors);
         output += R"(,"error":)";
         microcodex::json::appendString(output,
                                        errors.substr(errors.size() - std::min(errors.size(), agent_error_tail_bytes)));
