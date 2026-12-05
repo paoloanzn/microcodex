@@ -179,10 +179,17 @@ test:
 test-static:
 	@MICROCODEX_TEST_STATIC=1 sh tests/run.sh
 
+# The executable releases ship: the static one on Linux, the default on macOS.
+ifeq ($(UNAME_S),Darwin)
+RELEASE_GOAL := $(TARGET)
+else
+RELEASE_GOAL := static
+endif
+
 # Checks the executable's size and a session's peak memory against the budgets
 # at the top of tests/footprint.sh. FOOTPRINT_BASE=REV also fails on too much
 # growth over REV, and FOOTPRINT_REPORT=FILE saves the Markdown report.
-footprint: static build/peak-rss
+footprint: $(RELEASE_GOAL) build/peak-rss
 	@sh tests/footprint.sh $(if $(FOOTPRINT_BASE),--base '$(FOOTPRINT_BASE)') \
 		$(if $(FOOTPRINT_REPORT),--report '$(FOOTPRINT_REPORT)')
 
