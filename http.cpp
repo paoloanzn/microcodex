@@ -24,7 +24,13 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #ifdef __APPLE__
+#include <dns_sd.h>
+
+#include <arpa/inet.h>
 #include <fcntl.h>
+
+#include <charconv>
+#include <type_traits>
 #endif
 
 #include <algorithm>
@@ -273,14 +279,13 @@ constexpr int send_flags = 0;  // macOS: SO_NOSIGPIPE is set on the socket inste
 #endif
 
 // A non-blocking, close-on-exec stream socket that never raises SIGPIPE.
-int openSocket(const addrinfo& address) {
+int openSocket(const int family) {
     const int enable = 1;
 #ifndef __APPLE__
-    const int socket =
-        ::socket(address.ai_family, address.ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, address.ai_protocol);
+    const int socket = ::socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
     if (socket < 0) return -1;
 #else
-    const int socket = ::socket(address.ai_family, address.ai_socktype, address.ai_protocol);
+    const int socket = ::socket(family, SOCK_STREAM, IPPROTO_TCP);
     if (socket < 0) return -1;
     // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg): fcntl(2) is variadic for its argument.
     const int status_flags = ::fcntl(socket, F_GETFL);
@@ -318,33 +323,19 @@ public:
     }
 
     std::optional<Failure> connect(const std::string& host, const std::string& port) {
-        std::expected<Addresses, Failure> addresses = resolve(host, port);
+        const auto idle_deadline = idleDeadline();
+#ifdef __APPLE__
+        if (tryDnsAddress(host, port, idle_deadline)) return std::nullopt;
+        if (auto ended = waitEnded(idle_deadline)) return ended;
+#endif
+        std::expected<Addresses, Failure> addresses = resolve(host, port, idle_deadline);
         if (!addresses) return std::move(addresses.error());
         int last_error = ECONNREFUSED;
         for (const addrinfo* address = addresses->get(); address != nullptr; address = address->ai_next) {
-            const int socket = openSocket(*address);
-            if (socket < 0) {
-                last_error = errno;
-                continue;
-            }
-            if (::connect(socket, address->ai_addr, address->ai_addrlen) != 0 && errno != EINPROGRESS) {
-                last_error = errno;
-                ::close(socket);
-                continue;
-            }
-            if (std::optional<Failure> waited = waitFor(socket, POLLOUT)) {
-                ::close(socket);
-                return waited;
-            }
-            int error = 0;
-            socklen_t size = sizeof error;
-            if (::getsockopt(socket, SOL_SOCKET, SO_ERROR, &error, &size) != 0) error = errno;
-            if (error == 0) {
-                socket_ = socket;
-                return std::nullopt;
-            }
-            last_error = error;
-            ::close(socket);
+            auto result = connectAddress(address->ai_addr, address->ai_addrlen, idleDeadline());
+            if (!result) return std::move(result.error());
+            if (*result == 0) return std::nullopt;
+            last_error = *result;
         }
         return Failure{.message = "Failed to connect to " + host + " port " + port + ": " + errorText(last_error),
                        .transient = true};
@@ -431,10 +422,89 @@ private:
         return std::nullopt;
     }
 
+    // Zero on success, socket errno for an unusable address, or a request wait error.
+    std::expected<int, Failure> connectAddress(const sockaddr* address, const socklen_t length,
+                                               const Clock::time_point idle_deadline) {
+        const int socket = openSocket(address->sa_family);
+        if (socket < 0) return errno;
+        int error = 0;
+        if (::connect(socket, address, length) != 0 && errno != EINPROGRESS) {
+            error = errno;
+        } else {
+            if (auto waited = waitFor(socket, POLLOUT, idle_deadline)) {
+                ::close(socket);
+                return std::unexpected(std::move(*waited));
+            }
+            socklen_t size = sizeof error;
+            if (::getsockopt(socket, SOL_SOCKET, SO_ERROR, &error, &size) != 0) error = errno;
+        }
+        if (error == 0) {
+            socket_ = socket;
+        } else {
+            ::close(socket);
+        }
+        return error;
+    }
+
+#ifdef __APPLE__
+    // getaddrinfo for a DNS name loads Network.framework and its dependencies
+    // for the process lifetime. Ask mDNSResponder for a first candidate instead.
+    // This is only a fast path: if it cannot connect promptly, getaddrinfo
+    // still supplies the full ordered address list and handles other name sources.
+    bool tryDnsAddress(const std::string& host, const std::string& port, const Clock::time_point idle_deadline) {
+        in_addr literal{};
+        if (!host.contains('.') || host.contains(':') || ::inet_aton(host.c_str(), &literal) != 0) return false;
+        std::uint16_t tcp_port = 0;
+        const char* end = port.data() + port.size();
+        const auto parsed = std::from_chars(port.data(), end, tcp_port);
+        if (parsed.ec != std::errc{} || parsed.ptr != end) return false;
+        struct Answer {
+            sockaddr_in v4{};
+            sockaddr_in6 v6{};
+            const sockaddr* address = nullptr;
+            std::uint16_t port;
+        } answer{.port = htons(tcp_port)};
+        const auto reply = [](DNSServiceRef, DNSServiceFlags flags, std::uint32_t interface_index,
+                              DNSServiceErrorType error, const char*, const sockaddr* address, std::uint32_t,
+                              void* context) {
+            auto& out = *static_cast<Answer*>(context);
+            if (error != kDNSServiceErr_NoError || (flags & kDNSServiceFlagsAdd) == 0 || !address || out.address) {
+                return;
+            }
+            if (address->sa_family == AF_INET) {
+                out.v4 = *reinterpret_cast<const sockaddr_in*>(address);
+                out.v4.sin_port = out.port;
+                out.address = reinterpret_cast<const sockaddr*>(&out.v4);
+            } else if (address->sa_family == AF_INET6) {
+                out.v6 = *reinterpret_cast<const sockaddr_in6*>(address);
+                out.v6.sin6_port = out.port;
+                if (IN6_IS_ADDR_LINKLOCAL(&out.v6.sin6_addr) && out.v6.sin6_scope_id == 0) {
+                    out.v6.sin6_scope_id = interface_index;
+                }
+                out.address = reinterpret_cast<const sockaddr*>(&out.v6);
+            }
+        };
+        DNSServiceRef ref = nullptr;
+        // Protocol 0 lets the system choose the address families for this network.
+        if (DNSServiceGetAddrInfo(&ref, 0, 0, 0, host.c_str(), reply, &answer) != kDNSServiceErr_NoError) return false;
+        const std::unique_ptr<std::remove_pointer_t<DNSServiceRef>, decltype(&DNSServiceRefDeallocate)> query(
+            ref, &DNSServiceRefDeallocate);
+        const int fd = DNSServiceRefSockFD(query.get());
+        const auto until = std::min(idle_deadline, Clock::now() + std::chrono::seconds(1));
+        if (fd < 0 || waitFor(fd, POLLIN, until) || DNSServiceProcessResult(query.get()) != kDNSServiceErr_NoError ||
+            !answer.address) {
+            return false;
+        }
+        auto connected = connectAddress(answer.address, answer.address->sa_len, until);
+        return connected && *connected == 0;
+    }
+#endif
+
     // getaddrinfo() cannot be interrupted, so it runs on a thread of its own
     // while this waits for it like for a socket. A lookup given up on
     // finishes in the background and frees its own result.
-    [[nodiscard]] std::expected<Addresses, Failure> resolve(const std::string& host, const std::string& port) const {
+    [[nodiscard]] std::expected<Addresses, Failure> resolve(const std::string& host, const std::string& port,
+                                                            const Clock::time_point idle_deadline) const {
         struct Lookup {
             std::mutex mutex;
             std::condition_variable finished;
@@ -463,7 +533,6 @@ private:
             return std::unexpected(
                 Failure{.message = std::string("Could not start name resolution: ") + error.what(), .transient = true});
         }
-        const Clock::time_point idle_deadline = idleDeadline();
         std::unique_lock lock(lookup->mutex);
         while (!lookup->done) {
             if (std::optional<Failure> ended = waitEnded(idle_deadline)) {
@@ -479,7 +548,10 @@ private:
     }
 
     std::optional<Failure> waitFor(const int socket, const short events) {
-        const Clock::time_point idle_deadline = idleDeadline();
+        return waitFor(socket, events, idleDeadline());
+    }
+
+    std::optional<Failure> waitFor(const int socket, const short events, const Clock::time_point idle_deadline) {
         for (;;) {
             if (std::optional<Failure> ended = waitEnded(idle_deadline)) return ended;
             pollfd entry{.fd = socket, .events = events, .revents = 0};

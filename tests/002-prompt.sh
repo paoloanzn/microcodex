@@ -143,3 +143,21 @@ Hello over IPv6
 STDOUT
 STDERR
 fi
+
+# macOS resolves localhost. to loopback in both families, without external DNS.
+if [ "$(uname -s)" = Darwin ]; then
+    expect_process "T2.17: a hostname can reach an IPv4-only listener" 0 \
+        run_with_mock hostname-v4 env CODEX_HOME="$transport_home" PATH="$TEST_BIN_DIR:$PATH" \
+            microcodex --model test-model Connect by name <<'STDOUT' 3<<'STDERR'
+Hello by name
+STDOUT
+STDERR
+    if "$RUBY" -rsocket -e 'TCPServer.new("::1", 0).close' 2>/dev/null; then
+        expect_process "T2.18: a hostname can reach an IPv6-only listener" 0 \
+            run_with_mock hostname-v6 env CODEX_HOME="$transport_home" PATH="$TEST_BIN_DIR:$PATH" \
+                microcodex --model test-model Connect by name <<'STDOUT' 3<<'STDERR'
+Hello by name
+STDOUT
+STDERR
+    fi
+fi
