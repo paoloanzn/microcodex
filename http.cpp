@@ -30,6 +30,7 @@
 #include <fcntl.h>
 
 #include <charconv>
+#include <cstring>
 #include <type_traits>
 #endif
 
@@ -458,75 +459,70 @@ private:
         const char* end = port.data() + port.size();
         const auto parsed = std::from_chars(port.data(), end, tcp_port);
         if (parsed.ec != std::errc{} || parsed.ptr != end) return false;
+        const auto until = std::min({idle_deadline, deadline_, Clock::now() + std::chrono::seconds(1)});
+        auto answer = awaitLookup(
+            [host = host, tcp_port, until] { return firstDnsAddress(host, htons(tcp_port), until); }, until);
+        if (!answer || answer->ss_family == AF_UNSPEC) return false;
+        auto connected = connectAddress(reinterpret_cast<const sockaddr*>(&*answer), answer->ss_len, until);
+        return connected && *connected == 0;
+    }
+
+    // Setup can block waiting for mDNSResponder's acknowledgement. Keep the
+    // query and callback context on the worker, even if the request has left.
+    static sockaddr_storage firstDnsAddress(const std::string& host, const std::uint16_t port,
+                                            const Clock::time_point until) {
         struct Answer {
-            sockaddr_in v4{};
-            sockaddr_in6 v6{};
-            const sockaddr* address = nullptr;
-            std::uint16_t port;
-        } answer{.port = htons(tcp_port)};
+            sockaddr_storage address{};
+            std::uint16_t port = 0;
+        } answer{.port = port};
         const auto reply = [](DNSServiceRef, DNSServiceFlags flags, std::uint32_t interface_index,
                               DNSServiceErrorType error, const char*, const sockaddr* address, std::uint32_t,
                               void* context) {
             auto& out = *static_cast<Answer*>(context);
-            if (error != kDNSServiceErr_NoError || (flags & kDNSServiceFlagsAdd) == 0 || !address || out.address) {
+            if (error != kDNSServiceErr_NoError || (flags & kDNSServiceFlagsAdd) == 0 || !address ||
+                out.address.ss_family != AF_UNSPEC)
                 return;
-            }
             if (address->sa_family == AF_INET) {
-                out.v4 = *reinterpret_cast<const sockaddr_in*>(address);
-                out.v4.sin_port = out.port;
-                out.address = reinterpret_cast<const sockaddr*>(&out.v4);
+                sockaddr_in v4 = *reinterpret_cast<const sockaddr_in*>(address);
+                v4.sin_port = out.port;
+                std::memcpy(&out.address, &v4, sizeof v4);
             } else if (address->sa_family == AF_INET6) {
-                out.v6 = *reinterpret_cast<const sockaddr_in6*>(address);
-                out.v6.sin6_port = out.port;
-                if (IN6_IS_ADDR_LINKLOCAL(&out.v6.sin6_addr) && out.v6.sin6_scope_id == 0) {
-                    out.v6.sin6_scope_id = interface_index;
-                }
-                out.address = reinterpret_cast<const sockaddr*>(&out.v6);
+                sockaddr_in6 v6 = *reinterpret_cast<const sockaddr_in6*>(address);
+                v6.sin6_port = out.port;
+                if (IN6_IS_ADDR_LINKLOCAL(&v6.sin6_addr) && v6.sin6_scope_id == 0) v6.sin6_scope_id = interface_index;
+                std::memcpy(&out.address, &v6, sizeof v6);
             }
         };
         DNSServiceRef ref = nullptr;
         // Protocol 0 lets the system choose the address families for this network.
-        if (DNSServiceGetAddrInfo(&ref, 0, 0, 0, host.c_str(), reply, &answer) != kDNSServiceErr_NoError) return false;
+        if (DNSServiceGetAddrInfo(&ref, 0, 0, 0, host.c_str(), reply, &answer) != kDNSServiceErr_NoError) return {};
         const std::unique_ptr<std::remove_pointer_t<DNSServiceRef>, decltype(&DNSServiceRefDeallocate)> query(
             ref, &DNSServiceRefDeallocate);
-        const int fd = DNSServiceRefSockFD(query.get());
-        const auto until = std::min(idle_deadline, Clock::now() + std::chrono::seconds(1));
-        if (fd < 0 || waitFor(fd, POLLIN, until) || DNSServiceProcessResult(query.get()) != kDNSServiceErr_NoError ||
-            !answer.address) {
-            return false;
-        }
-        auto connected = connectAddress(answer.address, answer.address->sa_len, until);
-        return connected && *connected == 0;
+        pollfd entry{.fd = DNSServiceRefSockFD(query.get()), .events = POLLIN, .revents = 0};
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(until - Clock::now()).count();
+        if (entry.fd < 0 || remaining <= 0 || ::poll(&entry, 1, static_cast<int>(remaining)) <= 0 ||
+            DNSServiceProcessResult(query.get()) != kDNSServiceErr_NoError)
+            return {};
+        return answer.address;
     }
 #endif
 
-    // getaddrinfo() cannot be interrupted, so it runs on a thread of its own
-    // while this waits for it like for a socket. A lookup given up on
-    // finishes in the background and frees its own result.
-    [[nodiscard]] std::expected<Addresses, Failure> resolve(const std::string& host, const std::string& port,
-                                                            const Clock::time_point idle_deadline) const {
+    // Resolver calls cannot be interrupted. The worker owns its inputs and
+    // result so the request can leave at its deadline without joining it.
+    template <typename Work>
+    [[nodiscard]] auto awaitLookup(Work work, const Clock::time_point idle_deadline) const
+        -> std::expected<decltype(work()), Failure> {
         struct Lookup {
             std::mutex mutex;
             std::condition_variable finished;
-            bool done = false;
-            bool abandoned = false;
-            addrinfo* found = nullptr;
+            std::optional<decltype(work())> result;
         };
         const auto lookup = std::make_shared<Lookup>();
         try {
-            std::thread([lookup, host, port] {
-                addrinfo hints{};
-                hints.ai_family = AF_UNSPEC;
-                hints.ai_socktype = SOCK_STREAM;
-                addrinfo* found = nullptr;
-                if (::getaddrinfo(host.c_str(), port.c_str(), &hints, &found) != 0) found = nullptr;
+            std::thread([lookup, work = std::move(work)] {
+                auto result = work();
                 const std::scoped_lock lock(lookup->mutex);
-                if (lookup->abandoned) {
-                    if (found != nullptr) ::freeaddrinfo(found);
-                    return;
-                }
-                lookup->found = found;
-                lookup->done = true;
+                lookup->result.emplace(std::move(result));
                 lookup->finished.notify_one();
             }).detach();
         } catch (const std::system_error& error) {
@@ -534,17 +530,30 @@ private:
                 Failure{.message = std::string("Could not start name resolution: ") + error.what(), .transient = true});
         }
         std::unique_lock lock(lookup->mutex);
-        while (!lookup->done) {
-            if (std::optional<Failure> ended = waitEnded(idle_deadline)) {
-                lookup->abandoned = true;
-                return std::unexpected(std::move(*ended));
-            }
-            lookup->finished.wait_for(lock, std::chrono::milliseconds(100));
+        for (;;) {
+            if (auto ended = waitEnded(idle_deadline)) return std::unexpected(std::move(*ended));
+            if (lookup->result) return std::move(*lookup->result);
+            lookup->finished.wait_until(
+                lock, std::min({idle_deadline, deadline_, Clock::now() + std::chrono::milliseconds(100)}));
         }
-        if (lookup->found == nullptr) {
+    }
+
+    [[nodiscard]] std::expected<Addresses, Failure> resolve(const std::string& host, const std::string& port,
+                                                            const Clock::time_point idle_deadline) const {
+        auto addresses = awaitLookup(
+            [host = host, port = port] {
+                addrinfo hints{};
+                hints.ai_family = AF_UNSPEC;
+                hints.ai_socktype = SOCK_STREAM;
+                addrinfo* found = nullptr;
+                if (::getaddrinfo(host.c_str(), port.c_str(), &hints, &found) != 0) found = nullptr;
+                return Addresses(found, &::freeaddrinfo);
+            },
+            idle_deadline);
+        if (addresses && !*addresses) {
             return std::unexpected(Failure{.message = "Could not resolve host: " + host, .transient = true});
         }
-        return Addresses(lookup->found, &::freeaddrinfo);
+        return addresses;
     }
 
     std::optional<Failure> waitFor(const int socket, const short events) {
