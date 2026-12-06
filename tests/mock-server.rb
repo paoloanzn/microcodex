@@ -246,7 +246,7 @@ def validate_scenario!(scenario, request_number, payload)
     assert(kept.bytesize == 32 * 1024 && kept.end_with?("x"), "AGENTS.override.md was not cut at 32 KiB")
     assert(%r{\AOnly the first 32768 of 40000 bytes of /\S+/AGENTS\.override\.md were loaded\.</truncated>\z}
              .match?(note.to_s), "the cut AGENTS.override.md has no truncation note")
-  when "http-error", "chunked-mixed-case", "long-header-line", "ipv6-host"
+  when "http-error", "chunked-mixed-case", "long-header-line", "ipv6-host", "hostname-v4", "hostname-v6"
     validate_coding_tools!(payload)
   when "remote-503", "interrupt-retry"
     validate_coding_tools!(payload)
@@ -763,6 +763,7 @@ def response_for(scenario, request_number)
     [200, "OK", "text/event-stream", body]
   when "text" then [200, "OK", "text/event-stream", text_response]
   when "ipv6-host" then [200, "OK", "text/event-stream", message_response("Hello over IPv6")]
+  when "hostname-v4", "hostname-v6" then [200, "OK", "text/event-stream", message_response("Hello by name")]
   when "effort" then [200, "OK", "text/event-stream", text_response]
   when "effort-env" then [200, "OK", "text/event-stream", text_response]
   when "effort-persistent" then [200, "OK", "text/event-stream", text_response]
@@ -965,11 +966,12 @@ expected_requests = if scenario == "context-error-retry"
                     else
                       1
                     end
-# The IPv6 scenario listens on ::1; the second line of the port file tells the
-# runner which host to put in the endpoint URL.
-host = scenario == "ipv6-host" ? "::1" : "127.0.0.1"
+# The hostname scenarios bind just one family behind a dual-stack name. The
+# client must reach that listener and keep the original name in the Host header.
+host = %w[ipv6-host hostname-v6].include?(scenario) ? "::1" : "127.0.0.1"
 server = TCPServer.new(host, 0)
 url_host = host.include?(":") ? "[#{host}]" : host
+url_host = "localhost." if scenario.start_with?("hostname-")
 File.write(port_file, "#{server.addr[1]}\n#{url_host}\n")
 expected_host_header = "#{url_host}:#{server.addr[1]}"
 
