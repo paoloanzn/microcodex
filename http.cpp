@@ -530,9 +530,10 @@ private:
                 Failure{.message = std::string("Could not start name resolution: ") + error.what(), .transient = true});
         }
         std::unique_lock lock(lookup->mutex);
+        auto& result = lookup->result;
         for (;;) {
             if (auto ended = waitEnded(idle_deadline)) return std::unexpected(std::move(*ended));
-            if (lookup->result) return std::move(*lookup->result);
+            if (result) return std::move(*result);
             lookup->finished.wait_until(
                 lock, std::min({idle_deadline, deadline_, Clock::now() + std::chrono::milliseconds(100)}));
         }
@@ -541,7 +542,7 @@ private:
     [[nodiscard]] std::expected<Addresses, Failure> resolve(const std::string& host, const std::string& port,
                                                             const Clock::time_point idle_deadline) const {
         auto addresses = awaitLookup(
-            [host = host, port = port] {
+            [host, port] {
                 addrinfo hints{};
                 hints.ai_family = AF_UNSPEC;
                 hints.ai_socktype = SOCK_STREAM;
