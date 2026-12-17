@@ -69,11 +69,11 @@ PTY.spawn(app) do |reader, writer, pid|
 
   sleep 0.5
   type.call("/status\r")
-  wait_for_text.call("120,000 of 475,000 tokens (25.3%)")
+  wait_for_text.call("120,000 of 258,400 tokens (46.4%)")
   type.call("/effort low\r")
   type.call("/model nope\r")  # Rejected: not in the models catalog.
-  type.call("/mod\r")         # Opens the model picker on the current "gpt-6.2-sol".
-  type.call("\x1b[B\r")       # Down to "gpt-6.2-astra", then choose it.
+  type.call("/mod\r")         # Opens the model picker on the current "gpt-6.3-astra".
+  type.call("\x1b[B\r")       # Down to "gpt-6.2-sol", then choose it.
   type.call("/new\r")
   type.call("third\r")
   Timeout.timeout(10) { sleep 0.02 until File.exist?(request_file(mock_dir, 3)) }
@@ -116,7 +116,9 @@ PTY.spawn(app) do |reader, writer, pid|
   # Ctrl-C closes the next questions without sending anything.
   wait_for_text.call("[Again]")
   type.call("\x03")
-  wait_for_text.call("Questions dismissed")
+  # Only changed cells are redrawn, so a letter already on screen can be
+  # missing from the output: match a word the earlier frames never showed.
+  wait_for_text.call("dismissed")
 
   type.call("/quit\r")
   _, status = Timeout.timeout(5) { Process.wait2(pid) }

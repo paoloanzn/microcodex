@@ -50,7 +50,7 @@ The options must come before the prompt:
 
 | Option | Default | Notes |
 |---|---|---|
-| `--model MODEL` | `gpt-6.2-sol` | Any model the account can use. A value that starts with `--` is rejected. |
+| `--model MODEL` | `gpt-6.3-astra` | Any model the account can use. A value that starts with `--` is rejected. |
 | `--effort EFFORT` | `medium` | One of the values below. Overrides `MICROCODEX_EFFORT`. |
 
 The effort is sent as the request's `reasoning.effort`. In an interactive
@@ -203,7 +203,7 @@ there was no file.
 | `MICROCODEX_TOOL_EXECUTION_TIMEOUT_SECONDS` | `120` | Time limit for each call of a tool that has no limit of its own (see [timeouts](../concepts/tools.md#timeouts)); of the built-in tools, only `agent` has one. `0` disables it. The maximum is 31536000 (one year). |
 | `MICROCODEX_COMPACT_AT_TOKENS` | from the model catalog | Context size that triggers compaction. `0` disables automatic compaction. It also applies after `/model`. |
 | `MICROCODEX_RETAINED_CONTEXT_TOKENS` | `20480` | Token budget for the recent turns kept word for word by compaction. |
-| `MICROCODEX_API_ENDPOINT` | `https://chatgpt.com/backend-api/codex/responses` | Responses endpoint. The model catalog is read from the same base URL, with `/responses` replaced by `/models?client_version=0.166.0`. The backend lists only the models that version supports, which includes the GPT-6.2 models; any other model prints `Warning: Models API did not return metadata for 'MODEL'. Using built-in context limits.` |
+| `MICROCODEX_API_ENDPOINT` | `https://chatgpt.com/backend-api/codex/responses` | Responses endpoint. The model catalog is read from the same base URL, with `/responses` replaced by `/models?client_version=0.177.0`. The backend lists only the models that version supports, which includes gpt-6.3-astra and the GPT-6.2 models; any other model prints `Warning: Models API did not return metadata for 'MODEL'. Using built-in context limits.` |
 | `https_proxy`, `HTTPS_PROXY`, `http_proxy`, `no_proxy`, `NO_PROXY` | unset | An `http://` proxy for HTTPS requests (through a `CONNECT` tunnel) and for plain HTTP requests, and the comma-separated hosts, with their subdomains, that bypass it (`*` for all). The lowercase name wins. Proxies over HTTPS and proxy credentials in the URL are not supported. |
 | `SSL_CERT_FILE` | the system CA bundle | PEM file of the certificate authorities trusted for HTTPS. When set, only this file is used, and a file that cannot be read or holds no certificates is an error that names it. Without it, the first bundle with certificates among `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`, `/etc/ssl/cert.pem` and `/etc/pki/tls/cacert.pem` is used. |
 | `MICROCODEX_SUB_AGENT` | unset | Set to `1` by the `agent` tool for the sub-agents it starts. When it is set to anything but `0`, the `agent` tool is left out, so sub-agents never nest, and a run with `PROMPT` ends its stderr with `[conversation ID]`. Not meant to be set by hand. |
@@ -295,7 +295,7 @@ or given unexpected arguments shows an error:
 ✗ '/new' is not available while a turn is running
 ✗ '/new' takes no arguments
 ✗ /effort: unsupported reasoning effort 'turbo' (expected one of: none, minimal, low, medium, high, xhigh, max, ultra, persistent)
-✗ /model: unsupported model 'turbo' (expected one of: gpt-6.2-sol, gpt-6.2-astra, gpt-6-sol)
+✗ /model: unsupported model 'turbo' (expected one of: gpt-6.3-astra, gpt-6.2-sol, gpt-6.2-astra)
 ```
 
 `/model` lists the models the model catalog returned at startup. When the
@@ -325,8 +325,8 @@ in use after a rewind.
 `/status` prints, for example:
 
 ```text
-• Model: gpt-6.2-sol
+• Model: gpt-6.3-astra
   Reasoning effort: high
   Saved turns: 2
-  Context: 120,000 of 475,000 tokens (25.3%), compacts at 450,000
+  Context: 120,000 of 258,400 tokens (46.4%), compacts at 244,800
 ```

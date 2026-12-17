@@ -37,7 +37,7 @@ def read_request(socket)
 end
 
 def validate_models_request!(request_line, headers)
-  assert(request_line == "GET /models?client_version=0.166.0 HTTP/1.1",
+  assert(request_line == "GET /models?client_version=0.177.0 HTTP/1.1",
          "request did not GET the models endpoint")
   assert(headers["authorization"] == "Bearer test-access-token",
          "models request did not send the isolated access token")
@@ -199,7 +199,7 @@ def validate_scenario!(scenario, request_number, payload)
     validate_coding_tools!(payload)
     assert(payload.dig("reasoning", "effort") == "medium",
            "default-model request did not send the default effort")
-    assert(payload["model"] == "gpt-6.2-sol", "default GPT-6.2 model was not sent")
+    assert(payload["model"] == "gpt-6.3-astra", "default GPT-6.3 model was not sent")
     assert(input_text(payload) == "Say hello with the default model",
            "CLI prompt arguments were not joined and sent")
   when "effort"
@@ -280,19 +280,19 @@ def validate_scenario!(scenario, request_number, payload)
     input = payload.fetch("input")
     case request_number
     when 0
-      assert(payload["model"] == "gpt-6.2-sol", "the first slash-command turn did not use the default model")
+      assert(payload["model"] == "gpt-6.3-astra", "the first slash-command turn did not use the default model")
       assert(payload.dig("reasoning", "effort") == "high",
              "/effort picker did not change the reasoning effort to high")
       assert(input.length == 1 && input_text(payload) == "/etc/hosts is fine",
              "slash commands were sent to the model, or an unknown /word was not sent as a message")
     when 1
-      assert(payload["model"] == "gpt-6.2-sol", "the second slash-command turn did not keep the default model")
+      assert(payload["model"] == "gpt-6.3-astra", "the second slash-command turn did not keep the default model")
       assert(payload.dig("reasoning", "effort") == "high",
              "second turn did not keep the selected reasoning effort")
       assert(input.length == 3 && input.last.dig("content", 0, "text") == "second",
              "/new reset the conversation while a turn was running")
     when 2
-      assert(payload["model"] == "gpt-6.2-astra", "/model picker did not change the model to gpt-6.2-astra")
+      assert(payload["model"] == "gpt-6.2-sol", "/model picker did not change the model to gpt-6.2-sol")
       assert(payload.dig("reasoning", "effort") == "low",
              "/effort low did not change the reasoning effort")
       assert(input.length == 1 && input_text(payload) == "third",
@@ -323,7 +323,7 @@ def validate_scenario!(scenario, request_number, payload)
     end
   when "model-resume"
     validate_coding_tools!(payload)
-    assert(payload["model"] == "gpt-6.2-astra", "resume did not use the model chosen with /model")
+    assert(payload["model"] == "gpt-6.2-sol", "resume did not use the model chosen with /model")
     input = payload.fetch("input")
     assert(input.any? { |item| item.dig("content", 0, "text") == "second" },
            "resumed request did not replay the turns before the model change")
@@ -871,6 +871,13 @@ end
 def models_response(scenario)
   test_model_context_window = scenario == "compaction-resume" ? 2 : 272_000
   JSON.generate(models: [
+    {
+      slug: "gpt-6.3-astra",
+      context_window: 272_000,
+      max_context_window: 872_000,
+      effective_context_window_percent: nil,
+      auto_compact_token_limit: nil
+    },
     {
       slug: "gpt-6.2-sol",
       context_window: 500_000,
