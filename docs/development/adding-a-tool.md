@@ -30,10 +30,10 @@ A tool must follow these rules, because of how
 ## 1. Write the function
 
 A tool is an ordinary function that knows nothing about JSON. Put it in its
-own module at the repository root. The `Makefile` compiles every `*.cpp` file
-there, so no build change is needed.
+own module in `src/tools/`. The `Makefile` compiles every `src/*/*.cpp` file,
+so no build change is needed.
 
-`file-size.h`:
+`src/tools/file-size.h`:
 
 ```cpp
 // SPDX-FileCopyrightText: 2026 Paolo Anzani
@@ -53,13 +53,13 @@ std::expected<std::uintmax_t, std::string> fileSize(const std::string& path);
 }  // namespace microcodex
 ```
 
-`file-size.cpp`:
+`src/tools/file-size.cpp`:
 
 ```cpp
 // SPDX-FileCopyrightText: 2026 Paolo Anzani
 // SPDX-License-Identifier: Apache-2.0
 
-#include "file-size.h"
+#include "tools/file-size.h"
 
 #include <cstdint>
 #include <expected>
@@ -91,8 +91,8 @@ thrown exception would still be caught and reported, but as
 ## 2. Write the adapter
 
 The adapter turns the JSON arguments into a call and the result into a
-`ToolResult`. Adapters live in the anonymous namespace of `agent.cpp`, next
-to the others. Add `#include "file-size.h"` and `#include <cstdint>` to that
+`ToolResult`. Adapters live in the anonymous namespace of `src/agent/agent.cpp`, next
+to the others. Add `#include "tools/file-size.h"` and `#include <cstdint>` to that
 file, then:
 
 ```cpp
@@ -117,7 +117,7 @@ using FileSizeTool = microcodex::Tool<std::expected<std::uintmax_t, std::string>
 
 ## 3. Register the tool
 
-Add the tool to `makeCodingTools()` in `agent.cpp`, before `return tools;`:
+Add the tool to `makeCodingTools()` in `src/agent/agent.cpp`, before `return tools;`:
 
 ```cpp
 tools.emplace_back(std::make_shared<FileSizeTool>(
@@ -268,7 +268,7 @@ its own limit as the constructor's last argument, as `agent` does; see
 
 A result with several parts goes back as one JSON object, with its members
 described in the tool's description. `bash` returns `stdout`, `stderr` and
-`exit_code` this way, built with `json::appendString()` from `json.h`, which
+`exit_code` this way, built with `json::appendString()` from `src/support/json.h`, which
 quotes and escapes a string.
 
 ### Tools that need session state
@@ -277,14 +277,14 @@ A function pointer cannot carry state, and `ToolBase` has no link to the
 session. A tool that needs something from the running session keeps a
 pointer to it at file scope, set once before the first turn. `agent` does
 this so that sub-agents start on the parent's model: `connectAgentTool()` in
-`agent.cpp` stores the `CodexApi`, and `main.cpp` and `ui.cpp` call it right
+`src/agent/agent.cpp` stores the `CodexApi`, and `src/app/main.cpp` and `src/frontends/ui.cpp` call it right
 after they create one. The pointer is set before any tool runs and never
 changes after, so parallel calls can read it without a lock.
 
 ### Tools for the interactive UI only
 
 `makeCodingTools(interactive)` adds some tools only when `interactive` is
-true, which `main.cpp` sets for the terminal UI and not for one-shot prompts
+true, which `src/app/main.cpp` sets for the terminal UI and not for one-shot prompts
 or `serve`. `ask_user_question` is one: it needs a user to answer. Register
 such a tool inside the `if (interactive)` block, the way `agent` is
 registered inside `if (!isSubAgent())`.
@@ -295,4 +295,4 @@ The UI shows a tool's output as plain text. The `edit` tool is the one
 exception: it also sets `ToolResult::edit`, which the UI draws as a diff. That
 field is specific to edits. A tool that needs its own display should replace
 it with a small generic type rather than add another tool-specific field, as
-the note in `tool.h` says.
+the note in `src/tools/tool.h` says.

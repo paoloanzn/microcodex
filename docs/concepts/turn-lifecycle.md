@@ -2,7 +2,7 @@
 
 A **turn** starts with one user message and ends when the model answers
 without calling a tool, or when something stops it. This page follows
-`CodexApi::sendUserMessage()` in `api.cpp` through a turn. The data the turn
+`CodexApi::sendUserMessage()` in `src/agent/api.cpp` through a turn. The data the turn
 reads and writes is described in [conversation state](conversation-state.md).
 How tools run is in [tools](tools.md).
 
@@ -76,7 +76,7 @@ The body is built by `CodexApi::buildRequestBody()`:
 ### The global AGENTS.md
 
 At startup `makeCodingAgentConfig()` calls `loadGlobalInstructions()`
-(`skills.cpp`), which reads `$CODEX_HOME/AGENTS.override.md`, or
+(`src/agent/skills.cpp`), which reads `$CODEX_HOME/AGENTS.override.md`, or
 `$CODEX_HOME/AGENTS.md` when the override is missing, unreadable or blank.
 A file that cannot be read is skipped without a message. The text is trimmed and stored in
 `CodexApiConfig::user_instructions`. Every sampling request then starts its
@@ -193,7 +193,7 @@ on disk are not undone.
 
 ## Events
 
-A front end sees a turn as a sequence of `CodexEvent` values (`event-emitter.h`).
+A front end sees a turn as a sequence of `CodexEvent` values (`src/agent/event-emitter.h`).
 A successful turn with one tool call emits:
 
 ```text
@@ -212,7 +212,7 @@ compaction check fails. Calls rejected before the turn starts (an empty
 message, a failed `initializeConversation()`, a turn already running, or a
 call after `shutdown()`) return an error and emit no event.
 
-In one-shot mode, `runPrompt()` in `main.cpp` writes `TextDelta` to stdout and
+In one-shot mode, `runPrompt()` in `src/app/main.cpp` writes `TextDelta` to stdout and
 the tool events to stderr. Test T3.1 runs a turn with one `write` call, and a
 terminal shows it like this:
 

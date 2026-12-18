@@ -1,7 +1,7 @@
 # Terminal UI
 
 `microcodex` with no prompt starts an interactive session, implemented in
-`ui.cpp` by `runInteractive()`. This page explains the state-and-events model
+`src/frontends/ui.cpp` by `runInteractive()`. This page explains the state-and-events model
 the UI is built on, how the UI talks to the agent, how its main loop works,
 how a transcript becomes terminal rows, and how slash commands run. The keys
 and commands are listed in the
@@ -155,7 +155,7 @@ frame (`loadSavedHistory()`): it reads the newest 512 KiB of saved turns with
 
 ## From entries to rows
 
-Rendering works in **styled lines**. A `StyledLine` (`styled-text.h`) is one
+Rendering works in **styled lines**. A `StyledLine` (`src/render/styled-text.h`) is one
 terminal row: a list of `StyledSpan` (text plus a termbox color and
 attribute), an optional background, and whether that background fills the
 row. Every renderer produces styled lines, already wrapped to the terminal
@@ -163,9 +163,9 @@ width:
 
 | Content | Renderer |
 |---|---|
-| Assistant text | `renderMarkdown()` (`markdown.cpp`), which walks md4c's parser callbacks. |
-| `bash` commands | `highlightShell()` (`shell-highlight.cpp`), a lexer that colors command names, keywords, options, strings, variables, operators and comments. |
-| `edit` results | `appendEditLines()` in `ui.cpp`, which draws the hunks of the `EditResult` with line numbers and colored backgrounds. |
+| Assistant text | `renderMarkdown()` (`src/render/markdown.cpp`), which walks md4c's parser callbacks. |
+| `bash` commands | `highlightShell()` (`src/render/shell-highlight.cpp`), a lexer that colors command names, keywords, options, strings, variables, operators and comments. |
+| `edit` results | `appendEditLines()` in `src/frontends/ui.cpp`, which draws the hunks of the `EditResult` with line numbers and colored backgrounds. |
 | Everything else | `wrapStyledText()`. |
 
 `transcriptLines()` concatenates the lines of every entry. `render()` then
@@ -191,7 +191,7 @@ The composer holds the message being typed as a UTF-8 string (`UiState::input`)
 and a byte offset for the cursor. Cursor movement steps over whole code
 points, and the composer wraps to at most 6 rows.
 
-termbox2 has no paste event, so `termbox.cpp` adds one. It registers an input
+termbox2 has no paste event, so `src/render/termbox.cpp` adds one. It registers an input
 hook (`TB_FUNC_EXTRACT_PRE`) that recognizes the bracketed-paste markers
 `ESC [200~` and `ESC [201~` and reports them as two custom event types. Keys
 between the markers are collected as pasted text instead of being treated as
@@ -218,13 +218,13 @@ commands never names a specific one.
 
 The code is split in two:
 
-- `slash-command.h` defines the `SlashCommand` interface, registry interface
-  and effect types. `slash-command.cpp` implements the registry and the
-  built-in commands. Neither depends on termbox or `ui.cpp`.
-- `ui.cpp` asks the registry for matches and effects, carries the effects
+- `src/frontends/slash-command.h` defines the `SlashCommand` interface, registry interface
+  and effect types. `src/frontends/slash-command.cpp` implements the registry and the
+  built-in commands. Neither depends on termbox or `src/frontends/ui.cpp`.
+- `src/frontends/ui.cpp` asks the registry for matches and effects, carries the effects
   out, and draws the menu and the picker.
 
-`main.cpp` builds the registry with `makeBuiltinSlashCommands()` and passes it
+`src/app/main.cpp` builds the registry with `makeBuiltinSlashCommands()` and passes it
 to `runInteractive()`.
 
 ### A command
@@ -360,7 +360,7 @@ visible. The footer shows their keys.
 [built-in tools](../reference/built-in-tools.md#ask_user_question)) does not
 block its turn. When one of its calls finishes successfully, `applyEvent()`
 reads the call's arguments with `readUserQuestions()` from
-`ask-user-question.h`, the same reader the tool's adapter uses, and keeps
+`src/tools/ask-user-question.h`, the same reader the tool's adapter uses, and keeps
 them in `UiState::asked_questions`. `collectFinishedTurn()` opens them in
 `UiState::question` once the turn has succeeded. Like the picker, the open
 questions take every key except Ctrl-Q, Ctrl-L and scrolling. The last answer

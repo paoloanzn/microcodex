@@ -4,7 +4,7 @@ Each conversation is saved as one JSONL file. This page defines its records,
 the rules a valid file follows, and what happens when a file is damaged. How
 the file maps to the in-memory state is explained in
 [conversation state](../concepts/conversation-state.md). The code is in
-`conversation.cpp`.
+`src/agent/conversation.cpp`.
 
 ## Location
 

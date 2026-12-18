@@ -1,7 +1,7 @@
 # Built-in tools
 
 MicroCodex gives the model six tools, defined in `makeCodingTools()` in
-`agent.cpp`. A sub-agent gets the first five: it has no `agent` tool. The
+`src/agent/agent.cpp`. A sub-agent gets the first five: it has no `agent` tool. The
 interactive terminal UI adds a seventh,
 [`ask_user_question`](#ask_user_question), because only there is a user to
 answer it. This page lists each tool's arguments, its output, and the error
@@ -159,7 +159,7 @@ cut to 64 KiB.
 ### Denied commands
 
 Before starting a shell, `bash` checks the command against five patterns
-(`bash-safety.cpp`). A match returns `command denied: REASON` without running
+(`src/tools/bash-safety.cpp`). A match returns `command denied: REASON` without running
 anything:
 
 | Matches | Reason |

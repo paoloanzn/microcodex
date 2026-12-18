@@ -27,7 +27,7 @@ history between requests. The client must replay every earlier item
 unchanged, including the ones it cannot read. Holding the original bytes and
 never re-encoding them makes that automatic.
 
-When code needs to look inside an item, `response-item.h` provides typed
+When code needs to look inside an item, `src/agent/response-item.h` provides typed
 views that parse on demand:
 
 ```cpp
@@ -122,7 +122,7 @@ for how the cut is chosen.
 
 ## The file on disk
 
-`ConversationFile` (`conversation.h`) is the only durable copy of a
+`ConversationFile` (`src/agent/conversation.h`) is the only durable copy of a
 conversation. It is a JSONL file at `$CODEX_HOME/conversations/<id>.jsonl`:
 one JSON record per line, appended and never rewritten.
 

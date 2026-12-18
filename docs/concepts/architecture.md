@@ -15,31 +15,46 @@ runs the tool calls the model asks for on the local machine, and repeats until
 the model answers without calling a tool. Everything else (the terminal UI,
 saved conversations, login) is built around that loop.
 
-The repository is flat: every `.cpp`/`.h` pair at the root is one module, and
-the `Makefile` compiles all `*.cpp` files it finds. The only third-party code
+The sources live in `src/`, one folder per layer. Every `.cpp`/`.h` pair in a
+folder is one module, and the `Makefile` compiles all `src/*/*.cpp` files it
+finds. Includes name a header by its path under `src/`, for example
+`#include "agent/api.h"`. The only third-party code
 is in `vendor/` as git submodules: [termbox2](https://github.com/termbox/termbox2)
 for terminal drawing, [md4c](https://github.com/mity/md4c) for Markdown
 parsing and [BearSSL](https://www.bearssl.org/) for TLS and SHA-256. HTTP is
-microcodex's own small HTTP/1.1 client in `http.cpp`.
+microcodex's own small HTTP/1.1 client in `src/net/http.cpp`.
 
 ## Modules
 
-The modules form layers, and calls go mostly downward. The exceptions are
-small: `agent.h` and `oauth.cpp` include `api.h` to fill in a
-`CodexApiConfig`.
+The folders form layers, and includes only go downward:
+
+| Folder | Holds | Includes from |
+|---|---|---|
+| `src/app/` | The entry point. | every other folder |
+| `src/frontends/` | The interactive UI and slash commands. | `agent`, `tools`, `render`, `support` |
+| `src/agent/` | The agent core and its setup. | `tools`, `net`, `support` |
+| `src/tools/` | The tool interface and the built-in tools. | `support` |
+| `src/net/` | HTTP and login. | `support` |
+| `src/render/` | Styled terminal text. | nothing |
+| `src/support/` | JSON and POSIX file I/O. | nothing |
+
+Each module's header is its interface. A class that keeps state hides it in a
+private `Impl` type defined in the `.cpp` (the Pimpl idiom), so a change to a
+module's implementation edits only that module's `.cpp`. See
+[design rules](#design-rules).
 
 ```mermaid
 flowchart TB
-    subgraph entry["Entry point"]
+    subgraph entry["src/app"]
         main["main.cpp<br/>CLI parsing, subcommands, config"]
     end
-    subgraph frontends["Front ends"]
+    subgraph frontends["src/frontends"]
         ui["ui.cpp<br/>interactive session"]
         slash["slash-command.cpp<br/>commands and effects"]
         prompt["runPrompt() in main.cpp<br/>one-shot prompt"]
         serve["runServe() in main.cpp<br/>JSON lines over stdio"]
     end
-    subgraph core["Agent core"]
+    subgraph core["src/agent: core"]
         api["api.cpp — CodexApi<br/>turn loop, SSE, tool execution"]
         events["event-emitter.cpp"]
         compaction["context-compaction.cpp"]
@@ -47,17 +62,17 @@ flowchart TB
         items["response-item.cpp"]
         catalog["model-catalog.cpp"]
     end
-    subgraph setup["Agent setup"]
+    subgraph setup["src/agent: setup"]
         agent["agent.cpp<br/>tool set, config"]
         sysprompt["system-prompt.cpp"]
         skills["skills.cpp"]
     end
-    subgraph tools["Tools"]
+    subgraph tools["src/tools"]
         tool["tool.h — ToolBase, Tool template"]
         impls["read · write · edit · glob · bash"]
         safety["bash-safety.cpp"]
     end
-    subgraph infra["Infrastructure"]
+    subgraph infra["src/net · src/render · src/support"]
         http["http.cpp — HTTP/1.1 on BearSSL"]
         json["json.cpp — scanner"]
         oauth["oauth.cpp"]
@@ -78,29 +93,29 @@ flowchart TB
 
 | Module | Owns |
 |---|---|
-| `main.cpp` | Argument parsing, the `login`, `logout`, `list` and `show` subcommands, and building a `CodexApiConfig` from flags, saved credentials, the model catalog and environment variables. |
-| `ui.cpp` | The interactive session: the composer, the transcript, key handling and drawing, built as a state reducer. See [terminal UI](terminal-ui.md#state-events-and-a-reducer). |
-| `slash-command.cpp` | The `SlashCommand` interface, the registry that parses and runs `/name arguments`, the effects commands return, and the built-in commands. See [slash commands](terminal-ui.md#slash-commands). |
-| `api.cpp`, `api.h` | `CodexApi`, the stateful conversation. It builds requests, parses the event stream, runs tools, decides when to compact, and saves turns. See [turn lifecycle](turn-lifecycle.md). |
-| `event-emitter.cpp` | `CodexEventEmitter`, the one-way channel from `CodexApi` to whoever displays the turn. |
-| `context-compaction.cpp` | `ContextCompactor`: the pure policy that decides what to summarize and builds the compacted context. See [context compaction](context-compaction.md). |
-| `conversation.cpp` | `ConversationFile`: append-only JSONL storage, resume and history paging. See [conversation files](../reference/conversation-files.md). |
-| `response-item.cpp` | Builds and inspects Responses API items (messages, function calls, function call outputs). |
-| `model-catalog.cpp` | Fetches `/models` and turns a model's context window into compaction limits. |
-| `agent.cpp` | `makeCodingTools()` and `makeCodingAgentConfig()`: the six built-in tools, including the `agent` tool that starts sub-agents, `ask_user_question` for the interactive UI, and the instructions sent with every request. |
-| `system-prompt.cpp`, `skills.cpp` | The base instructions, the catalog of `SKILL.md` files appended to them, and the global `AGENTS.md` loader. |
-| `tool.h`, `tool.cpp` | The tool interface. See [tools](tools.md). |
-| `read.cpp`, `write.cpp`, `edit.cpp`, `glob.cpp`, `bash.cpp`, `bash-safety.cpp`, `ask-user-question.cpp` | The built-in tools. See [built-in tools](../reference/built-in-tools.md). |
-| `http.cpp` | `performHttpRequest()`: one synchronous HTTP/1.1 request over BearSSL TLS, with proxy support, streaming callbacks, timeouts and cancellation. |
-| `io.h` | File reads and writes, a line reader and a stdout/stderr printer on POSIX calls, in place of the C++ streams, whose locale code is the largest part of a static executable. |
-| `json.cpp` | A small JSON scanner. There is no JSON library; see [design rules](#design-rules). |
-| `oauth.cpp` | Browser and device-code login, and the `auth.json` credential file. |
-| `markdown.cpp`, `styled-text.cpp`, `shell-highlight.cpp`, `termbox.cpp` | Turning text into styled terminal rows, and the termbox2 input hooks for bracketed paste. |
+| `src/app/main.cpp` | Argument parsing, the `login`, `logout`, `list` and `show` subcommands, and building a `CodexApiConfig` from flags, saved credentials, the model catalog and environment variables. |
+| `src/frontends/ui.cpp` | The interactive session: the composer, the transcript, key handling and drawing, built as a state reducer. See [terminal UI](terminal-ui.md#state-events-and-a-reducer). |
+| `src/frontends/slash-command.cpp` | The `SlashCommand` interface, the registry that parses and runs `/name arguments`, the effects commands return, and the built-in commands. See [slash commands](terminal-ui.md#slash-commands). |
+| `src/agent/api.cpp`, `src/agent/api.h` | `CodexApi`, the stateful conversation. It builds requests, parses the event stream, runs tools, decides when to compact, and saves turns. See [turn lifecycle](turn-lifecycle.md). |
+| `src/agent/event-emitter.cpp` | `CodexEventEmitter`, the one-way channel from `CodexApi` to whoever displays the turn. |
+| `src/agent/context-compaction.cpp` | `ContextCompactor`: the pure policy that decides what to summarize and builds the compacted context. See [context compaction](context-compaction.md). |
+| `src/agent/conversation.cpp` | `ConversationFile`: append-only JSONL storage, resume and history paging. See [conversation files](../reference/conversation-files.md). |
+| `src/agent/response-item.cpp` | Builds and inspects Responses API items (messages, function calls, function call outputs). |
+| `src/agent/model-catalog.cpp` | Fetches `/models` and turns a model's context window into compaction limits. |
+| `src/agent/agent.cpp` | `makeCodingTools()` and `makeCodingAgentConfig()`: the six built-in tools, including the `agent` tool that starts sub-agents, `ask_user_question` for the interactive UI, and the instructions sent with every request. |
+| `src/agent/system-prompt.cpp`, `src/agent/skills.cpp` | The base instructions, the catalog of `SKILL.md` files appended to them, and the global `AGENTS.md` loader. |
+| `src/tools/tool.h`, `src/tools/tool.cpp` | The tool interface. See [tools](tools.md). |
+| `src/tools/read.cpp`, `src/tools/write.cpp`, `src/tools/edit.cpp`, `src/tools/glob.cpp`, `src/tools/bash.cpp`, `src/tools/bash-safety.cpp`, `src/tools/ask-user-question.cpp` | The built-in tools. See [built-in tools](../reference/built-in-tools.md). |
+| `src/net/http.cpp` | `performHttpRequest()`: one synchronous HTTP/1.1 request over BearSSL TLS, with proxy support, streaming callbacks, timeouts and cancellation. |
+| `src/support/io.h` | File reads and writes, a line reader and a stdout/stderr printer on POSIX calls, in place of the C++ streams, whose locale code is the largest part of a static executable. |
+| `src/support/json.cpp` | A small JSON scanner. There is no JSON library; see [design rules](#design-rules). |
+| `src/net/oauth.cpp` | Browser and device-code login, and the `auth.json` credential file. |
+| `src/render/markdown.cpp`, `src/render/styled-text.cpp`, `src/render/shell-highlight.cpp`, `src/render/termbox.cpp` | Turning text into styled terminal rows, and the termbox2 input hooks for bracketed paste. |
 
 ## Startup
 
 `main()` first tries the subcommands that do not start an agent (`runCommand()`
-in `main.cpp`). Otherwise `runAgent()` builds a session in this order:
+in `src/app/main.cpp`). Otherwise `runAgent()` builds a session in this order:
 
 1. Parse `--model`, `--effort`, `resume ID` and the prompt words.
 2. For `resume`, read the conversation's metadata, take its model unless
@@ -148,9 +163,9 @@ sequenceDiagram
 | Thread | Started by | Touches |
 |---|---|---|
 | Main | the process | `UiState`, the terminal, and `CodexApi` only through its public methods: `initializeConversation()` and the history readers before the first turn, then `interrupt()`, `resetConversation()`, `status()`, `setReasoningEffort()` and `shutdown()`. |
-| Turn worker | `startTurn()` in `ui.cpp` | All `CodexApi` conversation state, for the whole turn. In one-shot mode the main thread does this itself. |
+| Turn worker | `startTurn()` in `src/frontends/ui.cpp` | All `CodexApi` conversation state, for the whole turn. In one-shot mode the main thread does this itself. |
 | Tool tasks | `CodexApi::executeToolCalls()` | A copy of the tool list and one call. Never `CodexApi` itself. |
-| Reaper | `releaseTimedOutToolTask()` in `api.cpp` | Only the abandoned future, which it waits on and drops. |
+| Reaper | `releaseTimedOutToolTask()` in `src/agent/api.cpp` | Only the abandoned future, which it waits on and drops. |
 
 Two rules keep this safe:
 
@@ -174,6 +189,15 @@ and the string is a message a user can read. Exceptions are caught at every
 boundary they must not cross: HTTP and md4c callbacks, tool tasks,
 and the event emitter.
 
+**Headers are interfaces.** A header declares only what other modules use. A
+class with state holds a `std::unique_ptr<Impl>` and defines `Impl`, with its
+fields and helper functions, in its `.cpp`. Types shared across modules live
+with the interface that carries them: `EditResult` is in `src/tools/tool.h`
+because every `ToolResult` and `CodexEvent` can hold one. So a change that
+keeps a module's header the same edits no file outside that module. Value
+types (`CodexApiConfig`, `CodexEvent`) and the `Tool` template keep their
+fields in the header, since those fields are the interface.
+
 **Response items stay raw JSON.** Requests are sent with `"store": false`, so
 the server keeps no history and every request must replay the whole
 conversation. MicroCodex therefore stores each item exactly as the server
@@ -181,7 +205,7 @@ sent it, as a `std::string` of JSON, and never re-serializes it. Reasoning
 items, which carry encrypted content, survive unchanged this way. See
 [conversation state](conversation-state.md).
 
-**No JSON library.** `json.cpp` scans JSON text and returns `std::string_view`
+**No JSON library.** `src/support/json.cpp` scans JSON text and returns `std::string_view`
 slices of the original buffer (`findJsonMember()`, `jsonArrayElements()`).
 Code that writes JSON appends to a string with `appendJsonString()`. This
 fits the raw-item rule: items are looked into, not rebuilt.

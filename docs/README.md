@@ -47,7 +47,7 @@ For changing MicroCodex. The build, lint and pull request rules are in
 ## Conventions used in these pages
 
 - Source references name the file and the symbol, such as
-  `api.cpp` `CodexApi::compactContext()`, so they survive line changes.
+  `src/agent/api.cpp` `CodexApi::compactContext()`, so they survive line changes.
 - Conversation records and command output are copied from real runs of the
   test suite. Long paths and UUIDs are shortened with `…`.
 - Default values are the ones in the source at the time of writing. The source

@@ -16,7 +16,7 @@ flags: `microcodex '/draft hello'` runs a prompt, not a composer command.
 
 Design the typed form first. Decide what happens with an argument, without
 one, and while a turn is running. Then look for an existing `CommandEffect`
-in [`slash-command.h`](../../slash-command.h) that expresses the result.
+in [`src/frontends/slash-command.h`](../../src/frontends/slash-command.h) that expresses the result.
 For `/draft` the choices are:
 
 | Input or condition | Result | Who implements it |
@@ -35,7 +35,7 @@ safe then, as `/quit` is; opting in does not make agent settings available.
 ## 2. Implement and register the command
 
 Put this class beside `EffortCommand` in the anonymous namespace of
-[`slash-command.cpp`](../../slash-command.cpp). The file already imports
+[`src/frontends/slash-command.cpp`](../../src/frontends/slash-command.cpp). The file already imports
 `CommandEffect` and `CommandSnapshot` there.
 
 ```cpp
@@ -72,7 +72,7 @@ also adds the command to the completion menu, in list order. Tab on `/dr`
 completes `/draft ` so the user can type the argument; Enter on the same
 menu entry runs `/draft` with no argument.
 
-No change to `ui.cpp` is needed. Its `runCommand()` clears the composer
+No change to `src/frontends/ui.cpp` is needed. Its `runCommand()` clears the composer
 *before* applying the effects, so the draft replaces the submitted line and
 survives the redraw. A submitted line that doesn't name a registered command
 (such as `/etc/hosts is fine`) still goes through the normal message path.
@@ -111,7 +111,7 @@ and returns `ShowError` if status or the catalog is unavailable. An empty
 
 Once the picker opens, the command's job is done until the user chooses:
 
-1. In [`ui.cpp`](../../ui.cpp), `applyCommandEffect()` stores the picker in
+1. In [`src/frontends/ui.cpp`](../../src/frontends/ui.cpp), `applyCommandEffect()` stores the picker in
    `UiState::picker`. `overlayLines()` reads it to draw the rows.
 2. `handlePickerKey()` moves the selection with Up/Down. Esc or Ctrl-C
    closes the picker without applying anything. Enter takes the selected
@@ -134,14 +134,14 @@ key handler, renderer or API call in the picker.
 
 Suppose a proposed `/tags` command needs Space to toggle **several** rows
 and Enter to apply them together. `OpenPicker` commits a single row on
-Enter. This is a new interaction, not a reason for `ui.cpp` to check whether
+Enter. This is a new interaction, not a reason for `src/frontends/ui.cpp` to check whether
 the command name is `tags`. Use the existing picker as a map for the change:
 
-1. **Describe what to open.** In `slash-command.h`, define a data type such
+1. **Describe what to open.** In `src/frontends/slash-command.h`, define a data type such
    as `OpenChecklist` holding a title, choices and initial selections. Add it
    to the `CommandEffect` variant. Have `/tags` return that effect. Keep
    termbox keys, drawing code and live UI state out of the command.
-2. **Give the UI ownership.** In `ui.cpp`, add state to `UiState` for the
+2. **Give the UI ownership.** In `src/frontends/ui.cpp`, add state to `UiState` for the
    active checklist, focused row and checked rows. Add a case to the
    `std::visit` in `applyCommandEffect()` that initializes this state. Decide
    how to handle an empty list and an out-of-range initial selection before

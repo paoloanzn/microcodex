@@ -24,19 +24,19 @@ has the same `call_id` and the result as text:
 ```
 
 The function that does the work knows nothing about either item. It is
-ordinary C++, declared in `glob.h`:
+ordinary C++, declared in `src/tools/glob.h`:
 
 ```cpp
 std::expected<std::string, std::string> glob(const std::string& pattern);
 ```
 
-Everything in `tool.h` exists to connect the two sides: to turn a name and a
+Everything in `src/tools/tool.h` exists to connect the two sides: to turn a name and a
 JSON string into a call of this function, and its return value back into
 text.
 
 ## A tool is three pieces
 
-`makeCodingTools()` in `agent.cpp` builds the `glob` tool in one statement:
+`makeCodingTools()` in `src/agent/agent.cpp` builds the `glob` tool in one statement:
 
 ```cpp
 tools.emplace_back(std::make_shared<GlobTool>(
@@ -280,7 +280,7 @@ copies of the tool list, the call and the output limit instead.
 
 Tools run with the same permissions as the MicroCodex process, and nothing
 is sandboxed. `bash` refuses a short denylist of destructive commands before
-starting a shell (`bash-safety.cpp`). The denylist matches the command's text
+starting a shell (`src/tools/bash-safety.cpp`). The denylist matches the command's text
 and is not a security boundary. Beyond that, the only limits are the tools'
 own rules, such as `write` refusing to replace an existing file. The patterns
 are listed in [built-in tools](../reference/built-in-tools.md#bash).

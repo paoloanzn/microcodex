@@ -7,9 +7,9 @@ to summarize the older turns and replaces them with that summary. The newest
 turns normally stay word for word. This page explains when compaction runs, how it
 picks the turns to summarize, and how it is saved.
 
-The work is split in two. `ContextCompactor` (`context-compaction.cpp`) is
+The work is split in two. `ContextCompactor` (`src/agent/context-compaction.cpp`) is
 pure policy: given a view of the context it decides what to cut and builds
-the new item list, with no I/O. `CodexApi::compactContext()` (`api.cpp`)
+the new item list, with no I/O. `CodexApi::compactContext()` (`src/agent/api.cpp`)
 does the rest: it requests the summary, saves the checkpoint and installs the
 new state.
 
@@ -25,8 +25,8 @@ new state.
 | `maximum_summary_bytes` | Longest summary accepted. | 32,768 |
 
 The built-in values are a fallback for a model with a 272,000-token window.
-Before an online run, `main.cpp` replaces the first two with values from the
-`/models` endpoint (`model-catalog.cpp`):
+Before an online run, `src/app/main.cpp` replaces the first two with values from the
+`/models` endpoint (`src/agent/model-catalog.cpp`):
 
 - `context_limit_tokens` = `context_window` × `effective_context_window_percent`
   (95% when the model does not say);
@@ -37,7 +37,7 @@ Before an online run, `main.cpp` replaces the first two with values from the
 override the catalog values. Setting `MICROCODEX_COMPACT_AT_TOKENS=0` turns
 automatic compaction off.
 
-`main.cpp` keeps the whole catalog in `CodexApiConfig::models`.
+`src/app/main.cpp` keeps the whole catalog in `CodexApiConfig::models`.
 `CodexApi::setModel()`, called by `/model`, replaces the first two values with
 the new model's and keeps the `MICROCODEX_COMPACT_AT_TOKENS` override. A
 context that is larger than the new threshold is compacted by the usual check
