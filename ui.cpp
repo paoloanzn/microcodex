@@ -20,6 +20,7 @@
 #include <mutex>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1224,30 +1225,48 @@ std::size_t overlayWindowStart(const std::size_t selected, const std::size_t row
     return selected >= rows ? selected - rows + 1 : 0;
 }
 
+// Wraps `text` after `prefix`, lining continuation rows up under the text.
+// When that leaves too few columns, continuation rows start near the left
+// edge instead.
+void appendWrappedAfter(std::vector<StyledLine>& lines, const StyledLine& prefix,
+                        const std::span<const StyledSpan> text, const int width) {
+    constexpr int minimum_text_columns = 20;
+    constexpr int narrow_indent = 4;
+    int indent = 0;
+    for (const StyledSpan& span : prefix.spans) {
+        indent += textWidth(span.text);
+    }
+    if (width - indent < minimum_text_columns) indent = std::min(indent, narrow_indent);
+    appendLines(lines, wrapStyledSpans(text, width, prefix,
+                                       lineWithPrefix({{.text = std::string(static_cast<std::size_t>(indent), ' ')}})));
+}
+
 void appendOverlayRow(std::vector<StyledLine>& lines, const bool selected, const std::string_view label,
-                      const std::size_t label_width, const std::string_view description) {
-    StyledLine line;
-    appendSpan(line, selected ? "› " : "  ", selected ? TB_DEFAULT | TB_BOLD : muted_foreground);
+                      const std::size_t label_width, const std::string_view description, const int width) {
+    StyledLine prefix;
+    appendSpan(prefix, selected ? "› " : "  ", selected ? TB_DEFAULT | TB_BOLD : muted_foreground);
     std::string padded(label);
     padded.resize(std::max(label_width, label.size()) + 3, ' ');
-    appendSpan(line, padded, selected ? TB_DEFAULT | TB_BOLD : TB_DEFAULT);
-    appendSpan(line, description, muted_foreground | TB_DIM);
-    lines.push_back(std::move(line));
+    appendSpan(prefix, padded, selected ? TB_DEFAULT | TB_BOLD : TB_DEFAULT);
+    const StyledSpan text{.text = std::string(description), .foreground = muted_foreground};
+    appendWrappedAfter(lines, prefix, {&text, 1}, width);
 }
 
 // The question being answered, its options and the "Other" row.
-std::vector<StyledLine> questionLines(const OpenQuestions& open) {
+std::vector<StyledLine> questionLines(const OpenQuestions& open, const int width) {
     std::vector<StyledLine> lines;
     const microcodex::UserQuestion& question = open.questions[open.answers.size()];
+    StyledLine prefix;
+    if (!question.header.empty()) appendSpan(prefix, "  [" + question.header + "]", question_foreground | TB_BOLD);
+    appendSpan(prefix, "  ", TB_DEFAULT);
     StyledLine text;
-    if (!question.header.empty()) appendSpan(text, "  [" + question.header + "]", question_foreground | TB_BOLD);
-    appendSpan(text, "  " + question.question, TB_DEFAULT | TB_BOLD);
+    appendSpan(text, question.question, TB_DEFAULT | TB_BOLD);
     if (open.questions.size() > 1) {
         appendSpan(text,
                    "  (" + std::to_string(open.answers.size() + 1) + "/" + std::to_string(open.questions.size()) + ")",
                    muted_foreground);
     }
-    lines.push_back(std::move(text));
+    appendWrappedAfter(lines, prefix, text.spans, width);
     std::size_t label_width = 0;
     for (const microcodex::QuestionOption& option : question.options) {
         label_width = std::max(label_width, option.label.size());
@@ -1257,29 +1276,30 @@ std::vector<StyledLine> questionLines(const OpenQuestions& open) {
         if (question.multi_select) label += open.checked[index] ? "[x] " : "[ ] ";
         label += question.options[index].label;
         appendOverlayRow(lines, index == open.selected, label, label_width + (question.multi_select ? 7 : 3),
-                         question.options[index].description);
+                         question.options[index].description, width);
     }
     const bool on_other = open.selected == question.options.size();
     StyledLine other;
     appendSpan(other, on_other ? "› " : "  ", on_other ? TB_DEFAULT | TB_BOLD : muted_foreground);
     appendSpan(other,
                std::to_string(question.options.size() + 1) + ". Other: ", on_other ? TB_DEFAULT | TB_BOLD : TB_DEFAULT);
-    appendSpan(other, open.other.empty() ? "type your own answer" : open.other + (on_other ? "▏" : ""),
-               open.other.empty() ? muted_foreground | TB_DIM : TB_DEFAULT);
-    lines.push_back(std::move(other));
+    const StyledSpan answer{
+        .text = open.other.empty() ? "type your own answer" : open.other + (on_other ? "▏" : ""),
+        .foreground = static_cast<uintattr_t>(open.other.empty() ? muted_foreground | TB_DIM : TB_DEFAULT)};
+    appendWrappedAfter(lines, other, {&answer, 1}, width);
     return lines;
 }
 
 // The open questions or picker, or the commands matching the composer
-// input. Rows past the terminal width are cut by drawLine().
-std::vector<StyledLine> overlayLines(const UiState& state, const microcodex::SlashCommandRegistry& commands) {
-    if (state.question) return questionLines(*state.question);
+// input, wrapped to the terminal width.
+std::vector<StyledLine> overlayLines(const UiState& state, const microcodex::SlashCommandRegistry& commands,
+                                     const int width) {
+    if (state.question) return questionLines(*state.question, width);
     std::vector<StyledLine> lines;
     if (state.picker) {
         const microcodex::OpenPicker& picker = *state.picker;
-        StyledLine title;
-        appendSpan(title, "  " + picker.title, TB_DEFAULT | TB_BOLD);
-        lines.push_back(std::move(title));
+        const StyledSpan title{.text = picker.title, .foreground = TB_DEFAULT | TB_BOLD};
+        appendWrappedAfter(lines, lineWithPrefix({{.text = "  "}}), {&title, 1}, width);
         std::size_t label_width = 0;
         for (const microcodex::PickerOption& option : picker.options) {
             label_width = std::max(label_width, option.label.size());
@@ -1288,7 +1308,7 @@ std::vector<StyledLine> overlayLines(const UiState& state, const microcodex::Sla
         const std::size_t start = overlayWindowStart(picker.selected, rows);
         for (std::size_t index = start; index < start + rows; ++index) {
             const microcodex::PickerOption& option = picker.options[index];
-            appendOverlayRow(lines, index == picker.selected, option.label, label_width, option.description);
+            appendOverlayRow(lines, index == picker.selected, option.label, label_width, option.description, width);
         }
         return lines;
     }
@@ -1307,7 +1327,7 @@ std::vector<StyledLine> overlayLines(const UiState& state, const microcodex::Sla
     const std::size_t rows = std::min(matches.size(), maximum_overlay_rows);
     const std::size_t start = overlayWindowStart(selected, rows);
     for (std::size_t index = start; index < start + rows; ++index) {
-        appendOverlayRow(lines, index == selected, labels[index], label_width, matches[index]->description());
+        appendOverlayRow(lines, index == selected, labels[index], label_width, matches[index]->description(), width);
     }
     return lines;
 }
@@ -1421,7 +1441,7 @@ int render(UiState& state, const microcodex::SlashCommandRegistry& commands, con
     }
 
     const WrappedText prompt = wrapText(state.input, width, "› ", "  ", state.input_cursor);
-    const std::vector<StyledLine> overlay = overlayLines(state, commands);
+    const std::vector<StyledLine> overlay = overlayLines(state, commands, width);
     const ComposerLayout layout = composerLayout(prompt, height, turn_active, overlay.size());
     const int body_rows = std::max(0, height - layout.lowerRows());
     drawTranscript(body_rows, state, width);

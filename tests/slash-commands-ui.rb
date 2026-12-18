@@ -113,8 +113,10 @@ PTY.spawn(app) do |reader, writer, pid|
   type.call(" ")
   type.call("BSD\r")
   Timeout.timeout(10) { sleep 0.02 until File.exist?(request_file(mock_dir, 10)) }
-  # Ctrl-C closes the next questions without sending anything.
+  # Ctrl-C closes the next questions without sending anything. Their first
+  # option description wraps; its last words sit on the second row.
   wait_for_text.call("[Again]")
+  wait_for_text.call("report back")
   type.call("\x03")
   # Only changed cells are redrawn, so a letter already on screen can be
   # missing from the output: match a word the earlier frames never showed.
