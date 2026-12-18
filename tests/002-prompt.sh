@@ -163,7 +163,7 @@ STDERR
 
     dns_stall=$TEST_WORKDIR/dns-stall
     "${CXX:-clang++}" -std=c++23 -Os -Wl,-dead_strip -isysroot "$(xcrun --show-sdk-path)" \
-        -I"$ROOT_DIR" -isystem "$ROOT_DIR/vendor/bearssl/inc" "$TEST_DIR/dns-stall.cpp" -o "$dns_stall" || exit 1
+        -I"$ROOT_DIR/src" -isystem "$ROOT_DIR/vendor/bearssl/inc" "$TEST_DIR/dns-stall.cpp" -o "$dns_stall" || exit 1
     expect_process "T2.19: cancellation returns while DNS setup is pending" 0 \
         "$dns_stall" cancel </dev/null 3</dev/null
     expect_process "T2.20: the remaining total timeout wins over stalled DNS setup" 0 \

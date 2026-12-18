@@ -78,14 +78,14 @@ endif
 
 # TLS comes from BearSSL, built from vendor/bearssl with the other sources, so
 # the executable links only the C and C++ runtime libraries.
-CXXFLAGS := -std=c++23 $(OPTIMIZATION) $(WARNINGS) -pthread $(PLATFORM_FLAGS) -isystem vendor/termbox2 \
+CXXFLAGS := -std=c++23 $(OPTIMIZATION) $(WARNINGS) -pthread $(PLATFORM_FLAGS) -Isrc -isystem vendor/termbox2 \
 	-isystem vendor/md4c/src -isystem vendor/bearssl/inc
 CFLAGS   := -std=c17 $(OPTIMIZATION) -Wall -Wextra $(PLATFORM_FLAGS) -Ivendor/bearssl/inc -Ivendor/bearssl/src
 LDFLAGS  := $(OPTIMIZATION) $(DEAD_STRIP) -pthread $(PLATFORM_FLAGS)
 LDLIBS   :=
 ifeq ($(STATIC),1)
 # libc++ 19 still marks std::jthread and std::stop_token experimental.
-# MICROCODEX_STATIC_RUNTIME enables size work in main.cpp that only applies when
+# MICROCODEX_STATIC_RUNTIME enables size work in src/app/main.cpp that only applies when
 # libc++abi is linked statically. A lower inlining threshold than -Os's 50
 # saves another 11 KiB.
 CXXFLAGS += -fexperimental-library -DMICROCODEX_STATIC_RUNTIME -mllvm -inline-threshold=25
@@ -98,10 +98,12 @@ TARGET := $(BUILD_DIR)/microcodex
 UNSTRIPPED_TARGET := $(BUILD_DIR)/microcodex.unstripped
 STRIP ?= strip
 
-CPP_SOURCES := $(wildcard *.cpp)
-HEADERS     := $(wildcard *.h)
+# Sources live in src/, one folder per layer (src/agent, src/tools, ...).
+# Includes name a header by its path under src/, e.g. "agent/api.h".
+CPP_SOURCES := $(wildcard src/*/*.cpp)
+HEADERS     := $(wildcard src/*/*.h)
 BEARSSL_SOURCES := $(wildcard vendor/bearssl/src/*.c vendor/bearssl/src/*/*.c)
-C_SOURCES   := $(wildcard *.c) vendor/md4c/src/md4c.c $(BEARSSL_SOURCES)
+C_SOURCES   := vendor/md4c/src/md4c.c $(BEARSSL_SOURCES)
 
 CPP_OBJECTS := $(patsubst %.cpp,$(BUILD_DIR)/%.cpp.o,$(CPP_SOURCES))
 C_OBJECTS   := $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(C_SOURCES))
