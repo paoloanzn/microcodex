@@ -13,8 +13,6 @@
 
 namespace microcodex {
 
-struct CodexApiConfig;
-
 // The complete token set returned by OpenAI. The access token and account
 // ID are the two values needed by CodexApi; the other tokens are retained
 // so a later session can refresh the access token without asking the user
@@ -81,10 +79,6 @@ public:
 private:
     struct Impl;
     explicit OAuthLogin(std::unique_ptr<Impl> implementation);
-    // Answers one browser request. Returns nothing while the login should keep
-    // waiting, or the final result once a callback ends it.
-    std::optional<std::expected<OAuthCredentials, std::string>> handleCallback(
-        int connection, std::chrono::steady_clock::time_point deadline);
     std::unique_ptr<Impl> implementation_;
 };
 
@@ -111,8 +105,5 @@ std::expected<OAuthCredentials, std::string> refreshOAuthCredentials(const OAuth
 // was already logged out.
 std::expected<bool, std::string> logoutOAuth(const std::filesystem::path& path);
 std::expected<bool, std::string> logoutOAuth();
-
-// Copies the OAuth fields consumed by CodexApi into an existing config.
-void applyOAuthCredentials(CodexApiConfig& config, const OAuthCredentials& credentials);
 
 }  // namespace microcodex

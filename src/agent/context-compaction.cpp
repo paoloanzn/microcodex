@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -37,13 +38,22 @@ std::size_t estimatedTokens(const ContextView& context, const std::size_t begin,
 
 }  // namespace
 
-ContextCompactor::ContextCompactor(CompactionConfig config) : config_(config) {}
+// The compactor's state. The header shows only the public interface, so
+// changes here never touch context-compaction.h or its users.
+struct ContextCompactor::Impl {
+    CompactionConfig config;
+};
+
+ContextCompactor::ContextCompactor(CompactionConfig config) : impl_(std::make_unique<Impl>(Impl{.config = config})) {}
+ContextCompactor::~ContextCompactor() = default;
+ContextCompactor::ContextCompactor(ContextCompactor&& other) noexcept = default;
+ContextCompactor& ContextCompactor::operator=(ContextCompactor&& other) noexcept = default;
 
 bool ContextCompactor::needed(const ContextUsage& usage) const {
-    if (config_.compact_at_tokens == 0) return false;
-    const std::size_t threshold = config_.context_limit_tokens == 0
-                                      ? config_.compact_at_tokens
-                                      : std::min(config_.compact_at_tokens, config_.context_limit_tokens);
+    if (impl_->config.compact_at_tokens == 0) return false;
+    const std::size_t threshold = impl_->config.context_limit_tokens == 0
+                                      ? impl_->config.compact_at_tokens
+                                      : std::min(impl_->config.compact_at_tokens, impl_->config.context_limit_tokens);
     return std::max(usage.reported_input_tokens, usage.estimated_tokens) >= threshold;
 }
 
@@ -85,11 +95,11 @@ std::expected<CompactionPlan, std::string> ContextCompactor::plan(const ContextV
         const std::size_t begin = turnStart(context, turn_index);
         const std::size_t end = context.completed_turns[turn_index].end;
         const std::size_t tokens = estimatedTokens(context, begin, end);
-        if (retained_tokens != 0 && (retained_tokens >= config_.retained_context_tokens ||
-                                     tokens > config_.retained_context_tokens - retained_tokens)) {
+        if (retained_tokens != 0 && (retained_tokens >= impl_->config.retained_context_tokens ||
+                                     tokens > impl_->config.retained_context_tokens - retained_tokens)) {
             break;
         }
-        if (retained_tokens == 0 && tokens > config_.retained_context_tokens) {
+        if (retained_tokens == 0 && tokens > impl_->config.retained_context_tokens) {
             break;
         }
         retained_tokens += tokens;
@@ -121,7 +131,7 @@ std::expected<PreparedCompaction, std::string> ContextCompactor::prepare(const C
     if (summary.empty()) {
         return std::unexpected("Compaction produced an empty summary");
     }
-    if (summary.size() > config_.maximum_summary_bytes) {
+    if (summary.size() > impl_->config.maximum_summary_bytes) {
         return std::unexpected("Compaction summary exceeds its size limit");
     }
     if (plan.summary_end != plan.retained_start || plan.retained_start > context.protected_start ||

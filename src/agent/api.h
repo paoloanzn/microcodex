@@ -115,7 +115,7 @@ public:
     // and cancellation always travel through explicit methods below.
     CodexApi(CodexApiConfig config, CodexEventEmitter& events);
 
-    ~CodexApi() = default;
+    ~CodexApi();
     CodexApi(const CodexApi&) = delete;
     CodexApi& operator=(const CodexApi&) = delete;
     CodexApi(CodexApi&&) = delete;
@@ -127,8 +127,8 @@ public:
     // calls this lazily, while interactive clients call it before rendering.
     std::expected<void, std::string> initializeConversation();
 
-    std::expected<std::vector<SavedTurn>, std::string> readHistoryBefore(std::size_t cursor,
-                                                                         std::size_t maximum_bytes) const;
+    [[nodiscard]] std::expected<std::vector<SavedTurn>, std::string> readHistoryBefore(std::size_t cursor,
+                                                                                       std::size_t maximum_bytes) const;
     [[nodiscard]] std::size_t savedTurnCount() const;
 
     // Summarizes all completed turns without sending a user message. Like
@@ -149,7 +149,7 @@ public:
 
     // These are rejected while a turn is running, because the worker thread
     // reads the configuration and the context during a turn.
-    std::expected<CodexApiStatus, std::string> status() const;
+    [[nodiscard]] std::expected<CodexApiStatus, std::string> status() const;
     std::expected<void, std::string> setReasoningEffort(std::string effort);
     // Switches the following turns to a catalog model and applies its context
     // limits. The change is saved in the conversation file, so a resumed
@@ -173,71 +173,8 @@ public:
     [[nodiscard]] std::string reasoningEffort() const;
 
 private:
-    struct ToolExecutionResult {
-        CodexToolOutput output;
-        std::shared_ptr<const EditResult> edit;
-        bool succeeded = false;
-    };
-
-    struct ModelResponse {
-        CodexApiResponse response;
-        std::vector<std::string> output_items;
-        std::string turn_state;
-    };
-
-    std::expected<std::stop_token, std::string> beginOperation();
-    void installResumed(ResumedConversation resumed, ConversationFile file);
-    std::expected<CodexApiResponse, std::string> requestWithToolExecution(std::stop_token stop_token,
-                                                                          std::string_view turn_id,
-                                                                          std::size_t& turn_start);
-    std::expected<CodexApiResponse, std::string> request(std::stop_token stop_token, std::string_view turn_id);
-    std::expected<ModelResponse, std::string> performRequest(const std::string& request_body,
-                                                             std::stop_token stop_token, std::string_view turn_id,
-                                                             bool emit_events,
-                                                             ModelResponse* partial_response = nullptr) const;
-    std::expected<std::string, std::string> requestSummary(std::span<const std::string> items,
-                                                           std::stop_token stop_token);
-    std::expected<void, std::string> compactContext(std::stop_token stop_token, std::size_t& protected_start,
-                                                    bool force);
-    std::expected<std::vector<ToolExecutionResult>, std::string> executeToolCalls(std::span<const CodexToolCall> calls,
-                                                                                  std::stop_token stop_token,
-                                                                                  std::string_view turn_id) const;
-    // Runs one tool call without touching CodexApi state. A call that hits
-    // the execution timeout keeps running on a reaper thread after
-    // executeToolCalls returns, so it must never capture `this`.
-    static ToolExecutionResult executeToolCall(std::span<const std::shared_ptr<const ToolBase>> tools,
-                                               const CodexToolCall& call, std::stop_token stop_token,
-                                               std::size_t maximum_output_bytes);
-    // The input is leading_item, then items, then final_item; empty ones are skipped.
-    std::expected<std::string, std::string> buildRequestBody(std::span<const std::string> items,
-                                                             std::string_view instructions, bool include_tools,
-                                                             std::string_view leading_item,
-                                                             std::string_view final_item = {}) const;
-    // The history's size estimate, including the user instructions message.
-    [[nodiscard]] std::size_t estimatedContextTokens() const;
-    void emitEvent(const CodexEvent& event) const noexcept;
-
-    CodexApiConfig config_;
-    // config_.user_instructions as a user message item, or empty.
-    std::string user_instructions_item_;
-    ContextCompactor compactor_;
-    CodexEventEmitter* events_ = nullptr;
-    std::vector<std::string> input_items_;
-    std::vector<TurnBoundary> completed_turns_;
-    std::optional<ConversationFile> conversation_file_;
-    bool conversation_initialized_ = false;
-    bool has_summary_ = false;
-    std::uint64_t compaction_generation_ = 0;
-    std::size_t reported_input_tokens_ = 0;
-    std::string installation_id_;
-    std::string session_id_;
-    std::string turn_state_;
-    std::size_t turn_number_ = 0;
-
-    mutable std::mutex turn_mutex_;
-    bool turn_running_ = false;
-    bool shutdown_requested_ = false;
-    std::optional<std::stop_source> active_turn_stop_;
+    class Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 }  // namespace microcodex

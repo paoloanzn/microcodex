@@ -6,10 +6,9 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <string>
 
-#include "tools/edit.h"
+#include "tools/tool.h"
 
 namespace microcodex {
 
@@ -47,10 +46,10 @@ using CodexEventHandler = std::function<void(const CodexEvent&)>;
 // travel in the opposite direction through explicit CodexApi methods.
 class CodexEventEmitter {
 public:
-    CodexEventEmitter() = default;
+    CodexEventEmitter();
     explicit CodexEventEmitter(CodexEventHandler handler);
 
-    ~CodexEventEmitter() = default;
+    ~CodexEventEmitter();
     CodexEventEmitter(const CodexEventEmitter&) = delete;
     CodexEventEmitter& operator=(const CodexEventEmitter&) = delete;
     CodexEventEmitter(CodexEventEmitter&&) = delete;
@@ -61,8 +60,8 @@ public:
     void emit(const CodexEvent& event) const noexcept;
 
 private:
-    mutable std::mutex mutex_;
-    CodexEventHandler handler_;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 }  // namespace microcodex

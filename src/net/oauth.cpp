@@ -40,7 +40,6 @@
 #include <utility>
 #include <vector>
 
-#include "agent/api.h"
 #include "net/http.h"
 #include "support/json.h"
 
@@ -1027,6 +1026,12 @@ struct OAuthLogin::Impl {
     std::string state;
     std::string authorization_url;
     bool finish_called = false;
+
+    // Answers one browser request. Returns nothing while the login should keep
+    // waiting, or the final result once a callback ends it.
+    std::optional<std::expected<OAuthCredentials, std::string>> handleCallback(
+        int connection, std::chrono::steady_clock::time_point deadline);
+    void cancel();
 };
 
 OAuthLogin::OAuthLogin(std::unique_ptr<Impl> implementation) : implementation_(std::move(implementation)) {}
@@ -1097,14 +1102,14 @@ std::expected<OAuthCredentials, std::string> OAuthLogin::finish(const std::chron
             cancel();
             return std::unexpected(connection.error());
         }
-        if (auto result = handleCallback(connection->get(), deadline)) {
+        if (auto result = implementation_->handleCallback(connection->get(), deadline)) {
             return std::move(*result);
         }
     }
     return std::unexpected("OAuth login was cancelled");
 }
 
-std::optional<std::expected<OAuthCredentials, std::string>> OAuthLogin::handleCallback(
+std::optional<std::expected<OAuthCredentials, std::string>> OAuthLogin::Impl::handleCallback(
     const int connection, const std::chrono::steady_clock::time_point deadline) {
     using Result = std::expected<OAuthCredentials, std::string>;
     const std::optional<std::string> target = readGetTarget(connection, deadline);
@@ -1133,8 +1138,8 @@ std::optional<std::expected<OAuthCredentials, std::string>> OAuthLogin::handleCa
     }
     // State authenticates the localhost callback and prevents another
     // page or process from completing this login attempt with its code.
-    const auto state = parameters->find("state");
-    if (state == parameters->end() || !constantTimeEqual(state->second, implementation_->state)) {
+    const auto returned_state = parameters->find("state");
+    if (returned_state == parameters->end() || !constantTimeEqual(returned_state->second, state)) {
         sendHttpResponse(connection, http_bad_request, "OAuth state mismatch");
         return std::nullopt;
     }
@@ -1156,11 +1161,10 @@ std::optional<std::expected<OAuthCredentials, std::string>> OAuthLogin::handleCa
     // The callback has been authenticated by state. Stop accepting
     // requests before the network exchange so there is only one
     // terminal callback.
-    implementation_->listener.reset();
-    auto credentials = exchangeAuthorizationCode(implementation_->options, implementation_->redirect_uri,
-                                                 implementation_->code_verifier, code->second);
-    implementation_->code_verifier.clear();
-    implementation_->state.clear();
+    listener.reset();
+    auto credentials = exchangeAuthorizationCode(options, redirect_uri, code_verifier, code->second);
+    code_verifier.clear();
+    state.clear();
     if (!credentials) {
         sendHttpResponse(connection, http_login_failed, credentials.error());
         return Result(std::unexpected(credentials.error()));
@@ -1169,12 +1173,14 @@ std::optional<std::expected<OAuthCredentials, std::string>> OAuthLogin::handleCa
     return credentials;
 }
 
+void OAuthLogin::Impl::cancel() {
+    listener.reset();
+    code_verifier.clear();
+    state.clear();
+}
+
 void OAuthLogin::cancel() {
-    if (implementation_) {
-        implementation_->listener.reset();
-        implementation_->code_verifier.clear();
-        implementation_->state.clear();
-    }
+    if (implementation_) implementation_->cancel();
 }
 
 // Match Codex's path resolution so both programs can consume the same
@@ -1353,12 +1359,6 @@ std::expected<bool, std::string> logoutOAuth() {
         return std::unexpected(path.error());
     }
     return logoutOAuth(path.value());
-}
-
-// These are the only OAuth values consumed by api.cpp request headers.
-void applyOAuthCredentials(CodexApiConfig& config, const OAuthCredentials& credentials) {
-    config.access_token = credentials.access_token;
-    config.account_id = credentials.account_id;
 }
 
 }  // namespace microcodex

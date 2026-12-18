@@ -14,6 +14,7 @@
 
 #include "support/io.h"
 #include "tools/read.h"
+#include "tools/tool.h"
 
 namespace {
 

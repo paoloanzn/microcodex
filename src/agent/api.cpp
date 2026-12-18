@@ -756,18 +756,140 @@ std::expected<void, std::string> validateReasoningEffort(const std::string_view 
                            "' (expected one of: " + list + ")");
 }
 
-CodexApi::CodexApi(CodexApiConfig config)
+// All of CodexApi's state and helpers. The header shows only the public
+// interface, so changes here never touch api.h or its users.
+class CodexApi::Impl {
+public:
+    Impl(CodexApiConfig config, CodexEventEmitter* events);
+
+    std::expected<CodexApiResponse, std::string> sendUserMessage(std::string_view message);
+
+    // Creates or resumes durable conversation state. sendUserMessage() also
+    // calls this lazily, while interactive clients call it before rendering.
+    std::expected<void, std::string> initializeConversation();
+
+    [[nodiscard]] std::expected<std::vector<SavedTurn>, std::string> readHistoryBefore(std::size_t cursor,
+                                                                                       std::size_t maximum_bytes) const;
+    [[nodiscard]] std::size_t savedTurnCount() const;
+
+    // Summarizes all completed turns without sending a user message. Like
+    // sendUserMessage(), this blocks and can be interrupted from another thread.
+    std::expected<void, std::string> compactConversation();
+
+    // Drops turn `turn` and every later turn, so the next message becomes
+    // turn `turn` again. Returns that turn's user message for editing.
+    // Rejected while a turn is running.
+    std::expected<std::string, std::string> rewindConversation(std::uint64_t turn);
+
+    // Interrupts an active turn or manual compaction.
+    void interrupt() noexcept;
+
+    // Reset is rejected while a turn is active so conversation history is
+    // always owned and modified by a single thread.
+    std::expected<void, std::string> resetConversation();
+
+    // These are rejected while a turn is running, because the worker thread
+    // reads the configuration and the context during a turn.
+    [[nodiscard]] std::expected<CodexApiStatus, std::string> status() const;
+    std::expected<void, std::string> setReasoningEffort(std::string effort);
+    // Switches the following turns to a catalog model and applies its context
+    // limits. The change is saved in the conversation file, so a resumed
+    // conversation continues with it.
+    std::expected<void, std::string> setModel(std::string model);
+
+    // Prevents future turns and interrupts one that is currently active.
+    // CodexApi owns no worker thread, so the caller remains responsible for
+    // joining the thread that called sendUserMessage().
+    void shutdown() noexcept;
+
+    [[nodiscard]] bool turnInProgress() const noexcept;
+
+    // The ID that resumes this conversation, or nothing until
+    // initializeConversation() has saved it.
+    [[nodiscard]] std::optional<std::string> conversationId() const;
+
+    // The model and reasoning effort of the next request. Unlike status(),
+    // these can be read during a turn, for example by a tool.
+    [[nodiscard]] std::string model() const;
+    [[nodiscard]] std::string reasoningEffort() const;
+
+private:
+    struct ToolExecutionResult {
+        CodexToolOutput output;
+        std::shared_ptr<const EditResult> edit;
+        bool succeeded = false;
+    };
+
+    struct ModelResponse {
+        CodexApiResponse response;
+        std::vector<std::string> output_items;
+        std::string turn_state;
+    };
+
+    std::expected<std::stop_token, std::string> beginOperation();
+    void installResumed(ResumedConversation resumed, ConversationFile file);
+    std::expected<CodexApiResponse, std::string> requestWithToolExecution(std::stop_token stop_token,
+                                                                          std::string_view turn_id,
+                                                                          std::size_t& turn_start);
+    std::expected<CodexApiResponse, std::string> request(std::stop_token stop_token, std::string_view turn_id);
+    std::expected<ModelResponse, std::string> performRequest(const std::string& request_body,
+                                                             std::stop_token stop_token, std::string_view turn_id,
+                                                             bool emit_events,
+                                                             ModelResponse* partial_response = nullptr) const;
+    std::expected<std::string, std::string> requestSummary(std::span<const std::string> items,
+                                                           std::stop_token stop_token);
+    std::expected<void, std::string> compactContext(std::stop_token stop_token, std::size_t& protected_start,
+                                                    bool force);
+    std::expected<std::vector<ToolExecutionResult>, std::string> executeToolCalls(std::span<const CodexToolCall> calls,
+                                                                                  std::stop_token stop_token,
+                                                                                  std::string_view turn_id) const;
+    // Runs one tool call without touching CodexApi state. A call that hits
+    // the execution timeout keeps running on a reaper thread after
+    // executeToolCalls returns, so it must never capture `this`.
+    static ToolExecutionResult executeToolCall(std::span<const std::shared_ptr<const ToolBase>> tools,
+                                               const CodexToolCall& call, std::stop_token stop_token,
+                                               std::size_t maximum_output_bytes);
+    // The input is leading_item, then items, then final_item; empty ones are skipped.
+    std::expected<std::string, std::string> buildRequestBody(std::span<const std::string> items,
+                                                             std::string_view instructions, bool include_tools,
+                                                             std::string_view leading_item,
+                                                             std::string_view final_item = {}) const;
+    // The history's size estimate, including the user instructions message.
+    [[nodiscard]] std::size_t estimatedContextTokens() const;
+    void emitEvent(const CodexEvent& event) const noexcept;
+
+    CodexApiConfig config_;
+    // config_.user_instructions as a user message item, or empty.
+    std::string user_instructions_item_;
+    ContextCompactor compactor_;
+    CodexEventEmitter* events_ = nullptr;
+    std::vector<std::string> input_items_;
+    std::vector<TurnBoundary> completed_turns_;
+    std::optional<ConversationFile> conversation_file_;
+    bool conversation_initialized_ = false;
+    bool has_summary_ = false;
+    std::uint64_t compaction_generation_ = 0;
+    std::size_t reported_input_tokens_ = 0;
+    std::string installation_id_;
+    std::string session_id_;
+    std::string turn_state_;
+    std::size_t turn_number_ = 0;
+
+    mutable std::mutex turn_mutex_;
+    bool turn_running_ = false;
+    bool shutdown_requested_ = false;
+    std::optional<std::stop_source> active_turn_stop_;
+};
+
+CodexApi::Impl::Impl(CodexApiConfig config, CodexEventEmitter* events)
     : config_(std::move(config)),
       user_instructions_item_(userInstructionsItem(config_.user_instructions)),
       compactor_(config_.compaction),
+      events_(events),
       installation_id_(makeUuid()),
       session_id_(makeUuid()) {}
 
-CodexApi::CodexApi(CodexApiConfig config, CodexEventEmitter& events) : CodexApi(std::move(config)) {
-    events_ = &events;
-}
-
-std::expected<void, std::string> CodexApi::initializeConversation() {
+std::expected<void, std::string> CodexApi::Impl::initializeConversation() {
     const std::lock_guard lock(turn_mutex_);
     if (conversation_initialized_) return {};
     if (turn_running_) {
@@ -833,7 +955,7 @@ std::expected<std::string, std::string> savedUserMessage(const ConversationFile&
 
 }  // namespace
 
-void CodexApi::installResumed(ResumedConversation resumed, ConversationFile file) {
+void CodexApi::Impl::installResumed(ResumedConversation resumed, ConversationFile file) {
     session_id_ = std::move(resumed.metadata.id);
     input_items_ = std::move(resumed.input_items);
     completed_turns_ = std::move(resumed.completed_turns);
@@ -845,7 +967,7 @@ void CodexApi::installResumed(ResumedConversation resumed, ConversationFile file
     conversation_file_.emplace(std::move(file));
 }
 
-std::expected<std::stop_token, std::string> CodexApi::beginOperation() {
+std::expected<std::stop_token, std::string> CodexApi::Impl::beginOperation() {
     auto initialized = initializeConversation();
     if (!initialized) return std::unexpected(initialized.error());
 
@@ -857,7 +979,7 @@ std::expected<std::stop_token, std::string> CodexApi::beginOperation() {
     return active_turn_stop_->get_token();
 }
 
-std::expected<std::string, std::string> CodexApi::rewindConversation(const std::uint64_t turn) {
+std::expected<std::string, std::string> CodexApi::Impl::rewindConversation(const std::uint64_t turn) {
     const std::lock_guard lock(turn_mutex_);
     if (turn_running_) return std::unexpected("Cannot rewind while a turn is running");
     if (!conversation_file_) return std::unexpected("There is no saved conversation to rewind");
@@ -875,7 +997,7 @@ std::expected<std::string, std::string> CodexApi::rewindConversation(const std::
     return text;
 }
 
-std::expected<void, std::string> CodexApi::compactConversation() {
+std::expected<void, std::string> CodexApi::Impl::compactConversation() {
     auto stop = beginOperation();
     if (!stop) return std::unexpected(stop.error());
     const RunningTurnGuard running_turn(turn_mutex_, turn_running_, active_turn_stop_);
@@ -885,7 +1007,7 @@ std::expected<void, std::string> CodexApi::compactConversation() {
     return result;
 }
 
-std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std::string_view message) {
+std::expected<CodexApiResponse, std::string> CodexApi::Impl::sendUserMessage(const std::string_view message) {
     if (message.empty()) {
         return std::unexpected("User message cannot be empty");
     }
@@ -1024,14 +1146,14 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
     return response;
 }
 
-void CodexApi::interrupt() noexcept {
+void CodexApi::Impl::interrupt() noexcept {
     const std::lock_guard lock(turn_mutex_);
     if (active_turn_stop_) {
         active_turn_stop_->request_stop();
     }
 }
 
-std::expected<void, std::string> CodexApi::resetConversation() {
+std::expected<void, std::string> CodexApi::Impl::resetConversation() {
     const std::lock_guard lock(turn_mutex_);
     if (turn_running_) {
         return std::unexpected("Cannot reset the conversation while a turn is running");
@@ -1054,7 +1176,7 @@ std::expected<void, std::string> CodexApi::resetConversation() {
     return {};
 }
 
-void CodexApi::shutdown() noexcept {
+void CodexApi::Impl::shutdown() noexcept {
     const std::lock_guard lock(turn_mutex_);
     shutdown_requested_ = true;
     if (active_turn_stop_) {
@@ -1062,7 +1184,7 @@ void CodexApi::shutdown() noexcept {
     }
 }
 
-std::expected<CodexApiStatus, std::string> CodexApi::status() const {
+std::expected<CodexApiStatus, std::string> CodexApi::Impl::status() const {
     const std::lock_guard lock(turn_mutex_);
     if (turn_running_) {
         return std::unexpected("Cannot read the agent status while a turn is running");
@@ -1086,7 +1208,7 @@ std::expected<CodexApiStatus, std::string> CodexApi::status() const {
     };
 }
 
-std::expected<void, std::string> CodexApi::setReasoningEffort(std::string effort) {
+std::expected<void, std::string> CodexApi::Impl::setReasoningEffort(std::string effort) {
     auto valid = validateReasoningEffort(effort, "Reasoning effort");
     if (!valid) return valid;
     const std::lock_guard lock(turn_mutex_);
@@ -1097,7 +1219,7 @@ std::expected<void, std::string> CodexApi::setReasoningEffort(std::string effort
     return {};
 }
 
-std::expected<void, std::string> CodexApi::setModel(std::string model) {
+std::expected<void, std::string> CodexApi::Impl::setModel(std::string model) {
     const std::lock_guard lock(turn_mutex_);
     if (turn_running_) {
         return std::unexpected("Cannot change the model while a turn is running");
@@ -1124,29 +1246,29 @@ std::expected<void, std::string> CodexApi::setModel(std::string model) {
     return {};
 }
 
-bool CodexApi::turnInProgress() const noexcept {
+bool CodexApi::Impl::turnInProgress() const noexcept {
     const std::lock_guard lock(turn_mutex_);
     return turn_running_;
 }
 
-std::optional<std::string> CodexApi::conversationId() const {
+std::optional<std::string> CodexApi::Impl::conversationId() const {
     const std::lock_guard lock(turn_mutex_);
     if (!conversation_file_) return std::nullopt;
     return session_id_;
 }
 
-std::string CodexApi::model() const {
+std::string CodexApi::Impl::model() const {
     const std::lock_guard lock(turn_mutex_);
     return config_.model;
 }
 
-std::string CodexApi::reasoningEffort() const {
+std::string CodexApi::Impl::reasoningEffort() const {
     const std::lock_guard lock(turn_mutex_);
     return config_.reasoning_effort;
 }
 
-std::expected<std::vector<SavedTurn>, std::string> CodexApi::readHistoryBefore(const std::size_t cursor,
-                                                                               const std::size_t maximum_bytes) const {
+std::expected<std::vector<SavedTurn>, std::string> CodexApi::Impl::readHistoryBefore(
+    const std::size_t cursor, const std::size_t maximum_bytes) const {
     const std::lock_guard lock(turn_mutex_);
     if (turn_running_) {
         return std::unexpected("Cannot read saved history while a turn is running");
@@ -1155,23 +1277,23 @@ std::expected<std::vector<SavedTurn>, std::string> CodexApi::readHistoryBefore(c
     return conversation_file_->readTurnsBefore(cursor, maximum_bytes);
 }
 
-std::size_t CodexApi::savedTurnCount() const {
+std::size_t CodexApi::Impl::savedTurnCount() const {
     const std::lock_guard lock(turn_mutex_);
     return conversation_file_ ? conversation_file_->turnCount() : 0;
 }
 
-std::size_t CodexApi::estimatedContextTokens() const {
+std::size_t CodexApi::Impl::estimatedContextTokens() const {
     const std::size_t history = estimateContextTokens(input_items_);
     const std::size_t instructions = estimateContextTokens(std::span(&user_instructions_item_, 1));
     return history > std::numeric_limits<std::size_t>::max() - instructions ? std::numeric_limits<std::size_t>::max()
                                                                             : history + instructions;
 }
 
-std::expected<std::string, std::string> CodexApi::buildRequestBody(const std::span<const std::string> items,
-                                                                   const std::string_view instructions,
-                                                                   const bool include_tools,
-                                                                   const std::string_view leading_item,
-                                                                   const std::string_view final_item) const {
+std::expected<std::string, std::string> CodexApi::Impl::buildRequestBody(const std::span<const std::string> items,
+                                                                         const std::string_view instructions,
+                                                                         const bool include_tools,
+                                                                         const std::string_view leading_item,
+                                                                         const std::string_view final_item) const {
     auto valid_config = validateRequestConfig(config_);
     if (!valid_config) return std::unexpected(valid_config.error());
     if (items.empty() && final_item.empty()) {
@@ -1214,9 +1336,9 @@ std::expected<std::string, std::string> CodexApi::buildRequestBody(const std::sp
     return body;
 }
 
-CodexApi::ToolExecutionResult CodexApi::executeToolCall(const std::span<const std::shared_ptr<const ToolBase>> tools,
-                                                        const CodexToolCall& call, const std::stop_token stop_token,
-                                                        const std::size_t maximum_output_bytes) {
+CodexApi::Impl::ToolExecutionResult CodexApi::Impl::executeToolCall(
+    const std::span<const std::shared_ptr<const ToolBase>> tools, const CodexToolCall& call,
+    const std::stop_token stop_token, const std::size_t maximum_output_bytes) {
     try {
         if (stop_token.stop_requested()) {
             return {.output = {.call_id = call.call_id, .output = "Error: Tool execution interrupted"},
@@ -1255,7 +1377,7 @@ CodexApi::ToolExecutionResult CodexApi::executeToolCall(const std::span<const st
     }
 }
 
-std::expected<std::vector<CodexApi::ToolExecutionResult>, std::string> CodexApi::executeToolCalls(
+std::expected<std::vector<CodexApi::Impl::ToolExecutionResult>, std::string> CodexApi::Impl::executeToolCalls(
     const std::span<const CodexToolCall> calls, const std::stop_token stop_token,
     const std::string_view turn_id) const {
     auto valid_calls = validateToolCalls(calls, config_.maximum_parallel_tool_calls);
@@ -1365,9 +1487,9 @@ std::expected<std::vector<CodexApi::ToolExecutionResult>, std::string> CodexApi:
     return results;
 }
 
-std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(const std::stop_token stop_token,
-                                                                                const std::string_view turn_id,
-                                                                                std::size_t& turn_start) {
+std::expected<CodexApiResponse, std::string> CodexApi::Impl::requestWithToolExecution(const std::stop_token stop_token,
+                                                                                      const std::string_view turn_id,
+                                                                                      std::size_t& turn_start) {
     CodexApiResponse complete_response;
     std::size_t tool_rounds = 0;
     bool retried_context_limit = false;
@@ -1422,8 +1544,8 @@ std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(
     }
 }
 
-std::expected<CodexApiResponse, std::string> CodexApi::request(const std::stop_token stop_token,
-                                                               const std::string_view turn_id) {
+std::expected<CodexApiResponse, std::string> CodexApi::Impl::request(const std::stop_token stop_token,
+                                                                     const std::string_view turn_id) {
     auto request_body = buildRequestBody(input_items_, config_.instructions, true, user_instructions_item_);
     if (!request_body) {
         return std::unexpected(request_body.error());
@@ -1460,11 +1582,9 @@ std::expected<CodexApiResponse, std::string> CodexApi::request(const std::stop_t
     return std::move(sampled->response);
 }
 
-std::expected<CodexApi::ModelResponse, std::string> CodexApi::performRequest(const std::string& request_body,
-                                                                             const std::stop_token stop_token,
-                                                                             const std::string_view turn_id,
-                                                                             const bool emit_events,
-                                                                             ModelResponse* partial_response) const {
+std::expected<CodexApi::Impl::ModelResponse, std::string> CodexApi::Impl::performRequest(
+    const std::string& request_body, const std::stop_token stop_token, const std::string_view turn_id,
+    const bool emit_events, ModelResponse* partial_response) const {
     std::vector<std::string> headers{
         "Authorization: Bearer " + config_.access_token,
         "Content-Type: application/json",
@@ -1513,8 +1633,8 @@ std::expected<CodexApi::ModelResponse, std::string> CodexApi::performRequest(con
     }
 }
 
-std::expected<std::string, std::string> CodexApi::requestSummary(const std::span<const std::string> items,
-                                                                 const std::stop_token stop_token) {
+std::expected<std::string, std::string> CodexApi::Impl::requestSummary(const std::span<const std::string> items,
+                                                                       const std::stop_token stop_token) {
     const std::string prompt = userMessageItem("Produce the conversation summary now.");
     auto body = buildRequestBody(items, ContextCompactor::summaryInstructions(), false, {}, prompt);
     if (!body) return std::unexpected(body.error());
@@ -1527,8 +1647,8 @@ std::expected<std::string, std::string> CodexApi::requestSummary(const std::span
     return std::move(sampled->response.text);
 }
 
-std::expected<void, std::string> CodexApi::compactContext(const std::stop_token stop_token,
-                                                          std::size_t& protected_start, const bool force) {
+std::expected<void, std::string> CodexApi::Impl::compactContext(const std::stop_token stop_token,
+                                                                std::size_t& protected_start, const bool force) {
     const ContextUsage usage{
         .reported_input_tokens = reported_input_tokens_,
         .estimated_tokens = estimatedContextTokens(),
@@ -1573,10 +1693,43 @@ std::expected<void, std::string> CodexApi::compactContext(const std::stop_token 
     return {};
 }
 
-void CodexApi::emitEvent(const CodexEvent& event) const noexcept {
+void CodexApi::Impl::emitEvent(const CodexEvent& event) const noexcept {
     if (events_ != nullptr) {
         events_->emit(event);
     }
 }
+
+CodexApi::CodexApi(CodexApiConfig config) : impl_(std::make_unique<Impl>(std::move(config), nullptr)) {}
+
+CodexApi::CodexApi(CodexApiConfig config, CodexEventEmitter& events)
+    : impl_(std::make_unique<Impl>(std::move(config), &events)) {}
+
+CodexApi::~CodexApi() = default;
+
+std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std::string_view message) {
+    return impl_->sendUserMessage(message);
+}
+std::expected<void, std::string> CodexApi::initializeConversation() { return impl_->initializeConversation(); }
+std::expected<std::vector<SavedTurn>, std::string> CodexApi::readHistoryBefore(const std::size_t cursor,
+                                                                               const std::size_t maximum_bytes) const {
+    return impl_->readHistoryBefore(cursor, maximum_bytes);
+}
+std::size_t CodexApi::savedTurnCount() const { return impl_->savedTurnCount(); }
+std::expected<void, std::string> CodexApi::compactConversation() { return impl_->compactConversation(); }
+std::expected<std::string, std::string> CodexApi::rewindConversation(const std::uint64_t turn) {
+    return impl_->rewindConversation(turn);
+}
+void CodexApi::interrupt() noexcept { impl_->interrupt(); }
+std::expected<void, std::string> CodexApi::resetConversation() { return impl_->resetConversation(); }
+std::expected<CodexApiStatus, std::string> CodexApi::status() const { return impl_->status(); }
+std::expected<void, std::string> CodexApi::setReasoningEffort(std::string effort) {
+    return impl_->setReasoningEffort(std::move(effort));
+}
+std::expected<void, std::string> CodexApi::setModel(std::string model) { return impl_->setModel(std::move(model)); }
+void CodexApi::shutdown() noexcept { impl_->shutdown(); }
+bool CodexApi::turnInProgress() const noexcept { return impl_->turnInProgress(); }
+std::optional<std::string> CodexApi::conversationId() const { return impl_->conversationId(); }
+std::string CodexApi::model() const { return impl_->model(); }
+std::string CodexApi::reasoningEffort() const { return impl_->reasoningEffort(); }
 
 }  // namespace microcodex

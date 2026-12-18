@@ -221,6 +221,17 @@ public:
 
 namespace microcodex {
 
+// The registry's state. The header shows only the public interface, so
+// changes here never touch slash-command.h or its users.
+struct SlashCommandRegistry::Impl {
+    std::vector<std::shared_ptr<const SlashCommand>> commands;
+};
+
+SlashCommandRegistry::SlashCommandRegistry() : impl_(std::make_unique<Impl>()) {}
+SlashCommandRegistry::~SlashCommandRegistry() = default;
+SlashCommandRegistry::SlashCommandRegistry(SlashCommandRegistry&& other) noexcept = default;
+SlashCommandRegistry& SlashCommandRegistry::operator=(SlashCommandRegistry&& other) noexcept = default;
+
 std::expected<void, std::string> SlashCommandRegistry::add(std::shared_ptr<const SlashCommand> command) {
     if (!command) return std::unexpected("Slash command cannot be null");
     const std::string_view name = command->name();
@@ -228,9 +239,9 @@ std::expected<void, std::string> SlashCommandRegistry::add(std::shared_ptr<const
         return std::unexpected("Invalid slash command name '" + std::string(name) + "'");
     }
     const bool duplicate =
-        std::ranges::any_of(commands_, [name](const auto& existing) { return existing->name() == name; });
+        std::ranges::any_of(impl_->commands, [name](const auto& existing) { return existing->name() == name; });
     if (duplicate) return std::unexpected("Duplicate slash command '/" + std::string(name) + "'");
-    commands_.push_back(std::move(command));
+    impl_->commands.push_back(std::move(command));
     return {};
 }
 
@@ -239,8 +250,8 @@ std::optional<std::vector<CommandEffect>> SlashCommandRegistry::dispatch(const s
     const std::optional<CommandLine> line = parseCommandLine(input);
     if (!line) return std::nullopt;
     const auto found =
-        std::ranges::find_if(commands_, [line](const auto& command) { return command->name() == line->name; });
-    if (found == commands_.end()) return std::nullopt;
+        std::ranges::find_if(impl_->commands, [line](const auto& command) { return command->name() == line->name; });
+    if (found == impl_->commands.end()) return std::nullopt;
 
     const SlashCommand& command = **found;
     const std::string quoted = "'/" + std::string(command.name()) + "'";
@@ -258,7 +269,7 @@ std::vector<const SlashCommand*> SlashCommandRegistry::completions(const std::st
     if (!input.starts_with('/')) return matches;
     const std::string_view prefix = input.substr(1);
     if (!std::ranges::all_of(prefix, isNameCharacter)) return matches;
-    for (const auto& command : commands_) {
+    for (const auto& command : impl_->commands) {
         if (command->name().starts_with(prefix)) matches.push_back(command.get());
     }
     return matches;

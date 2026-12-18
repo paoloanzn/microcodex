@@ -105,6 +105,13 @@ public:
 
 class SlashCommandRegistry {
 public:
+    SlashCommandRegistry();
+    ~SlashCommandRegistry();
+    SlashCommandRegistry(const SlashCommandRegistry&) = delete;
+    SlashCommandRegistry& operator=(const SlashCommandRegistry&) = delete;
+    SlashCommandRegistry(SlashCommandRegistry&& other) noexcept;
+    SlashCommandRegistry& operator=(SlashCommandRegistry&& other) noexcept;
+
     // Rejects an invalid or duplicate name. Commands are listed in the order
     // they are added.
     std::expected<void, std::string> add(std::shared_ptr<const SlashCommand> command);
@@ -120,7 +127,8 @@ public:
     [[nodiscard]] std::vector<const SlashCommand*> completions(std::string_view input) const;
 
 private:
-    std::vector<std::shared_ptr<const SlashCommand>> commands_;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 // The commands every interactive session starts with.

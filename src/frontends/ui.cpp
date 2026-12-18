@@ -38,7 +38,6 @@
 #include "render/styled-text.h"
 #include "render/terminal.h"
 #include "tools/ask-user-question.h"
-#include "tools/edit.h"
 #include "tools/tool.h"
 
 namespace {

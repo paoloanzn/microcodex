@@ -3,29 +3,41 @@
 
 #include "agent/event-emitter.h"
 
+#include <memory>
 #include <mutex>
 #include <utility>
 
 namespace microcodex {
 
-CodexEventEmitter::CodexEventEmitter(CodexEventHandler handler) : handler_(std::move(handler)) {}
+// The emitter's state. The header shows only the public interface, so
+// changes here never touch event-emitter.h or its users.
+struct CodexEventEmitter::Impl {
+    std::mutex mutex;
+    CodexEventHandler handler;
+};
+
+CodexEventEmitter::CodexEventEmitter() : impl_(std::make_unique<Impl>()) {}
+CodexEventEmitter::CodexEventEmitter(CodexEventHandler handler) : CodexEventEmitter() {
+    impl_->handler = std::move(handler);
+}
+CodexEventEmitter::~CodexEventEmitter() = default;
 
 void CodexEventEmitter::setHandler(CodexEventHandler handler) {
-    const std::lock_guard lock(mutex_);
-    handler_ = std::move(handler);
+    const std::lock_guard lock(impl_->mutex);
+    impl_->handler = std::move(handler);
 }
 
 void CodexEventEmitter::clearHandler() {
-    const std::lock_guard lock(mutex_);
-    handler_ = {};
+    const std::lock_guard lock(impl_->mutex);
+    impl_->handler = {};
 }
 
 void CodexEventEmitter::emit(const CodexEvent& event) const noexcept {
     try {
         CodexEventHandler handler;
         {
-            const std::lock_guard lock(mutex_);
-            handler = handler_;
+            const std::lock_guard lock(impl_->mutex);
+            handler = impl_->handler;
         }
         if (!handler) {
             return;

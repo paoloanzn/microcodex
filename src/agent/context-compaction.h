@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -56,6 +57,11 @@ struct PreparedCompaction {
 class ContextCompactor {
 public:
     explicit ContextCompactor(CompactionConfig config);
+    ~ContextCompactor();
+    ContextCompactor(const ContextCompactor&) = delete;
+    ContextCompactor& operator=(const ContextCompactor&) = delete;
+    ContextCompactor(ContextCompactor&& other) noexcept;
+    ContextCompactor& operator=(ContextCompactor&& other) noexcept;
 
     [[nodiscard]] bool needed(const ContextUsage& usage) const;
 
@@ -69,7 +75,8 @@ public:
     [[nodiscard]] static std::string_view summaryInstructions();
 
 private:
-    CompactionConfig config_;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 std::size_t estimateContextTokens(std::span<const std::string> items);

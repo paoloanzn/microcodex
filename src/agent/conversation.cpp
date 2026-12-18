@@ -14,6 +14,7 @@
 #include <cstring>
 #include <expected>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -357,30 +358,55 @@ std::expected<ConversationMetadata, std::string> readConversationMetadata(const 
     return parseMetadata(first_line);
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): private constructor; every call site is in this file.
-ConversationFile::ConversationFile(std::filesystem::path path, const int descriptor, const std::uint64_t file_size)
-    : path_(std::move(path)), descriptor_(descriptor), file_size_(file_size) {}
+// All of ConversationFile's state and helpers. The header shows only the
+// public interface, so changes here never touch conversation.h or its users.
+class ConversationFile::Impl {
+public:
+    struct TurnLocation {
+        std::uint64_t number;
+        std::uint64_t offset;
+        std::uint64_t length;
+    };
 
-ConversationFile::ConversationFile(ConversationFile&& other) noexcept
-    : path_(std::move(other.path_)),
-      descriptor_(std::exchange(other.descriptor_, -1)),
-      file_size_(other.file_size_),
-      turn_locations_(std::move(other.turn_locations_)) {}
-
-ConversationFile& ConversationFile::operator=(ConversationFile&& other) noexcept {
-    if (this != &other) {
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): every call site is in this file.
+    Impl(std::filesystem::path path, const int descriptor, const std::uint64_t file_size)
+        : path_(std::move(path)), descriptor_(descriptor), file_size_(file_size) {}
+    ~Impl() {
         if (descriptor_ >= 0) ::close(descriptor_);
-        path_ = std::move(other.path_);
-        descriptor_ = std::exchange(other.descriptor_, -1);
-        file_size_ = other.file_size_;
-        turn_locations_ = std::move(other.turn_locations_);
     }
-    return *this;
-}
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+    Impl(Impl&&) = delete;
+    Impl& operator=(Impl&&) = delete;
 
-ConversationFile::~ConversationFile() {
-    if (descriptor_ >= 0) ::close(descriptor_);
-}
+    std::expected<ResumedConversation, std::string> resume();
+    std::expected<void, std::string> appendTurn(std::uint64_t number, std::string_view id,
+                                                std::span<const std::string> items);
+    std::expected<void, std::string> appendCheckpoint(const CompactionCheckpoint& checkpoint);
+    std::expected<void, std::string> appendRewind(std::uint64_t to_turn);
+    std::expected<void, std::string> appendModel(std::string_view model);
+    [[nodiscard]] std::expected<std::vector<SavedTurn>, std::string> readTurnsBefore(std::size_t cursor,
+                                                                                     std::size_t maximum_bytes) const;
+
+    std::expected<void, std::string> appendRecord(std::string_view record);
+
+    [[nodiscard]] const std::filesystem::path& path() const { return path_; }
+    [[nodiscard]] std::size_t turnCount() const { return turn_locations_.size(); }
+
+private:
+    std::expected<void, std::string> removeUnterminatedTail(std::uint64_t record_offset);
+    [[nodiscard]] std::expected<SavedTurn, std::string> readTurn(const TurnLocation& location) const;
+
+    std::filesystem::path path_;
+    int descriptor_ = -1;
+    std::uint64_t file_size_ = 0;
+    std::vector<TurnLocation> turn_locations_;
+};
+
+ConversationFile::ConversationFile(std::unique_ptr<Impl> implementation) : impl_(std::move(implementation)) {}
+ConversationFile::ConversationFile(ConversationFile&& other) noexcept = default;
+ConversationFile& ConversationFile::operator=(ConversationFile&& other) noexcept = default;
+ConversationFile::~ConversationFile() = default;
 
 std::expected<ConversationFile, std::string> ConversationFile::create(const std::filesystem::path& directory,
                                                                       const ConversationMetadata& metadata) {
@@ -406,8 +432,8 @@ std::expected<ConversationFile, std::string> ConversationFile::create(const std:
     if (descriptor < 0) {
         return std::unexpected(systemError("Could not create conversation"));
     }
-    ConversationFile file(path, descriptor, 0);
-    auto appended = file.appendRecord(metadataRecord(metadata));
+    ConversationFile file(std::make_unique<Impl>(path, descriptor, 0));
+    auto appended = file.impl_->appendRecord(metadataRecord(metadata));
     if (!appended) {
         return std::unexpected(appended.error());
     }
@@ -425,7 +451,7 @@ std::expected<ConversationFile, std::string> ConversationFile::open(const std::f
     if (descriptor < 0) {
         return std::unexpected(systemError("Could not open conversation for append"));
     }
-    return ConversationFile(path, descriptor, size);
+    return ConversationFile(std::make_unique<Impl>(path, descriptor, size));
 }
 
 std::expected<ConversationFile, std::string> ConversationFile::openReadOnly(const std::filesystem::path& path) {
@@ -434,10 +460,10 @@ std::expected<ConversationFile, std::string> ConversationFile::openReadOnly(cons
     if (error) {
         return std::unexpected("Could not inspect conversation '" + path.string() + "': " + error.message());
     }
-    return ConversationFile(path, -1, size);
+    return ConversationFile(std::make_unique<Impl>(path, -1, size));
 }
 
-std::expected<void, std::string> ConversationFile::appendRecord(const std::string_view record) {
+std::expected<void, std::string> ConversationFile::Impl::appendRecord(const std::string_view record) {
     if (descriptor_ < 0) {
         return std::unexpected("Conversation is not open for writing");
     }
@@ -463,8 +489,9 @@ std::expected<void, std::string> ConversationFile::appendRecord(const std::strin
     return {};
 }
 
-std::expected<void, std::string> ConversationFile::appendTurn(const std::uint64_t number, const std::string_view id,
-                                                              const std::span<const std::string> items) {
+std::expected<void, std::string> ConversationFile::Impl::appendTurn(const std::uint64_t number,
+                                                                    const std::string_view id,
+                                                                    const std::span<const std::string> items) {
     if (number == 0 || id.empty() || items.empty()) {
         return std::unexpected("Cannot save an incomplete turn");
     }
@@ -484,7 +511,7 @@ std::expected<void, std::string> ConversationFile::appendTurn(const std::uint64_
     return {};
 }
 
-std::expected<void, std::string> ConversationFile::appendCheckpoint(const CompactionCheckpoint& checkpoint) {
+std::expected<void, std::string> ConversationFile::Impl::appendCheckpoint(const CompactionCheckpoint& checkpoint) {
     if (checkpoint.generation == 0 || checkpoint.summary.empty() || checkpoint.keep_from_turn == 0 ||
         checkpoint.keep_from_turn > checkpoint.through_turn + 1) {
         return std::unexpected("Cannot save an invalid compaction checkpoint");
@@ -492,7 +519,7 @@ std::expected<void, std::string> ConversationFile::appendCheckpoint(const Compac
     return appendRecord(checkpointRecord(checkpoint));
 }
 
-std::expected<void, std::string> ConversationFile::appendRewind(const std::uint64_t to_turn) {
+std::expected<void, std::string> ConversationFile::Impl::appendRewind(const std::uint64_t to_turn) {
     if (to_turn >= turn_locations_.size()) {
         return std::unexpected("Cannot rewind to a turn that is not saved");
     }
@@ -502,7 +529,7 @@ std::expected<void, std::string> ConversationFile::appendRewind(const std::uint6
     return {};
 }
 
-std::expected<void, std::string> ConversationFile::appendModel(const std::string_view model) {
+std::expected<void, std::string> ConversationFile::Impl::appendModel(const std::string_view model) {
     if (model.empty()) {
         return std::unexpected("Cannot save an empty model");
     }
@@ -511,7 +538,7 @@ std::expected<void, std::string> ConversationFile::appendModel(const std::string
 
 // An unterminated final line is a write interrupted by a crash. A writable
 // resume removes it; read-only history simply ignores it.
-std::expected<void, std::string> ConversationFile::removeUnterminatedTail(const std::uint64_t record_offset) {
+std::expected<void, std::string> ConversationFile::Impl::removeUnterminatedTail(const std::uint64_t record_offset) {
     if (descriptor_ < 0) {
         return {};
     }
@@ -525,7 +552,7 @@ std::expected<void, std::string> ConversationFile::removeUnterminatedTail(const 
     return {};
 }
 
-std::expected<ResumedConversation, std::string> ConversationFile::resume() {
+std::expected<ResumedConversation, std::string> ConversationFile::Impl::resume() {
     io::LineReader input(path_.string());
     if (!input) {
         return std::unexpected("Could not read conversation '" + path_.string() + "'");
@@ -597,7 +624,7 @@ std::expected<ResumedConversation, std::string> ConversationFile::resume() {
     return resumed;
 }
 
-std::expected<SavedTurn, std::string> ConversationFile::readTurn(const TurnLocation& location) const {
+std::expected<SavedTurn, std::string> ConversationFile::Impl::readTurn(const TurnLocation& location) const {
     auto record = readRecord(path_, {.offset = location.offset, .length = location.length});
     if (!record) return std::unexpected(record.error());
     auto type = json::requiredJsonString(*record, "type");
@@ -607,7 +634,7 @@ std::expected<SavedTurn, std::string> ConversationFile::readTurn(const TurnLocat
     return parseTurn(*record);
 }
 
-std::expected<std::vector<SavedTurn>, std::string> ConversationFile::readTurnsBefore(
+std::expected<std::vector<SavedTurn>, std::string> ConversationFile::Impl::readTurnsBefore(
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): a turn index and a byte budget; callers name both.
     const std::size_t cursor, const std::size_t maximum_bytes) const {
     if (maximum_bytes == 0 || turn_locations_.empty()) {
@@ -665,5 +692,26 @@ std::expected<std::vector<ConversationSummary>, std::string> listConversations(c
     });
     return conversations;
 }
+
+std::expected<ResumedConversation, std::string> ConversationFile::resume() { return impl_->resume(); }
+std::expected<void, std::string> ConversationFile::appendTurn(const std::uint64_t number, const std::string_view id,
+                                                              const std::span<const std::string> items) {
+    return impl_->appendTurn(number, id, items);
+}
+std::expected<void, std::string> ConversationFile::appendCheckpoint(const CompactionCheckpoint& checkpoint) {
+    return impl_->appendCheckpoint(checkpoint);
+}
+std::expected<void, std::string> ConversationFile::appendRewind(const std::uint64_t to_turn) {
+    return impl_->appendRewind(to_turn);
+}
+std::expected<void, std::string> ConversationFile::appendModel(const std::string_view model) {
+    return impl_->appendModel(model);
+}
+std::expected<std::vector<SavedTurn>, std::string> ConversationFile::readTurnsBefore(
+    const std::size_t cursor, const std::size_t maximum_bytes) const {
+    return impl_->readTurnsBefore(cursor, maximum_bytes);
+}
+const std::filesystem::path& ConversationFile::path() const { return impl_->path(); }
+std::size_t ConversationFile::turnCount() const { return impl_->turnCount(); }
 
 }  // namespace microcodex

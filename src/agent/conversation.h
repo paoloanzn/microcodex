@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -96,26 +97,13 @@ public:
     [[nodiscard]] std::expected<std::vector<SavedTurn>, std::string> readTurnsBefore(std::size_t cursor,
                                                                                      std::size_t maximum_bytes) const;
 
-    [[nodiscard]] const std::filesystem::path& path() const { return path_; }
-    [[nodiscard]] std::size_t turnCount() const { return turn_locations_.size(); }
+    [[nodiscard]] const std::filesystem::path& path() const;
+    [[nodiscard]] std::size_t turnCount() const;
 
 private:
-    struct TurnLocation {
-        std::uint64_t number;
-        std::uint64_t offset;
-        std::uint64_t length;
-    };
-
-    ConversationFile(std::filesystem::path path, int descriptor, std::uint64_t file_size);
-
-    std::expected<void, std::string> appendRecord(std::string_view record);
-    std::expected<void, std::string> removeUnterminatedTail(std::uint64_t record_offset);
-    [[nodiscard]] std::expected<SavedTurn, std::string> readTurn(const TurnLocation& location) const;
-
-    std::filesystem::path path_;
-    int descriptor_ = -1;
-    std::uint64_t file_size_ = 0;
-    std::vector<TurnLocation> turn_locations_;
+    class Impl;
+    explicit ConversationFile(std::unique_ptr<Impl> implementation);
+    std::unique_ptr<Impl> impl_;
 };
 
 }  // namespace microcodex
