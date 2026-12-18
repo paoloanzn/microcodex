@@ -76,8 +76,13 @@ QUESTIONS = {
 QUESTION_ANSWERS = "My answers to your questions:\n" \
                    "- Which storage should the cache use? Flat JSON files\n" \
                    "- Which platforms must it support? Linux, macOS, BSD"
-# Asked again after the answers; the test dismisses it.
-DISMISSED_QUESTIONS = {question_1: "Anything else?", header_1: "Again", options_1: "Yes: Keep going\nNo: Stop"}.freeze
+# Asked again after the answers; the test dismisses it. The first description
+# is too long for the 100-column test terminal, so its end shows only if it wraps.
+DISMISSED_QUESTIONS = {
+  question_1: "Anything else?", header_1: "Again",
+  options_1: "Yes: Keep going with the next step of the plan and read each file it touches " \
+             "before changing any of it, then report back\nNo: Stop"
+}.freeze
 
 def question_call_response(call_id, questions)
   sse(
