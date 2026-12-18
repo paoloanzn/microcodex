@@ -7,7 +7,11 @@
 #define TB_IMPL
 #include <termbox2.h>
 
+#include <poll.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <string_view>
 
@@ -93,5 +97,32 @@ int enableBracketedPaste() {
 }
 
 void disableBracketedPaste() { tb_send("\x1b[?2004l", 8); }
+
+// Termbox reads input in small chunks, so a burst of mouse-wheel sequences can
+// split right after an Escape byte. Termbox would report that lone byte as the
+// Escape key, which interrupts the turn, and the rest of the sequence as typed
+// text. A real Escape key press is a lone byte too, so wait briefly for the
+// rest of a sequence before treating it as one.
+int peekEvent(tb_event* event, const int timeout_ms) {
+    constexpr int escape_sequence_wait_ms = 25;
+    const int result = tb_peek_event(event, timeout_ms);
+    // A sequence split mid-way needs its next chunk, not an error.
+    if (result == TB_ERR_NEED_MORE) return TB_ERR_NO_EVENT;
+    const bool lone_escape = result == TB_OK && event->type == TB_EVENT_KEY && event->key == TB_KEY_ESC &&
+                             event->mod == 0 && global.in.len == 0;
+    if (!lone_escape) return result;
+
+    pollfd tty{.fd = global.rfd, .events = POLLIN, .revents = 0};
+    if (poll(&tty, 1, escape_sequence_wait_ms) <= 0) return TB_OK;
+    std::array<char, TB_OPT_READ_BUF> buffer{};
+    const ssize_t read_size = read(global.rfd, buffer.data(), buffer.size());
+    if (read_size <= 0) return TB_OK;
+
+    bytebuf_nputs(&global.in, "\x1b", 1);
+    bytebuf_nputs(&global.in, buffer.data(), static_cast<std::size_t>(read_size));
+    *event = {};
+    const int extracted = extract_event(event);
+    return extracted == TB_OK ? TB_OK : TB_ERR_NO_EVENT;
+}
 
 }  // namespace microcodex::terminal

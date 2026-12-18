@@ -2181,7 +2181,8 @@ std::expected<void, std::string> runInteractive(CodexApiConfig config, const Sla
         }
 
         tb_event event{};
-        const int polled = tb_peek_event(&event, turn.valid() ? animation_frame_milliseconds : idle_poll_milliseconds);
+        const int polled = microcodex::terminal::peekEvent(
+            &event, turn.valid() ? animation_frame_milliseconds : idle_poll_milliseconds);
         if (polled == TB_OK) {
             handleEvent(state, api, turn, commands, event);
         } else if (polled == TB_ERR_NO_EVENT && turn.valid()) {
