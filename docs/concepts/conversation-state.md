@@ -187,14 +187,15 @@ The result is the same `input_items_` and `completed_turns_` the previous
 process had after its last saved turn. `/rewind` uses the same path: it
 appends a `rewind` record and runs `resume()` again, which brings back, word
 for word, turns that compaction had replaced with a summary. `/fork` does the
-same in a copy: `ConversationFile::fork()` writes a new file with the
-original's records and a `rewind` record, and `CodexApi` resumes from it.
+same in a copy: `ConversationFile::fork()` writes a new file with every record
+of the original, and `CodexApi` appends the `rewind` record there instead.
 
 ### Workspace snapshots
 
 Before a turn's first request, `CodexApi` calls `captureWorkspaceSnapshot()`
-(`workspace-snapshot.cpp`). In a git work tree it copies the index to a
-temporary file, stages every file into that copy with `git add --all`, writes
+(`workspace-snapshot.cpp`). When the working directory or a parent holds a
+`.git` entry, it asks git for the git directory, copies the index to a
+temporary file there, stages every file into that copy with `git add --all`, writes
 it with `git write-tree` and keeps the tree alive with a reference under
 `refs/microcodex/`. The tree ID goes into the turn record when the turn is
 saved. A failed snapshot never fails the turn: the turn is saved without one.

@@ -768,6 +768,32 @@ CodexApi::CodexApi(CodexApiConfig config, CodexEventEmitter& events) : CodexApi(
     events_ = &events;
 }
 
+namespace {
+
+// A new conversation file in the working directory: empty, or with every
+// record of `source` when it is a fork.
+std::expected<ConversationFile, std::string> newConversationFile(std::string id, std::string model,
+                                                                 const ConversationFile* source) {
+    auto directory = conversationDirectory();
+    if (!directory) return std::unexpected(directory.error());
+    std::error_code error;
+    const std::filesystem::path working_directory = std::filesystem::current_path(error);
+    if (error) {
+        return std::unexpected("Could not determine the working directory: " + error.message());
+    }
+    const ConversationMetadata metadata{
+        .version = 1,
+        .id = std::move(id),
+        .created_at = currentTimestamp(),
+        .working_directory = working_directory.string(),
+        .model = std::move(model),
+    };
+    return source != nullptr ? ConversationFile::fork(*directory, metadata, *source)
+                             : ConversationFile::create(*directory, metadata);
+}
+
+}  // namespace
+
 std::expected<void, std::string> CodexApi::initializeConversation() {
     const std::lock_guard lock(turn_mutex_);
     if (conversation_initialized_) return {};
@@ -795,21 +821,7 @@ std::expected<void, std::string> CodexApi::initializeConversation() {
         return {};
     }
 
-    auto directory = conversationDirectory();
-    if (!directory) return std::unexpected(directory.error());
-    std::error_code error;
-    const std::filesystem::path working_directory = std::filesystem::current_path(error);
-    if (error) {
-        return std::unexpected("Could not determine the working directory: " + error.message());
-    }
-    const ConversationMetadata metadata{
-        .version = 1,
-        .id = session_id_,
-        .created_at = currentTimestamp(),
-        .working_directory = working_directory.string(),
-        .model = config_.model,
-    };
-    auto file = ConversationFile::create(*directory, metadata);
+    auto file = newConversationFile(session_id_, config_.model, nullptr);
     if (!file) return std::unexpected(file.error());
     conversation_file_.emplace(std::move(*file));
     conversation_initialized_ = true;
@@ -843,27 +855,9 @@ std::expected<void, std::string> restoreTurnFiles(const RewindTarget& target, co
         return std::unexpected("Turn " + std::to_string(turn) +
                                " has no workspace snapshot, so its files cannot be restored");
     }
-    std::error_code error;
-    const std::filesystem::path directory = std::filesystem::current_path(error);
-    if (error) return std::unexpected("Could not determine the working directory: " + error.message());
-    auto restored = restoreWorkspaceSnapshot(directory, target.snapshot, {});
+    auto restored = restoreWorkspaceSnapshot(target.snapshot);
     if (!restored) return std::unexpected("Could not restore files: " + restored.error());
     return {};
-}
-
-// The files as they are before a turn, so /rewind and /fork can bring them
-// back. Any failure only leaves the turn without a snapshot.
-std::string turnSnapshot(const bool enabled, const std::string_view conversation_id, const std::string_view turn_id,
-                         const std::stop_token stop_token) {
-    if (!enabled) return {};
-    std::error_code error;
-    const std::filesystem::path directory = std::filesystem::current_path(error);
-    if (error) return {};
-    auto snapshot =
-        captureWorkspaceSnapshot(directory, std::string(conversation_id) + "/" + std::string(turn_id), stop_token);
-    if (!snapshot) return {};
-    std::optional<std::string>& tree = *snapshot;
-    return tree ? std::move(*tree) : std::string{};
 }
 
 }  // namespace
@@ -892,60 +886,38 @@ std::expected<std::stop_token, std::string> CodexApi::beginOperation() {
     return active_turn_stop_->get_token();
 }
 
-std::expected<std::string, std::string> CodexApi::rewindConversation(const std::uint64_t turn,
-                                                                     const bool restore_files) {
+std::expected<std::string, std::string> CodexApi::rewindConversation(const std::uint64_t turn, const bool restore_files,
+                                                                     const bool fork) {
     const std::lock_guard lock(turn_mutex_);
-    if (turn_running_) return std::unexpected("Cannot rewind while a turn is running");
-    if (!conversation_file_) return std::unexpected("There is no saved conversation to rewind");
+    if (turn_running_) {
+        return std::unexpected(fork ? "Cannot fork while a turn is running" : "Cannot rewind while a turn is running");
+    }
+    if (!conversation_file_) {
+        return std::unexpected(fork ? "There is no saved conversation to fork"
+                                    : "There is no saved conversation to rewind");
+    }
     auto target = rewindTarget(*conversation_file_, turn);
     if (!target) return std::unexpected(target.error());
     if (restore_files) {
         auto restored = restoreTurnFiles(*target, turn);
         if (!restored) return std::unexpected(restored.error());
+    }
+
+    std::optional<ConversationFile> forked;
+    if (fork) {
+        auto file = newConversationFile(makeUuid(), config_.model, &*conversation_file_);
+        if (!file) return std::unexpected(file.error());
+        forked.emplace(std::move(*file));
     }
 
     // Append the marker, then rebuild the context exactly as a resume would,
     // which also restores turns that compaction had summarized.
-    auto rewound = conversation_file_->appendRewind(turn - 1);
+    ConversationFile& file = forked ? *forked : *conversation_file_;
+    auto rewound = file.appendRewind(turn - 1);
     if (!rewound) return std::unexpected(rewound.error());
-    auto resumed = conversation_file_->resume();
+    auto resumed = file.resume();
     if (!resumed) return std::unexpected(resumed.error());
-    ConversationFile file = std::move(*conversation_file_);
     installResumed(std::move(*resumed), std::move(file));
-    return std::move(target->message);
-}
-
-std::expected<std::string, std::string> CodexApi::forkConversation(const std::uint64_t turn, const bool restore_files) {
-    const std::lock_guard lock(turn_mutex_);
-    if (turn_running_) return std::unexpected("Cannot fork while a turn is running");
-    if (!conversation_file_) return std::unexpected("There is no saved conversation to fork");
-    auto target = rewindTarget(*conversation_file_, turn);
-    if (!target) return std::unexpected(target.error());
-
-    auto directory = conversationDirectory();
-    if (!directory) return std::unexpected(directory.error());
-    std::error_code error;
-    const std::filesystem::path working_directory = std::filesystem::current_path(error);
-    if (error) {
-        return std::unexpected("Could not determine the working directory: " + error.message());
-    }
-    if (restore_files) {
-        auto restored = restoreTurnFiles(*target, turn);
-        if (!restored) return std::unexpected(restored.error());
-    }
-
-    const ConversationMetadata metadata{
-        .version = 1,
-        .id = makeUuid(),
-        .created_at = currentTimestamp(),
-        .working_directory = working_directory.string(),
-        .model = config_.model,
-    };
-    auto file = ConversationFile::fork(*directory, metadata, *conversation_file_, turn - 1);
-    if (!file) return std::unexpected(file.error());
-    auto resumed = file->resume();
-    if (!resumed) return std::unexpected(resumed.error());
-    installResumed(std::move(*resumed), std::move(*file));
     return std::move(target->message);
 }
 
@@ -993,8 +965,11 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
                .tool_name = {},
                .text = {},
                .edit = {}});
-    const std::string snapshot =
-        turnSnapshot(config_.workspace_snapshots && conversation_file_, session_id_, turn_id, *stop);
+    // The files as they are before the turn, so /rewind and /fork can bring
+    // them back. A failed snapshot only leaves the turn without one.
+    const std::string snapshot = config_.workspace_snapshots && conversation_file_
+                                     ? captureWorkspaceSnapshot(session_id_ + "/" + turn_id, *stop)
+                                     : std::string{};
 
     compacted = compactContext(*stop, turn_start, false);
     if (!compacted) {

@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
-#include <initializer_list>
 #include <span>
 #include <string>
 #include <string_view>
@@ -75,12 +74,12 @@ public:
 
     static std::expected<ConversationFile, std::string> openReadOnly(const std::filesystem::path& path);
 
-    // Creates a conversation that starts as a copy of `source` rewound to
-    // `to_turn`: every record after the metadata is copied, then a rewind
-    // record is appended. `source` is not changed.
+    // Creates a conversation that starts as a copy of `source`: every record
+    // after the metadata is copied, so its turns are the same. `source` must
+    // have been resumed and is not changed.
     static std::expected<ConversationFile, std::string> fork(const std::filesystem::path& directory,
                                                              const ConversationMetadata& metadata,
-                                                             const ConversationFile& source, std::uint64_t to_turn);
+                                                             const ConversationFile& source);
 
     ConversationFile(const ConversationFile&) = delete;
     ConversationFile& operator=(const ConversationFile&) = delete;
@@ -120,7 +119,6 @@ private:
     ConversationFile(std::filesystem::path path, int descriptor, std::uint64_t file_size);
 
     std::expected<void, std::string> appendRecord(std::string_view record);
-    std::expected<void, std::string> appendBytes(std::initializer_list<std::string_view> parts);
     std::expected<void, std::string> removeUnterminatedTail(std::uint64_t record_offset);
     [[nodiscard]] std::expected<SavedTurn, std::string> readTurn(const TurnLocation& location) const;
 

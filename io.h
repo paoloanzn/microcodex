@@ -88,17 +88,34 @@ inline std::optional<std::string> readAll(const std::string& path) {
 
 enum class WriteStatus : std::uint8_t { Written, OpenFailed, WriteFailed };
 
-// Creates or truncates the file, like std::ofstream with std::ios::trunc.
-inline WriteStatus writeAll(const std::string& path, std::string_view content) {
-    const File file(path, O_WRONLY | O_CREAT | O_TRUNC);
-    if (!file) return WriteStatus::OpenFailed;
+// Writes all of `content`, retrying after EINTR. On failure errno says why.
+inline bool writeAll(const int descriptor, std::string_view content) {
     while (!content.empty()) {
-        const ssize_t count = ::write(file.get(), content.data(), content.size());
+        const ssize_t count = ::write(descriptor, content.data(), content.size());
         if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) return WriteStatus::WriteFailed;
+        if (count <= 0) return false;
         content.remove_prefix(static_cast<std::size_t>(count));
     }
-    return WriteStatus::Written;
+    return true;
+}
+
+// Creates or truncates the file, like std::ofstream with std::ios::trunc.
+inline WriteStatus writeAll(const std::string& path, const std::string_view content) {
+    const File file(path, O_WRONLY | O_CREAT | O_TRUNC);
+    if (!file) return WriteStatus::OpenFailed;
+    return writeAll(file.get(), content) ? WriteStatus::Written : WriteStatus::WriteFailed;
+}
+
+// Copies `from`, from `offset` to its end, to `descriptor` in bounded chunks.
+// Returns the number of bytes copied, or nothing when a read or write failed.
+inline std::optional<std::uint64_t> copyTo(const int descriptor, const File& from, const std::uint64_t offset) {
+    for (std::uint64_t position = offset;;) {
+        std::optional<std::string> chunk = from.readAt(position, std::size_t{64} * 1024);
+        if (!chunk) return std::nullopt;
+        if (chunk->empty()) return position - offset;
+        if (!writeAll(descriptor, *chunk)) return std::nullopt;
+        position += chunk->size();
+    }
 }
 
 // std::getline over a file with a bounded buffer: lines end at '\n', which is

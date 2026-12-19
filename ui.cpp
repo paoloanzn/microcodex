@@ -1664,7 +1664,7 @@ bool askToRestoreFiles(UiState& state, const microcodex::CodexApi& api, const st
     state.picker = microcodex::OpenPicker{
         .title = "Files",
         .options = {{.label = "Chat and files",
-                     .description = "files go back to how they were before turn " + std::to_string(turn),
+                     .description = "files go back to how they were before this turn",
                      .command = command + " files"},
                     {.label = "Chat only", .description = "files stay as they are now", .command = command + " chat"}},
         .selected = 0};
@@ -1690,8 +1690,7 @@ void rewindConversation(UiState& state, microcodex::CodexApi& api, const TurnFut
     const bool restore_files = rewind.restore_files.value_or(false);
 
     const std::optional<std::string> previous_id = api.conversationId();
-    auto text =
-        rewind.fork ? api.forkConversation(target, restore_files) : api.rewindConversation(target, restore_files);
+    auto text = api.rewindConversation(target, restore_files, rewind.fork);
     if (!text) {
         addMessage(state, EntryKind::Error, text.error());
         return;

@@ -14,7 +14,6 @@
 #include <cstring>
 #include <expected>
 #include <filesystem>
-#include <initializer_list>
 #include <optional>
 #include <span>
 #include <string>
@@ -200,19 +199,6 @@ std::string checkpointRecord(const CompactionCheckpoint& checkpoint) {
     json::appendJsonString(record, checkpoint.summary);
     record += '}';
     return record;
-}
-
-std::expected<void, std::string> writeAll(const int descriptor, const std::string_view bytes) {
-    std::size_t written = 0;
-    while (written < bytes.size()) {
-        const ssize_t count = ::write(descriptor, bytes.data() + written, bytes.size() - written);
-        if (count < 0) {
-            if (errno == EINTR) continue;
-            return std::unexpected(systemError("Could not write conversation"));
-        }
-        written += static_cast<std::size_t>(count);
-    }
-    return {};
 }
 
 // Where one record sits in the conversation file, including its newline.
@@ -447,81 +433,57 @@ std::expected<ConversationFile, std::string> ConversationFile::openReadOnly(cons
 
 std::expected<ConversationFile, std::string> ConversationFile::fork(const std::filesystem::path& directory,
                                                                     const ConversationMetadata& metadata,
-                                                                    const ConversationFile& source,
-                                                                    const std::uint64_t to_turn) {
-    if (to_turn >= source.turn_locations_.size()) {
-        return std::unexpected("Cannot fork at a turn that is not saved");
-    }
-    io::LineReader input(source.path_.string());
-    std::string first_line;
-    if (!input || !input.getline(first_line)) {
-        return std::unexpected("Could not read conversation '" + source.path_.string() + "'");
-    }
+                                                                    const ConversationFile& source) {
     const io::File reader(source.path_.string());
-    if (!reader) {
+    // The metadata line holds a few short fields, so it ends in the first chunk.
+    const std::optional<std::string> head = reader ? reader.readAt(0, std::size_t{64} * 1024) : std::nullopt;
+    const std::size_t metadata_end = head ? head->find('\n') : std::string::npos;
+    if (metadata_end == std::string::npos) {
         return std::unexpected("Could not read conversation '" + source.path_.string() + "'");
     }
     auto file = create(directory, metadata);
     if (!file) return std::unexpected(file.error());
 
-    // Only complete records are copied: the source's size excludes a tail
-    // that its own resume() removed or ignored.
-    auto copied = [&]() -> std::expected<void, std::string> {
-        constexpr std::size_t chunk_bytes = std::size_t{4} * 1024 * 1024;
-        for (std::uint64_t offset = first_line.size() + 1; offset < source.file_size_;) {
-            const auto wanted =
-                static_cast<std::size_t>(std::min<std::uint64_t>(chunk_bytes, source.file_size_ - offset));
-            std::optional<std::string> chunk = reader.readAt(offset, wanted);
-            if (!chunk || chunk->size() != wanted) {
-                return std::unexpected("Could not read conversation '" + source.path_.string() + "'");
-            }
-            auto appended = file->appendBytes({*chunk});
-            if (!appended) return appended;
-            offset += wanted;
-        }
-        auto resumed = file->resume();
-        if (!resumed) return std::unexpected(resumed.error());
-        return file->appendRewind(to_turn);
-    }();
-    if (!copied) {
-        std::error_code error;
-        std::filesystem::remove(file->path_, error);
-        return std::unexpected(copied.error());
+    // resume() removed any unterminated tail of the source, so its records
+    // end where the file ends.
+    const std::optional<std::uint64_t> bytes = io::copyTo(file->descriptor_, reader, metadata_end + 1);
+    if (!bytes || ::fsync(file->descriptor_) != 0) {
+        const std::string error = systemError("Could not fork conversation");
+        std::error_code ignored;
+        std::filesystem::remove(file->path_, ignored);
+        return std::unexpected(error);
     }
+    // The turns sit where they did in the source, after a metadata record of
+    // another length.
+    const std::uint64_t start = file->file_size_;
+    file->file_size_ += *bytes;
+    file->turn_locations_ = source.turn_locations_;
+    for (TurnLocation& location : file->turn_locations_) location.offset = location.offset - (metadata_end + 1) + start;
     return file;
 }
 
 std::expected<void, std::string> ConversationFile::appendRecord(const std::string_view record) {
-    if (record.empty() || record.size() > maximum_record_bytes) {
-        return std::unexpected("Conversation record has an invalid size");
-    }
-    return appendBytes({record, "\n"});
-}
-
-std::expected<void, std::string> ConversationFile::appendBytes(const std::initializer_list<std::string_view> parts) {
     if (descriptor_ < 0) {
         return std::unexpected("Conversation is not open for writing");
     }
-    std::expected<void, std::string> written;
-    std::uint64_t size = 0;
-    for (const std::string_view part : parts) {
-        if (written) written = writeAll(descriptor_, part);
-        size += part.size();
+    if (record.empty() || record.size() > maximum_record_bytes) {
+        return std::unexpected("Conversation record has an invalid size");
     }
-    if (!written) {
+    const char* failed = nullptr;
+    if (!io::writeAll(descriptor_, record) || !io::writeAll(descriptor_, "\n")) {
+        failed = "Could not write conversation";
+    } else if (::fsync(descriptor_) != 0) {
+        failed = "Could not sync conversation";
+    }
+    if (failed != nullptr) {
         // A failed record is never allowed to become part of a later resume.
         // Best-effort truncation restores the last known durable boundary.
-        [[maybe_unused]] const int truncated = ::ftruncate(descriptor_, static_cast<off_t>(file_size_));
-        ::close(std::exchange(descriptor_, -1));
-        return written;
-    }
-    if (::fsync(descriptor_) != 0) {
-        const std::string error = systemError("Could not sync conversation");
+        const std::string error = systemError(failed);
         [[maybe_unused]] const int truncated = ::ftruncate(descriptor_, static_cast<off_t>(file_size_));
         ::close(std::exchange(descriptor_, -1));
         return std::unexpected(error);
     }
-    file_size_ += size;
+    file_size_ += record.size() + 1;
     return {};
 }
 
