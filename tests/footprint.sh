@@ -210,18 +210,6 @@ check "Executable (stripped)" kib "$max_binary_bytes" \
     "$([ -n "$base_binary" ] && wc -c <"$base_binary" | tr -d ' ')" \
     "$(wc -c <"$binary" | tr -d ' ')"
 
-# Peak RSS counts the executable's pages that are mapped in, and a fault maps in
-# the pages around it only when they are already cached, so one build measures
-# up to 0.1 MiB apart depending on how much of its file the system has cached.
-# Fresh copies start both builds fully cached, so they compare like with like.
-mkdir "$work/measured" || exit 1
-cp "$binary" "$work/measured/head" || exit 1
-binary=$work/measured/head
-if [ -n "$base_binary" ]; then
-    cp "$base_binary" "$work/measured/base" || exit 1
-    base_binary=$work/measured/base
-fi
-
 while IFS='|' read -r scenario prompt; do
     printf 'Measuring %s...\n' "$scenario" >&2
     current=$(measure_peak_rss "$binary" "$repo/tests/mock-server.rb" "$scenario" "$prompt") || exit 1
