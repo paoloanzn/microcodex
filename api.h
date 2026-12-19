@@ -142,12 +142,10 @@ public:
     // Drops turn `turn` and every later turn, so the next message becomes
     // turn `turn` again. Returns that turn's user message for editing. With
     // `restore_files`, the files first go back to the turn's workspace
-    // snapshot. Rejected while a turn is running.
-    std::expected<std::string, std::string> rewindConversation(std::uint64_t turn, bool restore_files);
-
-    // Like rewindConversation(), but in a new conversation that starts as a
-    // copy of this one. This one stays as it is, so it can still be resumed.
-    std::expected<std::string, std::string> forkConversation(std::uint64_t turn, bool restore_files);
+    // snapshot. With `fork`, this happens in a new conversation that starts
+    // as a copy of this one, which stays as it is and can still be resumed.
+    // Rejected while a turn is running.
+    std::expected<std::string, std::string> rewindConversation(std::uint64_t turn, bool restore_files, bool fork);
 
     // Interrupts an active turn or manual compaction.
     void interrupt() noexcept;

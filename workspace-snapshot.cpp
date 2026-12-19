@@ -3,12 +3,13 @@
 
 #include "workspace-snapshot.h"
 
+#include <fcntl.h>
 #include <unistd.h>
 
-#include <atomic>
-#include <cstddef>
+#include <algorithm>
 #include <expected>
 #include <filesystem>
+#include <initializer_list>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include "bash.h"
+#include "io.h"
 
 namespace microcodex {
 
@@ -27,62 +29,38 @@ namespace {
 // real index's lock just to refresh it.
 constexpr std::string_view no_optional_locks = "GIT_OPTIONAL_LOCKS=0";
 
-struct GitWorkTree {
-    std::filesystem::path top_level;
-    std::filesystem::path git_directory;
-};
-
-std::string_view trimNewline(std::string_view text) {
-    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.remove_suffix(1);
-    return text;
-}
-
-// Runs git in `directory` and returns its standard output. A non-zero exit
-// is an error that quotes git's first line of standard error.
-std::expected<std::string, std::string> git(const std::filesystem::path& directory, std::vector<std::string> arguments,
+// Runs git in the working directory and returns its standard output. A
+// non-zero exit is an error: git's first line of standard error, which names
+// the problem, such as "error: Entry 'notes.txt' not uptodate. Cannot merge.".
+// Every command used here works on the whole work tree from any directory
+// in it.
+std::expected<std::string, std::string> git(const std::initializer_list<std::string_view> arguments,
                                             std::string variable, const std::stop_token stop_token) {
-    arguments.insert(arguments.begin(), {"git", "-C", directory.string()});
-    auto result = runProgram(arguments, std::move(variable), stop_token);
+    std::vector<std::string> command{"git"};
+    for (const std::string_view argument : arguments) command.emplace_back(argument);
+    auto result = runProgram(command, std::move(variable), stop_token);
     if (!result) return std::unexpected(result.error());
     if (result->error_code != 0) {
-        const std::string_view errors = trimNewline(result->errors);
-        return std::unexpected("git " + arguments[3] + " failed" +
-                               (errors.empty() ? "" : ": " + std::string(errors.substr(0, errors.find('\n')))));
+        result->errors.resize(std::min(result->errors.find('\n'), result->errors.size()));
+        return std::unexpected(std::move(result->errors));
     }
     return std::move(result->output);
 }
 
-// Whether `directory` or a parent holds a .git directory or file. Checked
-// before starting git, so a turn outside a repository runs no process.
-bool hasGitEntry(const std::filesystem::path& directory) {
+// The git directory of the work tree around the working directory, or
+// nothing when there is none or git cannot run. A turn outside a repository
+// starts no process: git runs only when a .git entry is found above.
+std::optional<std::string> gitDirectory(const std::stop_token stop_token) {
     std::error_code error;
-    for (std::filesystem::path path = directory;; path = path.parent_path()) {
-        if (std::filesystem::exists(path / ".git", error)) return true;
-        if (path == path.parent_path()) return false;
+    std::string directory = std::filesystem::current_path(error).native();
+    while (::access((directory + "/.git").c_str(), F_OK) != 0) {
+        if (directory.size() <= 1) return std::nullopt;
+        directory.resize(directory.rfind('/'));
     }
-}
-
-// The work tree that contains `directory`, or nothing when there is none or
-// git cannot run.
-std::expected<std::optional<GitWorkTree>, std::string> findWorkTree(const std::filesystem::path& directory,
-                                                                    const std::stop_token stop_token) {
-    if (!hasGitEntry(directory)) return std::optional<GitWorkTree>{};
-    auto output = git(directory, {"rev-parse", "--is-inside-work-tree", "--show-toplevel", "--absolute-git-dir"},
-                      std::string(no_optional_locks), stop_token);
-    if (!output) {
-        if (stop_token.stop_requested()) return std::unexpected(output.error());
-        return std::optional<GitWorkTree>{};
-    }
-    // One line per option, in the order they were given.
-    std::string_view lines = trimNewline(*output);
-    std::vector<std::string_view> values;
-    while (!lines.empty()) {
-        const std::size_t end = lines.find('\n');
-        values.push_back(lines.substr(0, end));
-        lines = end == std::string_view::npos ? std::string_view{} : lines.substr(end + 1);
-    }
-    if (values.size() != 3 || values[0] != "true") return std::optional<GitWorkTree>{};
-    return std::optional<GitWorkTree>{GitWorkTree{.top_level = values[1], .git_directory = values[2]}};
+    auto output =
+        git({"rev-parse", "--is-inside-work-tree", "--absolute-git-dir"}, std::string(no_optional_locks), stop_token);
+    if (!output || !output->starts_with("true\n") || !output->ends_with('\n')) return std::nullopt;
+    return output->substr(5, output->size() - 6);
 }
 
 // A private index in the git directory, removed on destruction, so the
@@ -90,80 +68,60 @@ std::expected<std::optional<GitWorkTree>, std::string> findWorkTree(const std::f
 // index, which lets git rehash only the files whose stat data changed.
 class TemporaryIndex {
 public:
-    explicit TemporaryIndex(const std::filesystem::path& git_directory) {
-        static std::atomic<unsigned> counter{0};
-        path_ = git_directory /
-                ("microcodex-index-" + std::to_string(::getpid()) + "-" + std::to_string(counter.fetch_add(1)));
-        std::error_code error;
-        std::filesystem::copy_file(git_directory / "index", path_, std::filesystem::copy_options::overwrite_existing,
-                                   error);
+    explicit TemporaryIndex(const std::string& git_directory)
+        : path_(git_directory + "/microcodex-index-" + std::to_string(::getpid())) {
+        if (const io::File index(git_directory + "/index"); index) {
+            const io::File copy(path_, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (copy) static_cast<void>(io::copyTo(copy.get(), index, 0));
+        }
     }
     TemporaryIndex(const TemporaryIndex&) = delete;
     TemporaryIndex& operator=(const TemporaryIndex&) = delete;
     TemporaryIndex(TemporaryIndex&&) = delete;
     TemporaryIndex& operator=(TemporaryIndex&&) = delete;
-    ~TemporaryIndex() {
-        std::error_code error;
-        std::filesystem::remove(path_, error);
+    ~TemporaryIndex() { ::unlink(path_.c_str()); }
+
+    // Stages the whole work tree into this index and writes it as a tree.
+    [[nodiscard]] std::expected<std::string, std::string> writeTree(const std::stop_token stop_token) const {
+        auto added = git({"add", "--all"}, variable(), stop_token);
+        if (!added) return std::unexpected(added.error());
+        auto tree = git({"write-tree"}, variable(), stop_token);
+        if (tree && !tree->empty()) tree->pop_back();
+        return tree;
     }
 
-    [[nodiscard]] std::string variable() const { return "GIT_INDEX_FILE=" + path_.string(); }
+    [[nodiscard]] std::string variable() const { return "GIT_INDEX_FILE=" + path_; }
 
 private:
-    std::filesystem::path path_;
+    std::string path_;
 };
-
-// Stages the whole work tree into `index` and writes it as a tree.
-std::expected<std::string, std::string> writeTree(const GitWorkTree& work_tree, const TemporaryIndex& index,
-                                                  const std::stop_token stop_token) {
-    auto added = git(work_tree.top_level, {"add", "--all"}, index.variable(), stop_token);
-    if (!added) return std::unexpected(added.error());
-    auto tree = git(work_tree.top_level, {"write-tree"}, index.variable(), stop_token);
-    if (!tree) return std::unexpected(tree.error());
-    return std::string(trimNewline(*tree));
-}
 
 }  // namespace
 
-std::expected<std::optional<std::string>, std::string> captureWorkspaceSnapshot(const std::filesystem::path& directory,
-                                                                                const std::string_view key,
-                                                                                const std::stop_token stop_token) {
-    auto found = findWorkTree(directory, stop_token);
-    if (!found) return std::unexpected(found.error());
-    const std::optional<GitWorkTree>& work_tree = *found;
-    if (!work_tree) return std::optional<std::string>{};
-
-    std::string tree;
-    {
-        const TemporaryIndex index(work_tree->git_directory);
-        auto written = writeTree(*work_tree, index, stop_token);
-        if (!written) return std::unexpected(written.error());
-        tree = std::move(*written);
+std::string captureWorkspaceSnapshot(const std::string_view key, const std::stop_token stop_token) {
+    const std::optional<std::string> git_directory = gitDirectory(stop_token);
+    if (!git_directory) return {};
+    const TemporaryIndex index(*git_directory);
+    auto tree = index.writeTree(stop_token);
+    if (!tree || !git({"update-ref", "refs/microcodex/" + std::string(key), *tree}, std::string(no_optional_locks),
+                      stop_token)) {
+        return {};
     }
-    auto referenced = git(work_tree->top_level, {"update-ref", "refs/microcodex/" + std::string(key), tree},
-                          std::string(no_optional_locks), stop_token);
-    if (!referenced) return std::unexpected(referenced.error());
-    return std::optional<std::string>{std::move(tree)};
+    return std::move(*tree);
 }
 
-std::expected<void, std::string> restoreWorkspaceSnapshot(const std::filesystem::path& directory,
-                                                          const std::string_view snapshot,
-                                                          const std::stop_token stop_token) {
-    auto found = findWorkTree(directory, stop_token);
-    if (!found) return std::unexpected(found.error());
-    const std::optional<GitWorkTree>& work_tree = *found;
-    if (!work_tree) {
+std::expected<void, std::string> restoreWorkspaceSnapshot(const std::string_view snapshot) {
+    const std::optional<std::string> git_directory = gitDirectory({});
+    if (!git_directory) {
         return std::unexpected("The working directory is not in a git work tree, so its files cannot be restored");
     }
-
-    // Capture the files as they are now, then move from that tree to the
+    // Write the files as they are now, then move from that tree to the
     // snapshot the way a checkout switches branches: only the differences are
     // written or deleted.
-    const TemporaryIndex index(work_tree->git_directory);
-    auto current = writeTree(*work_tree, index, stop_token);
+    const TemporaryIndex index(*git_directory);
+    auto current = index.writeTree({});
     if (!current) return std::unexpected(current.error());
-    auto restored = git(work_tree->top_level, {"read-tree", "-m", "-u", *current, std::string(snapshot)},
-                        index.variable(), stop_token);
+    auto restored = git({"read-tree", "-m", "-u", *current, snapshot}, index.variable(), {});
     if (!restored) return std::unexpected(restored.error());
     return {};
 }

@@ -169,16 +169,20 @@ public:
     [[nodiscard]] std::vector<CommandEffect> run(const std::string_view arguments,
                                                  const CommandSnapshot& /*snapshot*/) const override {
         if (arguments.empty()) return {microcodex::RewindConversation{.turn = {}, .restore_files = {}, .fork = fork_}};
-        const std::size_t space = arguments.find(' ');
-        const std::string_view mode = space == std::string_view::npos
-                                          ? std::string_view{}
-                                          : arguments.substr(arguments.find_first_not_of(' ', space));
-        auto turn = microcodex::json::unsignedInteger<std::uint64_t>(arguments.substr(0, space));
-        if (!turn || *turn == 0 || (space != std::string_view::npos && mode != "files" && mode != "chat")) {
-            return {microcodex::ShowError{"Usage: /" + std::string(name()) + " [turn] [files|chat]"}};
-        }
+        std::string_view turn_text = arguments;
         std::optional<bool> restore_files;
-        if (!mode.empty()) restore_files = mode == "files";
+        for (const bool files : {true, false}) {
+            const std::string_view mode = files ? " files" : " chat";
+            if (!turn_text.ends_with(mode)) continue;
+            turn_text.remove_suffix(mode.size());
+            restore_files = files;
+            break;
+        }
+        auto turn = microcodex::json::unsignedInteger<std::uint64_t>(turn_text);
+        if (!turn || *turn == 0) {
+            return {microcodex::ShowError{fork_ ? "Usage: /fork [turn] [files|chat]"
+                                                : "Usage: /rewind [turn] [files|chat]"}};
+        }
         return {microcodex::RewindConversation{.turn = turn, .restore_files = restore_files, .fork = fork_}};
     }
 
