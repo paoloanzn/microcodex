@@ -154,19 +154,36 @@ public:
     }
 };
 
+// /rewind and /fork: [turn] [files|chat], where `files` also restores the
+// files and `chat` leaves them as they are.
 class RewindCommand final : public microcodex::SlashCommand {
 public:
-    [[nodiscard]] std::string_view name() const override { return "rewind"; }
-    [[nodiscard]] std::string_view description() const override { return "Go back to an earlier message and edit it"; }
-    [[nodiscard]] std::string_view argumentHint() const override { return "[turn]"; }
+    explicit RewindCommand(const bool fork) : fork_(fork) {}
+
+    [[nodiscard]] std::string_view name() const override { return fork_ ? "fork" : "rewind"; }
+    [[nodiscard]] std::string_view description() const override {
+        return fork_ ? "Start a new conversation from an earlier message" : "Go back to an earlier message and edit it";
+    }
+    [[nodiscard]] std::string_view argumentHint() const override { return "[turn] [files|chat]"; }
 
     [[nodiscard]] std::vector<CommandEffect> run(const std::string_view arguments,
                                                  const CommandSnapshot& /*snapshot*/) const override {
-        if (arguments.empty()) return {microcodex::RewindConversation{}};
-        auto turn = microcodex::json::unsignedInteger<std::uint64_t>(arguments);
-        if (!turn || *turn == 0) return {microcodex::ShowError{"Usage: /rewind [turn]"}};
-        return {microcodex::RewindConversation{turn}};
+        if (arguments.empty()) return {microcodex::RewindConversation{.turn = {}, .restore_files = {}, .fork = fork_}};
+        const std::size_t space = arguments.find(' ');
+        const std::string_view mode = space == std::string_view::npos
+                                          ? std::string_view{}
+                                          : arguments.substr(arguments.find_first_not_of(' ', space));
+        auto turn = microcodex::json::unsignedInteger<std::uint64_t>(arguments.substr(0, space));
+        if (!turn || *turn == 0 || (space != std::string_view::npos && mode != "files" && mode != "chat")) {
+            return {microcodex::ShowError{"Usage: /" + std::string(name()) + " [turn] [files|chat]"}};
+        }
+        std::optional<bool> restore_files;
+        if (!mode.empty()) restore_files = mode == "files";
+        return {microcodex::RewindConversation{.turn = turn, .restore_files = restore_files, .fork = fork_}};
     }
+
+private:
+    bool fork_;
 };
 
 class NewCommand final : public microcodex::SlashCommand {
@@ -270,7 +287,8 @@ std::expected<SlashCommandRegistry, std::string> makeBuiltinSlashCommands() {
              std::shared_ptr<const SlashCommand>(std::make_shared<ModelCommand>()),
              std::shared_ptr<const SlashCommand>(std::make_shared<EffortCommand>()),
              std::shared_ptr<const SlashCommand>(std::make_shared<CompactCommand>()),
-             std::shared_ptr<const SlashCommand>(std::make_shared<RewindCommand>()),
+             std::shared_ptr<const SlashCommand>(std::make_shared<RewindCommand>(false)),
+             std::shared_ptr<const SlashCommand>(std::make_shared<RewindCommand>(true)),
              std::shared_ptr<const SlashCommand>(std::make_shared<NewCommand>()),
              std::shared_ptr<const SlashCommand>(std::make_shared<StatusCommand>()),
              std::shared_ptr<const SlashCommand>(std::make_shared<QuitCommand>()),

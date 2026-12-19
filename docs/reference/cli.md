@@ -203,6 +203,7 @@ there was no file.
 | `MICROCODEX_TOOL_EXECUTION_TIMEOUT_SECONDS` | `120` | Time limit for each call of a tool that has no limit of its own (see [timeouts](../concepts/tools.md#timeouts)); of the built-in tools, only `agent` has one. `0` disables it. The maximum is 31536000 (one year). |
 | `MICROCODEX_COMPACT_AT_TOKENS` | from the model catalog | Context size that triggers compaction. `0` disables automatic compaction. It also applies after `/model`. |
 | `MICROCODEX_RETAINED_CONTEXT_TOKENS` | `20480` | Token budget for the recent turns kept word for word by compaction. |
+| `MICROCODEX_WORKSPACE_SNAPSHOTS` | on | `0` turns off the [workspace snapshot](#workspace-snapshots) taken before each turn. Any other value leaves them on. |
 | `MICROCODEX_API_ENDPOINT` | `https://chatgpt.com/backend-api/codex/responses` | Responses endpoint. The model catalog is read from the same base URL, with `/responses` replaced by `/models?client_version=0.177.0`. The backend lists only the models that version supports, which includes gpt-6.3-astra and the GPT-6.2 models; any other model prints `Warning: Models API did not return metadata for 'MODEL'. Using built-in context limits.` |
 | `https_proxy`, `HTTPS_PROXY`, `http_proxy`, `no_proxy`, `NO_PROXY` | unset | An `http://` proxy for HTTPS requests (through a `CONNECT` tunnel) and for plain HTTP requests, and the comma-separated hosts, with their subdomains, that bypass it (`*` for all). The lowercase name wins. Proxies over HTTPS and proxy credentials in the URL are not supported. |
 | `SSL_CERT_FILE` | the system CA bundle | PEM file of the certificate authorities trusted for HTTPS. When set, only this file is used, and a file that cannot be read or holds no certificates is an error that names it. Without it, the first bundle with certificates among `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`, `/etc/ssl/cert.pem` and `/etc/pki/tls/cacert.pem` is used. |
@@ -281,7 +282,10 @@ command, so `/st` followed by Enter runs `/status`.
 | `/effort LEVEL` | refused | Set the effort for the following turns. `LEVEL` is one of the [effort values](#prompt-and-interactive-session). |
 | `/compact` | refused | Summarize all completed turns now, even when automatic compaction is off. The saved transcript is unchanged. |
 | `/rewind` | refused | Open a picker of recent user messages, with the newest one selected. |
-| `/rewind TURN` | refused | Drop turn `TURN` and every later turn, and put that turn's message in the composer to edit and send again. |
+| `/rewind TURN` | refused | Drop turn `TURN` and every later turn, and put that turn's message in the composer to edit and send again. When the turn has a [workspace snapshot](#workspace-snapshots), first ask whether the files go back too. |
+| `/rewind TURN files` | refused | The same, and first restore the files to how they were before turn `TURN`. |
+| `/rewind TURN chat` | refused | The same, and leave the files as they are. |
+| `/fork`, `/fork TURN [files\|chat]` | refused | Like `/rewind`, but in a new conversation that starts as a copy of this one. This conversation is left as it is and can still be resumed. |
 | `/new` | refused | Start a new conversation, like Ctrl-R. |
 | `/status` | refused | Show the model, effort, saved turns and context usage in tokens and as a percentage of the usable window. |
 | `/quit` | allowed | Quit, like Ctrl-Q. |
@@ -314,13 +318,43 @@ threshold, the notice says so, and the context is
 interrupt the summary request; the previous context stays in use if the
 request fails or is interrupted. See [context compaction](../concepts/context-compaction.md#when-compaction-runs).
 
-`/rewind` changes only the conversation: files that tools changed stay as
-they are. It appends a [`rewind` record](conversation-files.md#rewind) to the
+`/rewind` appends a [`rewind` record](conversation-files.md#rewind) to the
 conversation file, so `resume` and `show` also skip the dropped turns, which
 stay in the file. Rewinding to a turn that compaction summarized brings it
 back word for word, and the summary is dropped. The conversation keeps its
 ID, so the prompt cache stays in use. A model chosen with `/model` stays
 in use after a rewind.
+
+`/fork` writes a new conversation file: a copy of every record of this one,
+then a `rewind` record. The new conversation has its own ID, so the prompt
+cache starts over, and the UI shows the ID of the original:
+
+```text
+• Forked from conversation f96644a6-fb86-416f-8799-c8effe96549e at turn 2. Resume the original with: microcodex resume f96644a6-fb86-416f-8799-c8effe96549e
+```
+
+### Workspace snapshots
+
+When the working directory is inside a git work tree, every saved turn records
+a workspace snapshot taken just before the turn started: a git tree of every
+file that is tracked, or untracked and not ignored, as it was on disk. The
+snapshot is written with a separate index, so the index, `HEAD`, branches and
+`git status` are not changed. A reference named
+`refs/microcodex/CONVERSATION_ID/TURN_ID` keeps each tree from being removed
+by `git gc`; `git for-each-ref refs/microcodex` lists them, and
+`git update-ref -d` deletes one. Outside a git work tree, or when `git` is not
+installed, turns have no snapshot and `/rewind` only changes the conversation.
+
+`/rewind TURN files` and `/fork TURN files` make the work tree match the
+snapshot of turn `TURN`: changed files are rewritten, missing ones are
+created, and files that the snapshot does not hold are deleted. Ignored files
+and the index are left as they are. When a file cannot be restored, for
+example because an ignored file is in the way, nothing is rewound and the
+error starts with `Could not restore files:`.
+
+`MICROCODEX_WORKSPACE_SNAPSHOTS=0` turns snapshots off. Sub-agents never take
+one: they work on the files of their parent's turn, whose snapshot already
+holds them.
 
 `/status` prints, for example:
 

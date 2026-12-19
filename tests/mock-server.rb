@@ -326,6 +326,20 @@ def validate_scenario!(scenario, request_number, payload)
       assert(last_user_text(payload) == QUESTION_ANSWERS,
              "the answers were not sent as the next user message")
     end
+  when "workspace-snapshots"
+    validate_coding_tools!(payload)
+    texts = payload.fetch("input").select { |item| item["type"] == "message" }
+                   .map { |item| item.dig("content", 0, "text") }
+    expected = {
+      0 => ["Change the notes"],
+      2 => ["Change the notes"],
+      3 => ["Change the notes", "Left alone", "Write second"],
+      5 => ["Change the notes", "Left alone", "Write second"]
+    }
+    if expected.key?(request_number)
+      assert(texts == expected[request_number],
+             "workspace-snapshots request #{request_number} sent #{texts.inspect}, not #{expected[request_number].inspect}")
+    end
   when "model-resume"
     validate_coding_tools!(payload)
     assert(payload["model"] == "gpt-6.2-sol", "resume did not use the model chosen with /model")
@@ -645,6 +659,16 @@ def tool_call_response
   )
 end
 
+# The workspace-snapshots scenario changes notes.txt with the edit tool.
+def notes_call_response(new_content)
+  sse(
+    {type: "response.output_item.done",
+     item: {type: "function_call", call_id: "call_notes", name: "edit",
+            arguments: JSON.generate(path: "notes.txt", old_content: "original", new_content: new_content)}},
+    completed
+  )
+end
+
 def tool_final_response
   sse(
     {type: "response.output_item.done",
@@ -788,6 +812,15 @@ def response_for(scenario, request_number)
     else
       text = request_number == 4 ? "Third turn summary" : "Command test reply"
       [200, "OK", "text/event-stream", message_response(text, input_tokens: 120_000)]
+    end
+  when "workspace-snapshots"
+    case request_number
+    when 0 then [200, "OK", "text/event-stream", notes_call_response("changed")]
+    when 1 then [200, "OK", "text/event-stream", message_response("Notes changed")]
+    when 2 then [200, "OK", "text/event-stream", message_response("Left alone")]
+    when 3 then [200, "OK", "text/event-stream", notes_call_response("second")]
+    when 4 then [200, "OK", "text/event-stream", message_response("Second written")]
+    else [200, "OK", "text/event-stream", message_response("Forked reply")]
     end
   when "model-resume" then [200, "OK", "text/event-stream", message_response("Resumed with the new model")]
   when "http-error"
@@ -967,6 +1000,8 @@ expected_requests = if scenario == "context-error-retry"
                       2
                     elsif scenario == "slash-commands"
                       11
+                    elsif scenario == "workspace-snapshots"
+                      6
                     elsif scenario == "sub-agent"
                       5
                     elsif scenario == "tool-round-limit"

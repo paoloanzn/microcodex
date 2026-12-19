@@ -154,7 +154,9 @@ There are five record types:
 - **`conversation`**: the first line, holding the metadata (ID, creation
   time, working directory, model).
 - **`turn`**: one per terminal turn, completed or interrupted, holding that
-  turn's items verbatim. A failed turn is never written.
+  turn's items verbatim, and the ID of the git tree that holds the files as
+  they were before the turn, when there is one. A failed turn is never
+  written.
 - **`checkpoint`**: written by each compaction, holding the summary and the
   number of the first turn it did not summarize (`keep_from_turn`).
 - **`model`**: written by each model change, holding the model of the turns
@@ -184,7 +186,24 @@ record, and returns a `ResumedConversation`:
 The result is the same `input_items_` and `completed_turns_` the previous
 process had after its last saved turn. `/rewind` uses the same path: it
 appends a `rewind` record and runs `resume()` again, which brings back, word
-for word, turns that compaction had replaced with a summary. Turns before `keep_from_turn` stay in
+for word, turns that compaction had replaced with a summary. `/fork` does the
+same in a copy: `ConversationFile::fork()` writes a new file with the
+original's records and a `rewind` record, and `CodexApi` resumes from it.
+
+### Workspace snapshots
+
+Before a turn's first request, `CodexApi` calls `captureWorkspaceSnapshot()`
+(`workspace-snapshot.cpp`). In a git work tree it copies the index to a
+temporary file, stages every file into that copy with `git add --all`, writes
+it with `git write-tree` and keeps the tree alive with a reference under
+`refs/microcodex/`. The tree ID goes into the turn record when the turn is
+saved. A failed snapshot never fails the turn: the turn is saved without one.
+
+`restoreWorkspaceSnapshot()` writes the current files as a tree the same way,
+then runs `git read-tree -m -u CURRENT SNAPSHOT` on the temporary index. Like
+a branch switch, this rewrites, creates and deletes only the files that
+differ. `/rewind` and `/fork` restore the files before they change the
+conversation, so a failed restore leaves both as they were. Turns before `keep_from_turn` stay in
 the file, but are not loaded into memory.
 
 ### Reading history without loading it

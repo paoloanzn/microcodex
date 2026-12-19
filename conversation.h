@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <initializer_list>
 #include <span>
 #include <string>
 #include <string_view>
@@ -31,6 +32,8 @@ struct SavedTurn {
     std::uint64_t number;
     std::string id;
     std::vector<std::string> items;
+    // The workspace snapshot taken before the turn started, or empty.
+    std::string snapshot;
 };
 
 struct ResumedConversation {
@@ -72,6 +75,13 @@ public:
 
     static std::expected<ConversationFile, std::string> openReadOnly(const std::filesystem::path& path);
 
+    // Creates a conversation that starts as a copy of `source` rewound to
+    // `to_turn`: every record after the metadata is copied, then a rewind
+    // record is appended. `source` is not changed.
+    static std::expected<ConversationFile, std::string> fork(const std::filesystem::path& directory,
+                                                             const ConversationMetadata& metadata,
+                                                             const ConversationFile& source, std::uint64_t to_turn);
+
     ConversationFile(const ConversationFile&) = delete;
     ConversationFile& operator=(const ConversationFile&) = delete;
     ConversationFile(ConversationFile&& other) noexcept;
@@ -80,8 +90,9 @@ public:
 
     std::expected<ResumedConversation, std::string> resume();
 
+    // `snapshot` is the workspace snapshot taken before the turn, or empty.
     std::expected<void, std::string> appendTurn(std::uint64_t number, std::string_view id,
-                                                std::span<const std::string> items);
+                                                std::span<const std::string> items, std::string_view snapshot = {});
 
     std::expected<void, std::string> appendCheckpoint(const CompactionCheckpoint& checkpoint);
 
@@ -109,6 +120,7 @@ private:
     ConversationFile(std::filesystem::path path, int descriptor, std::uint64_t file_size);
 
     std::expected<void, std::string> appendRecord(std::string_view record);
+    std::expected<void, std::string> appendBytes(std::initializer_list<std::string_view> parts);
     std::expected<void, std::string> removeUnterminatedTail(std::uint64_t record_offset);
     [[nodiscard]] std::expected<SavedTurn, std::string> readTurn(const TurnLocation& location) const;
 

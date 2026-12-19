@@ -75,6 +75,10 @@ struct CodexApiConfig {
     // compaction threshold for every model, including after setModel().
     std::optional<std::size_t> compact_at_tokens_override;
     bool persist_conversation = true;
+    // Save a workspace snapshot before each saved turn, when the working
+    // directory is in a git work tree, so /rewind and /fork can restore files.
+    // MICROCODEX_WORKSPACE_SNAPSHOTS=0 turns it off; sub-agents never take one.
+    bool workspace_snapshots = true;
     std::optional<std::filesystem::path> resume_conversation;
     std::vector<std::shared_ptr<const ToolBase>> tools;
 };
@@ -136,9 +140,14 @@ public:
     std::expected<void, std::string> compactConversation();
 
     // Drops turn `turn` and every later turn, so the next message becomes
-    // turn `turn` again. Returns that turn's user message for editing.
-    // Rejected while a turn is running.
-    std::expected<std::string, std::string> rewindConversation(std::uint64_t turn);
+    // turn `turn` again. Returns that turn's user message for editing. With
+    // `restore_files`, the files first go back to the turn's workspace
+    // snapshot. Rejected while a turn is running.
+    std::expected<std::string, std::string> rewindConversation(std::uint64_t turn, bool restore_files);
+
+    // Like rewindConversation(), but in a new conversation that starts as a
+    // copy of this one. This one stays as it is, so it can still be resumed.
+    std::expected<std::string, std::string> forkConversation(std::uint64_t turn, bool restore_files);
 
     // Interrupts an active turn or manual compaction.
     void interrupt() noexcept;
