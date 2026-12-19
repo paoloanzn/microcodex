@@ -14,6 +14,7 @@
 #include <cstring>
 #include <expected>
 #include <filesystem>
+#include <initializer_list>
 #include <optional>
 #include <span>
 #include <string>
@@ -104,10 +105,12 @@ std::expected<SavedTurn, std::string> parseTurn(const std::string_view line) {
     auto number = unsignedMember(line, "number");
     auto id = json::requiredJsonString(line, "id");
     auto items = itemArray(line);
-    if (!number || !id || !items) {
+    auto snapshot = json::jsonStringMember(line, "snapshot");
+    if (!number || !id || !items || !snapshot) {
         if (!number) return std::unexpected(number.error());
         if (!id) return std::unexpected(id.error());
-        return std::unexpected(items.error());
+        if (!items) return std::unexpected(items.error());
+        return std::unexpected(snapshot.error());
     }
     if (items->empty()) {
         return std::unexpected("Saved turn contains no response items");
@@ -116,6 +119,7 @@ std::expected<SavedTurn, std::string> parseTurn(const std::string_view line) {
         .number = *number,
         .id = std::move(*id),
         .items = std::move(*items),
+        .snapshot = snapshot->value_or(std::string{}),
     };
 }
 
@@ -161,10 +165,14 @@ std::string metadataRecord(const ConversationMetadata& metadata) {
     return record;
 }
 
-std::string turnRecord(const std::uint64_t number, const std::string_view id,
-                       const std::span<const std::string> items) {
+std::string turnRecord(const std::uint64_t number, const std::string_view id, const std::span<const std::string> items,
+                       const std::string_view snapshot) {
     std::string record = R"({"type":"turn","number":)" + std::to_string(number) + ",\"id\":";
     json::appendJsonString(record, id);
+    if (!snapshot.empty()) {
+        record += ",\"snapshot\":";
+        json::appendJsonString(record, snapshot);
+    }
     record += ",\"items\":[";
     for (std::size_t index = 0; index < items.size(); ++index) {
         if (index != 0) record += ',';
@@ -437,15 +445,69 @@ std::expected<ConversationFile, std::string> ConversationFile::openReadOnly(cons
     return ConversationFile(path, -1, size);
 }
 
-std::expected<void, std::string> ConversationFile::appendRecord(const std::string_view record) {
-    if (descriptor_ < 0) {
-        return std::unexpected("Conversation is not open for writing");
+std::expected<ConversationFile, std::string> ConversationFile::fork(const std::filesystem::path& directory,
+                                                                    const ConversationMetadata& metadata,
+                                                                    const ConversationFile& source,
+                                                                    const std::uint64_t to_turn) {
+    if (to_turn >= source.turn_locations_.size()) {
+        return std::unexpected("Cannot fork at a turn that is not saved");
     }
+    io::LineReader input(source.path_.string());
+    std::string first_line;
+    if (!input || !input.getline(first_line)) {
+        return std::unexpected("Could not read conversation '" + source.path_.string() + "'");
+    }
+    const io::File reader(source.path_.string());
+    if (!reader) {
+        return std::unexpected("Could not read conversation '" + source.path_.string() + "'");
+    }
+    auto file = create(directory, metadata);
+    if (!file) return std::unexpected(file.error());
+
+    // Only complete records are copied: the source's size excludes a tail
+    // that its own resume() removed or ignored.
+    auto copied = [&]() -> std::expected<void, std::string> {
+        constexpr std::size_t chunk_bytes = std::size_t{4} * 1024 * 1024;
+        for (std::uint64_t offset = first_line.size() + 1; offset < source.file_size_;) {
+            const auto wanted =
+                static_cast<std::size_t>(std::min<std::uint64_t>(chunk_bytes, source.file_size_ - offset));
+            std::optional<std::string> chunk = reader.readAt(offset, wanted);
+            if (!chunk || chunk->size() != wanted) {
+                return std::unexpected("Could not read conversation '" + source.path_.string() + "'");
+            }
+            auto appended = file->appendBytes({*chunk});
+            if (!appended) return appended;
+            offset += wanted;
+        }
+        auto resumed = file->resume();
+        if (!resumed) return std::unexpected(resumed.error());
+        return file->appendRewind(to_turn);
+    }();
+    if (!copied) {
+        std::error_code error;
+        std::filesystem::remove(file->path_, error);
+        return std::unexpected(copied.error());
+    }
+    return file;
+}
+
+std::expected<void, std::string> ConversationFile::appendRecord(const std::string_view record) {
     if (record.empty() || record.size() > maximum_record_bytes) {
         return std::unexpected("Conversation record has an invalid size");
     }
-    auto written = writeAll(descriptor_, record);
-    if (written) written = writeAll(descriptor_, "\n");
+    return appendBytes({record, "\n"});
+}
+
+std::expected<void, std::string> ConversationFile::appendBytes(const std::initializer_list<std::string_view> parts) {
+    if (descriptor_ < 0) {
+        return std::unexpected("Conversation is not open for writing");
+    }
+    std::expected<void, std::string> written;
+    std::uint64_t size = 0;
+    for (const std::string_view part : parts) {
+        if (written) written = writeAll(descriptor_, part);
+        size += part.size();
+    }
     if (!written) {
         // A failed record is never allowed to become part of a later resume.
         // Best-effort truncation restores the last known durable boundary.
@@ -459,12 +521,13 @@ std::expected<void, std::string> ConversationFile::appendRecord(const std::strin
         ::close(std::exchange(descriptor_, -1));
         return std::unexpected(error);
     }
-    file_size_ += record.size() + 1;
+    file_size_ += size;
     return {};
 }
 
 std::expected<void, std::string> ConversationFile::appendTurn(const std::uint64_t number, const std::string_view id,
-                                                              const std::span<const std::string> items) {
+                                                              const std::span<const std::string> items,
+                                                              const std::string_view snapshot) {
     if (number == 0 || id.empty() || items.empty()) {
         return std::unexpected("Cannot save an incomplete turn");
     }
@@ -472,7 +535,7 @@ std::expected<void, std::string> ConversationFile::appendTurn(const std::uint64_
     if (number != expected_number) {
         return std::unexpected("Conversation turns must be saved in order");
     }
-    const std::string record = turnRecord(number, id, items);
+    const std::string record = turnRecord(number, id, items, snapshot);
     const std::uint64_t offset = file_size_;
     auto appended = appendRecord(record);
     if (!appended) return appended;

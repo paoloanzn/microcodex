@@ -42,9 +42,14 @@ struct ResetConversation {};
 struct CompactConversation {};
 
 // Go back to just before turn `turn` and put its user message in the
-// composer. Without a turn the UI opens a picker of recent user messages.
+// composer. With `fork`, that happens in a new conversation and this one
+// stays as it is. Without a turn the UI opens a picker of recent user
+// messages. Without `restore_files` the UI asks whether the files go back
+// too, when the turn has a workspace snapshot.
 struct RewindConversation {
     std::optional<std::uint64_t> turn;
+    std::optional<bool> restore_files;
+    bool fork = false;
 };
 
 struct Quit {};

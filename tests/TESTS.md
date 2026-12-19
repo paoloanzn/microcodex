@@ -54,6 +54,11 @@ replayed when the user sends `continue`.
 Conversation scenarios also cover durable JSONL turns, listing and walking
 saved history, exact replay after resume, compaction checkpoints, and the
 invariant that compaction never removes the durable transcript.
+Workspace snapshot scenarios drive `/rewind` and `/fork` through the real UI
+in a scratch git repository: a rewind that restores a file the edit tool
+changed, and a chat-only fork into a new conversation file. Every other case
+runs inside this repository, so `tests/run.sh` sets
+`MICROCODEX_WORKSPACE_SNAPSHOTS=0` and only these cases turn it back on.
 Serve scenarios drive `microcodex serve` through stdin and compare its JSON
 event lines: a tool turn with edit display data, rejected commands, and an
 interrupt sent on stdin followed by a turn that continues the conversation.

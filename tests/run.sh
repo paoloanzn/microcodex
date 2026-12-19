@@ -41,6 +41,12 @@ TEST_PROJECT=$TEST_WORKDIR/project
 mkdir -p "$TEST_BIN_DIR" "$TEST_HOME" "$TEST_PROJECT" || exit 1
 ln -s "$APP" "$TEST_BIN_DIR/microcodex" || exit 1
 
+# Cases run inside this repository, so a workspace snapshot or a /rewind that
+# restores files would write to it. Cases that test snapshots turn them back
+# on in a scratch git repository.
+MICROCODEX_WORKSPACE_SNAPSHOTS=0
+export MICROCODEX_WORKSPACE_SNAPSHOTS
+
 tests_run=0
 tests_failed=0
 case_cwd=$ROOT_DIR

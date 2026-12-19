@@ -506,6 +506,11 @@ std::expected<void, std::string> applyConversationEnvironment(microcodex::CodexA
     auto retained =
         applySizeEnvironment("MICROCODEX_RETAINED_CONTEXT_TOKENS", config.compaction.retained_context_tokens);
     if (!retained) return retained;
+    // A sub-agent works on its parent's files, which the parent's turn
+    // snapshot already holds.
+    const char* snapshots = std::getenv("MICROCODEX_WORKSPACE_SNAPSHOTS");
+    config.workspace_snapshots =
+        !microcodex::isSubAgent() && (snapshots == nullptr || std::string_view(snapshots) != "0");
     return applyToolTimeoutEnvironment(config);
 }
 

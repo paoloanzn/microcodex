@@ -1629,38 +1629,69 @@ void resetConversation(UiState& state, microcodex::CodexApi& api, const TurnFutu
     state.dirty = true;
 }
 
-// Without a turn, opens a picker of recent user messages. With one, rewinds
+// Opens a picker of recent user messages; choosing one runs /rewind or /fork with its turn.
+void openTurnPicker(UiState& state, const microcodex::CodexApi& api, const bool fork) {
+    auto turns = api.readHistoryBefore(api.savedTurnCount(), std::size_t{64} * 1024);
+    microcodex::OpenPicker picker{.title = fork ? "Fork from" : "Rewind to", .options = {}, .selected = 0};
+    if (turns) {
+        for (const microcodex::SavedTurn& saved : *turns) {
+            auto message = microcodex::responseMessage(saved.items.front());
+            if (!message) continue;
+            const std::optional<microcodex::ResponseMessage>& value = *message;
+            if (!value) continue;
+            std::string label = value->text.substr(0, value->text.find('\n'));
+            picker.options.push_back({.label = std::move(label),
+                                      .description = "turn " + std::to_string(saved.number),
+                                      .command = (fork ? "/fork " : "/rewind ") + std::to_string(saved.number)});
+        }
+    }
+    if (picker.options.empty()) {
+        addMessage(state, EntryKind::Error,
+                   fork ? "There is no earlier message to fork from" : "There is no earlier message to rewind to");
+        return;
+    }
+    picker.selected = picker.options.size() - 1;
+    state.picker = std::move(picker);
+}
+
+// Asks whether the files go back too, when saved turn `turn` has a workspace
+// snapshot. Returns false when there is nothing to ask.
+bool askToRestoreFiles(UiState& state, const microcodex::CodexApi& api, const std::uint64_t turn, const bool fork) {
+    if (turn > api.savedTurnCount()) return false;
+    auto saved = api.readHistoryBefore(static_cast<std::size_t>(turn), 1);
+    if (!saved || saved->empty() || saved->back().snapshot.empty()) return false;
+    const std::string command = (fork ? "/fork " : "/rewind ") + std::to_string(turn);
+    state.picker = microcodex::OpenPicker{
+        .title = "Files",
+        .options = {{.label = "Chat and files",
+                     .description = "files go back to how they were before turn " + std::to_string(turn),
+                     .command = command + " files"},
+                    {.label = "Chat only", .description = "files stay as they are now", .command = command + " chat"}},
+        .selected = 0};
+    return true;
+}
+
+// Without a turn, opens a picker of recent user messages. With one whose
+// files can be restored, asks whether they should be. Then rewinds or forks
 // the agent, reloads the transcript and puts that message in the composer.
 void rewindConversation(UiState& state, microcodex::CodexApi& api, const TurnFuture& turn,
-                        const std::optional<std::uint64_t> target) {
+                        const microcodex::RewindConversation& rewind) {
     if (turn.valid()) {
-        addMessage(state, EntryKind::Error, "Cannot rewind while a turn is running");
+        addMessage(state, EntryKind::Error,
+                   rewind.fork ? "Cannot fork while a turn is running" : "Cannot rewind while a turn is running");
         return;
     }
-    if (!target) {
-        auto turns = api.readHistoryBefore(api.savedTurnCount(), std::size_t{64} * 1024);
-        microcodex::OpenPicker picker{.title = "Rewind to", .options = {}, .selected = 0};
-        if (turns) {
-            for (const microcodex::SavedTurn& saved : *turns) {
-                auto message = microcodex::responseMessage(saved.items.front());
-                if (!message) continue;
-                const std::optional<microcodex::ResponseMessage>& value = *message;
-                if (!value) continue;
-                std::string label = value->text.substr(0, value->text.find('\n'));
-                picker.options.push_back({.label = std::move(label),
-                                          .description = "turn " + std::to_string(saved.number),
-                                          .command = "/rewind " + std::to_string(saved.number)});
-            }
-        }
-        if (picker.options.empty()) {
-            addMessage(state, EntryKind::Error, "There is no earlier message to rewind to");
-            return;
-        }
-        picker.selected = picker.options.size() - 1;
-        state.picker = std::move(picker);
+    if (!rewind.turn) {
+        openTurnPicker(state, api, rewind.fork);
         return;
     }
-    auto text = api.rewindConversation(*target);
+    const std::uint64_t target = *rewind.turn;
+    if (!rewind.restore_files && askToRestoreFiles(state, api, target, rewind.fork)) return;
+    const bool restore_files = rewind.restore_files.value_or(false);
+
+    const std::optional<std::string> previous_id = api.conversationId();
+    auto text =
+        rewind.fork ? api.forkConversation(target, restore_files) : api.rewindConversation(target, restore_files);
     if (!text) {
         addMessage(state, EntryKind::Error, text.error());
         return;
@@ -1669,8 +1700,14 @@ void rewindConversation(UiState& state, microcodex::CodexApi& api, const TurnFut
     state.transcript_bytes = 0;
     auto loaded = loadSavedHistory(state, api);
     if (!loaded) addMessage(state, EntryKind::Error, loaded.error());
+    if (rewind.fork && previous_id) {
+        addMessage(state, EntryKind::Notice,
+                   "Forked from conversation " + *previous_id + " at turn " + std::to_string(target) +
+                       ". Resume the original with: microcodex resume " + *previous_id);
+    }
     setComposerText(state, std::move(*text));
-    state.status = "Rewound to turn " + std::to_string(*target);
+    state.status = (rewind.fork ? "Forked at turn " : "Rewound to turn ") + std::to_string(target) +
+                   (restore_files ? ", files restored" : "");
 }
 
 template <typename... Handlers>
@@ -1692,7 +1729,7 @@ void applyCommandEffect(UiState& state, microcodex::CodexApi& api, TurnFuture& t
                        }
                        startWorker(state, api, turn, std::nullopt);
                    },
-                   [&](microcodex::RewindConversation& rewind) { rewindConversation(state, api, turn, rewind.turn); },
+                   [&](microcodex::RewindConversation& rewind) { rewindConversation(state, api, turn, rewind); },
                    [&state](microcodex::Quit& /*quit*/) { state.quitting = true; },
                    [&state](microcodex::OpenPicker& picker) {
                        if (picker.options.empty()) return;

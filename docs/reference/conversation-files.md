@@ -59,6 +59,7 @@ One terminal turn: completed or interrupted. A failed turn is never written.
 | `type` | string | `"turn"`. |
 | `number` | integer | 1 for the first turn, then one more than the last turn still in effect. That is the previous turn, or the `to_turn` of a `rewind` record written after it. |
 | `id` | string | A random UUID for this turn. |
+| `snapshot` | string | Optional. The git tree ID of the [workspace snapshot](cli.md#workspace-snapshots) taken before the turn started. Missing when no snapshot was taken. |
 | `items` | array | The turn's response items, in order, exactly as they were sent or received. Never empty. |
 
 The items are the turn's user message, every item the model returned
@@ -153,7 +154,9 @@ the conversation from a new process to continue.
 
 Nothing ever rewrites or deletes earlier records. Compaction only adds a
 checkpoint, `/model` only adds a `model` record, and `/rewind` only adds a
-`rewind` record.
+`rewind` record. `/fork` leaves the file as it is: it creates a new file with
+its own `conversation` record, copies every later record into it, and adds a
+`rewind` record there.
 
 ## Damaged files
 

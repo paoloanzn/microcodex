@@ -44,6 +44,7 @@ flowchart TB
         events["event-emitter.cpp"]
         compaction["context-compaction.cpp"]
         conversation["conversation.cpp<br/>JSONL file"]
+        snapshot["workspace-snapshot.cpp<br/>git trees of the files"]
         items["response-item.cpp"]
         catalog["model-catalog.cpp"]
     end
@@ -69,7 +70,8 @@ flowchart TB
     slash --> api
     prompt & serve --> api
     agent --> sysprompt & skills & tool & impls
-    api --> events & compaction & conversation & items & tool & http
+    api --> events & compaction & conversation & items & tool & http & snapshot
+    snapshot --> impls
     impls --> safety
     catalog --> http
     oauth --> http
@@ -84,7 +86,8 @@ flowchart TB
 | `api.cpp`, `api.h` | `CodexApi`, the stateful conversation. It builds requests, parses the event stream, runs tools, decides when to compact, and saves turns. See [turn lifecycle](turn-lifecycle.md). |
 | `event-emitter.cpp` | `CodexEventEmitter`, the one-way channel from `CodexApi` to whoever displays the turn. |
 | `context-compaction.cpp` | `ContextCompactor`: the pure policy that decides what to summarize and builds the compacted context. See [context compaction](context-compaction.md). |
-| `conversation.cpp` | `ConversationFile`: append-only JSONL storage, resume and history paging. See [conversation files](../reference/conversation-files.md). |
+| `conversation.cpp` | `ConversationFile`: append-only JSONL storage, resume, forks and history paging. See [conversation files](../reference/conversation-files.md). |
+| `workspace-snapshot.cpp` | Workspace snapshots: the git trees that record the files before each turn, and restoring them for `/rewind` and `/fork`. See [workspace snapshots](conversation-state.md#workspace-snapshots). |
 | `response-item.cpp` | Builds and inspects Responses API items (messages, function calls, function call outputs). |
 | `model-catalog.cpp` | Fetches `/models` and turns a model's context window into compaction limits. |
 | `agent.cpp` | `makeCodingTools()` and `makeCodingAgentConfig()`: the six built-in tools, including the `agent` tool that starts sub-agents, `ask_user_question` for the interactive UI, and the instructions sent with every request. |
