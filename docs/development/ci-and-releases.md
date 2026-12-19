@@ -59,10 +59,7 @@ measures:
   script, against the mock server. Each scenario runs three times and the
   largest peak counts. `tests/peak-rss.c` measures it: the kernel counts the
   memory of whatever starts a process in that process's peak, so a Ruby or
-  Python wrapper would add more memory than MicroCodex itself uses. The
-  script measures fresh copies of the executables: the peak counts the
-  executable's pages that are mapped in, and how many get mapped in depends on
-  how much of the file is cached, so copies put both builds in the same state.
+  Python wrapper would add more memory than MicroCodex itself uses.
 
 The job fails when a number is over its budget. On a pull request it also
 builds the base commit and fails when a number grew by more than the allowed
