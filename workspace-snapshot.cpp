@@ -4,17 +4,16 @@
 #include "workspace-snapshot.h"
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <expected>
-#include <filesystem>
 #include <initializer_list>
 #include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -49,13 +48,18 @@ std::expected<std::string, std::string> git(const std::initializer_list<std::str
 
 // The git directory of the work tree around the working directory, or
 // nothing when there is none or git cannot run. A turn outside a repository
-// starts no process: git runs only when a .git entry is found above.
+// starts no process: git runs only when a .git entry is found above. The
+// search climbs relative paths rather than asking for the working directory,
+// which would map and unmap a page-sized buffer every turn.
 std::optional<std::string> gitDirectory(const std::stop_token stop_token) {
-    std::error_code error;
-    std::string directory = std::filesystem::current_path(error).native();
-    while (::access((directory + "/.git").c_str(), F_OK) != 0) {
-        if (directory.size() <= 1) return std::nullopt;
-        directory.resize(directory.rfind('/'));
+    std::string up;
+    while (::access((up + ".git").c_str(), F_OK) != 0) {
+        struct stat here {};
+        struct stat parent {};
+        if (::stat((up + ".").c_str(), &here) != 0 || ::stat((up + "..").c_str(), &parent) != 0 ||
+            (here.st_dev == parent.st_dev && here.st_ino == parent.st_ino))
+            return std::nullopt;
+        up += "../";
     }
     auto output =
         git({"rev-parse", "--is-inside-work-tree", "--absolute-git-dir"}, std::string(no_optional_locks), stop_token);
