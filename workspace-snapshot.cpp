@@ -52,10 +52,21 @@ std::expected<std::string, std::string> git(const std::filesystem::path& directo
     return std::move(result->output);
 }
 
+// Whether `directory` or a parent holds a .git directory or file. Checked
+// before starting git, so a turn outside a repository runs no process.
+bool hasGitEntry(const std::filesystem::path& directory) {
+    std::error_code error;
+    for (std::filesystem::path path = directory;; path = path.parent_path()) {
+        if (std::filesystem::exists(path / ".git", error)) return true;
+        if (path == path.parent_path()) return false;
+    }
+}
+
 // The work tree that contains `directory`, or nothing when there is none or
 // git cannot run.
 std::expected<std::optional<GitWorkTree>, std::string> findWorkTree(const std::filesystem::path& directory,
                                                                     const std::stop_token stop_token) {
+    if (!hasGitEntry(directory)) return std::optional<GitWorkTree>{};
     auto output = git(directory, {"rev-parse", "--is-inside-work-tree", "--show-toplevel", "--absolute-git-dir"},
                       std::string(no_optional_locks), stop_token);
     if (!output) {
