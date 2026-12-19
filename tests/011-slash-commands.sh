@@ -84,8 +84,10 @@ STDERR
 # records, then the rewind to turn 1.
 fork_file=$(grep -c '"type":"rewind"' "$snapshot_home"/conversations/*.jsonl | sed -n 's/:2$//p')
 [ -f "$fork_file" ] || exit 1
-original_file=$(ls "$snapshot_home"/conversations/*.jsonl | grep -v "$fork_file")
-[ -f "$original_file" ] || exit 1
+for original_file in "$snapshot_home"/conversations/*.jsonl; do
+    [ "$original_file" != "$fork_file" ] && break
+done
+[ -f "$original_file" ] && [ "$original_file" != "$fork_file" ] || exit 1
 
 expect_process "T11.7: every turn records a snapshot, and the fork copies the original's records" 0 \
     "$RUBY" -rjson -e 'ARGV.each { |path| puts File.readlines(path).map { |line| record = JSON.parse(line); record.fetch("type") + (record.key?("snapshot") ? "+snapshot" : "") }.join(" ") }' \
@@ -95,6 +97,7 @@ conversation turn+snapshot rewind turn+snapshot turn+snapshot rewind turn+snapsh
 STDOUT
 STDERR
 
+# shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
 expect_process "T11.8: show prints the fork, and the original keeps its last turn" 0 \
     env CODEX_HOME="$snapshot_home" PATH="$TEST_BIN_DIR:$PATH" sh -c 'microcodex show "$1" && microcodex show "$2"' sh \
         "$(basename "$fork_file" .jsonl)" "$(basename "$original_file" .jsonl)" <<'STDOUT' 3<<'STDERR'
