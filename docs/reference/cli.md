@@ -263,6 +263,7 @@ The footer shows the most common keys. All of them:
 | Ctrl-U, Ctrl-K | Delete to the start or the end of the message. |
 | Page Up, Page Down | Scroll the transcript by one screen. |
 | Mouse wheel | Scroll the transcript by three rows. |
+| Mouse drag | Select transcript text and copy it to the clipboard. Hold Shift (Option on macOS) for the terminal's own selection. |
 
 Large pastes appear as a `[Pasted Content N chars]` label; see
 [terminal UI](../concepts/terminal-ui.md#input).

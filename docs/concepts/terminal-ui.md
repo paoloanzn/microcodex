@@ -18,7 +18,7 @@ pattern known as a state reducer (or event/reducer architecture).
   offset, and a `dirty` flag that says the screen is out of date.
 - **Events**: there are two sources. The agent produces `CodexEvent`s (text
   arrived, a tool started, the turn ended). The terminal produces `tb_event`s
-  (a key, a mouse wheel step, a resize).
+  (a key, a mouse wheel step or drag, a resize).
 - **Reducers**: each kind of event has one function that takes the state and
   a single event, and updates the state. `applyEvent(UiState&, const CodexEvent&)`
   handles agent events. `handleEvent(UiState&, …, const tb_event&)` handles
@@ -206,6 +206,33 @@ format characters, is not shown as typed text. The composer shows a label,
 such as `[Pasted Content 1200 chars]`, and the real text is kept in
 `Composer::pending_pastes_`. The label is edited as one unit: erasing any part
 of it removes the whole paste. `Composer::message()` replaces each label with its text on submission.
+
+### Selecting and copying text
+
+The UI turns on mouse reporting so the wheel can scroll the transcript. That
+also stops the terminal from selecting text itself, so the UI does it:
+dragging with the left button highlights transcript text, and letting go
+copies it. The selection stays highlighted until the next click, key or
+resize. Dragging onto the top row or into the composer scrolls the
+transcript by a line, so a selection can be longer than the screen.
+
+`UiState::selection` stores both ends as a transcript line and a display
+column, not as screen cells. Lines are numbered from the top of the wrapped
+transcript, so the selection stays on the same text while new output streams
+in below it or the view scrolls. `render()` records which lines it drew in
+`UiState::transcript_view`, which maps a mouse cell back to a line.
+
+`copyToClipboard()` copies two ways at once:
+
+- It sends the OSC 52 escape (`ESC ] 52 ; c ; base64 BEL`), which asks the
+  terminal to set the clipboard. This also works over SSH. Most current
+  terminals support it; some, such as GNOME Terminal, do not, and tmux
+  passes it on only with `set-clipboard on`.
+- It pipes the text to the first of `pbcopy`, `wl-copy`, `xclip` or `xsel`
+  that is installed and usable, for terminals without OSC 52.
+
+Most terminals still do their own selection when Shift is held while
+dragging (Option on macOS).
 
 ## Slash commands
 
