@@ -2,6 +2,12 @@
 # on Linux and macOS. Runs on every push and pull request; the release
 # workflow also calls it, so release artifacts are only published when CI
 # passes on the released commit.
+#
+# Compiles go through ccache, and the lint skips sources whose input it has
+# already found clean (LINT_CACHE in the Makefile). Both caches are kept between
+# runs with actions/cache, keyed by content, so a cached result is the same as
+# a fresh one. The release workflow, which passes inputs.ref, starts with no
+# cache.
 name: CI
 
 on:
@@ -24,6 +30,12 @@ env:
   ZIG_VERSION: 0.14.1
   ZIG_SHA256_X86_64: 24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c
   ZIG_SHA256_AARCH64: f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b
+  # The ccache release for macOS runners (a universal binary) and the SHA-256
+  # of its archive from https://github.com/ccache/ccache/releases. Linux jobs
+  # use Debian's ccache package.
+  CCACHE_VERSION: 4.11.3
+  CCACHE_SHA256_DARWIN: 6f187a79fc57864d900aff28f9c3f93d020ed7a849be2f2ead6799959ccf30b0
+  CCACHE_MAXSIZE: 500M
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || inputs.ref || github.ref }}
@@ -47,10 +59,16 @@ jobs:
       - name: Check formatting
         run: make format-check CLANG_FORMAT=clang-format-18
 
+  # clang-tidy takes most of a minute per source, so the sources are split over
+  # several jobs. LINT_SHARD deals them out, so new sources need no change here.
   lint:
-    name: Lint (clang-tidy, -Werror)
+    name: Lint (clang-tidy, -Werror) ${{ matrix.shard }}/${{ strategy.job-total }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Check out source and dependencies
         uses: actions/checkout@v6
@@ -65,8 +83,18 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang-tidy-19
 
+      - name: Restore lint results
+        if: inputs.ref == ''
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/microcodex-lint
+          key: lint-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: lint-${{ matrix.shard }}-
+
       - name: Lint with clang-tidy
-        run: make --jobs 4 lint CLANG_TIDY=clang-tidy-19
+        run: >-
+          make --jobs "$(nproc)" lint CLANG_TIDY=clang-tidy-19
+          LINT_SHARD=${{ matrix.shard }}/${{ strategy.job-total }} LINT_CACHE="$HOME/.cache/microcodex-lint"
 
   scripts:
     name: Lint scripts
@@ -95,8 +123,11 @@ jobs:
           done
           exit "$status"
 
+  # Each architecture is verified twice, in parallel: the development build
+  # (`make all`) and the static release executable (`make static`), which is
+  # the one packaged.
   linux-build-and-test:
-    name: Verify ${{ matrix.target }}
+    name: Verify ${{ matrix.target }} (${{ matrix.build }})
     runs-on: ${{ matrix.os }}
     container: debian:12
     timeout-minutes: 20
@@ -107,9 +138,19 @@ jobs:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             architecture: x86_64
+            build: development
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            architecture: x86_64
+            build: release
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             architecture: aarch64
+            build: development
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            architecture: aarch64
+            build: release
 
     steps:
       - name: Install build dependencies
@@ -118,14 +159,24 @@ jobs:
           apt-get install --yes --no-install-recommends \
             build-essential \
             ca-certificates \
+            ccache \
             curl \
             git \
             ruby \
             xz-utils
 
+      - name: Restore the zig download
+        if: matrix.build == 'release' && inputs.ref == ''
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/zig-download
+          key: zig-download-${{ env.ZIG_VERSION }}-${{ matrix.architecture }}
+
       # `make static` builds the Linux release executable with the clang that
-      # ships with zig. The download is checked against the pinned checksum.
+      # ships with zig. The download, new or cached, is checked against the
+      # pinned checksum.
       - name: Install zig
+        if: matrix.build == 'release'
         shell: bash
         run: |
           set -euo pipefail
@@ -135,10 +186,34 @@ jobs:
             *) echo "No zig checksum for $(uname -m)" >&2; exit 1 ;;
           esac
           name="zig-$(uname -m)-linux-${ZIG_VERSION}"
-          curl -fsSL --retry 3 "https://ziglang.org/download/${ZIG_VERSION}/${name}.tar.xz" -o /tmp/zig.tar.xz
-          printf '%s  /tmp/zig.tar.xz\n' "${checksum}" | sha256sum --check --quiet
-          tar -C /opt -xJf /tmp/zig.tar.xz
+          archive="$HOME/.cache/zig-download/${name}.tar.xz"
+          if [ ! -f "$archive" ]; then
+            mkdir -p "$(dirname "$archive")"
+            curl -fsSL --retry 3 "https://ziglang.org/download/${ZIG_VERSION}/${name}.tar.xz" -o "$archive"
+          fi
+          printf '%s  %s\n' "${checksum}" "$archive" | sha256sum --check --quiet
+          tar -C /opt -xJf "$archive"
           printf '/opt/%s\n' "${name}" >> "$GITHUB_PATH"
+
+      # ccache stands in for gcc, g++ and zig through the links in its
+      # directory, which comes first in PATH.
+      - name: Set up ccache
+        shell: bash
+        run: |
+          set -euo pipefail
+          ln -sf ../../bin/ccache /usr/lib/ccache/zig
+          printf '%s\n' /usr/lib/ccache >> "$GITHUB_PATH"
+          printf 'CCACHE_DIR=%s\n' "$HOME/.cache/ccache" >> "$GITHUB_ENV"
+
+      - name: Restore compiler cache
+        if: inputs.ref == ''
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/ccache
+            ~/.cache/zig
+          key: ccache-linux-${{ matrix.architecture }}-${{ matrix.build }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-linux-${{ matrix.architecture }}-${{ matrix.build }}-
 
       - name: Check out source and dependencies
         uses: actions/checkout@v6
@@ -162,20 +237,25 @@ jobs:
           ./install.sh --help >/dev/null
 
       - name: Build
-        run: make --jobs 3 all WERROR=1
+        if: matrix.build == 'development'
+        run: make --jobs "$(nproc)" all WERROR=1
 
       - name: Test
+        if: matrix.build == 'development'
         run: make test
 
       - name: Build release executable
-        run: make --jobs 3 static WERROR=1
+        if: matrix.build == 'release'
+        run: make --jobs "$(nproc)" static WERROR=1
 
       - name: Test release executable
+        if: matrix.build == 'release'
         run: make test-static
 
       # The release executable must load no shared library, so it runs on any
       # Linux distribution, whatever its C library.
       - name: Verify release executable is static
+        if: matrix.build == 'release'
         shell: bash
         run: |
           set -euo pipefail
@@ -187,6 +267,7 @@ jobs:
           build/static/microcodex --help >/dev/null
 
       - name: Package release artifact
+        if: matrix.build == 'release'
         env:
           TARGET: ${{ matrix.target }}
         shell: bash
@@ -202,6 +283,7 @@ jobs:
           (cd dist && sha256sum "${archive}" > "${archive}.sha256")
 
       - name: Upload build artifact
+        if: matrix.build == 'release'
         uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}
@@ -211,6 +293,9 @@ jobs:
             dist/microcodex-${{ matrix.target }}.sha256
           if-no-files-found: error
           retention-days: 7
+
+      - name: Show compiler cache statistics
+        run: ccache --show-stats
 
   # Fails when the executable or a session's peak memory goes over the budgets
   # at the top of tests/footprint.sh, or, on a pull request, grows too much
@@ -230,6 +315,7 @@ jobs:
           apt-get install --yes --no-install-recommends \
             build-essential \
             ca-certificates \
+            ccache \
             curl \
             git \
             libcurl4-openssl-dev \
@@ -237,8 +323,16 @@ jobs:
             ruby \
             xz-utils
 
+      - name: Restore the zig download
+        if: inputs.ref == ''
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/zig-download
+          key: zig-download-${{ env.ZIG_VERSION }}-x86_64
+
       # `make static` builds the Linux release executable with the clang that
-      # ships with zig. The download is checked against the pinned checksum.
+      # ships with zig. The download, new or cached, is checked against the
+      # pinned checksum.
       - name: Install zig
         shell: bash
         run: |
@@ -249,10 +343,35 @@ jobs:
             *) echo "No zig checksum for $(uname -m)" >&2; exit 1 ;;
           esac
           name="zig-$(uname -m)-linux-${ZIG_VERSION}"
-          curl -fsSL --retry 3 "https://ziglang.org/download/${ZIG_VERSION}/${name}.tar.xz" -o /tmp/zig.tar.xz
-          printf '%s  /tmp/zig.tar.xz\n' "${checksum}" | sha256sum --check --quiet
-          tar -C /opt -xJf /tmp/zig.tar.xz
+          archive="$HOME/.cache/zig-download/${name}.tar.xz"
+          if [ ! -f "$archive" ]; then
+            mkdir -p "$(dirname "$archive")"
+            curl -fsSL --retry 3 "https://ziglang.org/download/${ZIG_VERSION}/${name}.tar.xz" -o "$archive"
+          fi
+          printf '%s  %s\n' "${checksum}" "$archive" | sha256sum --check --quiet
+          tar -C /opt -xJf "$archive"
           printf '/opt/%s\n' "${name}" >> "$GITHUB_PATH"
+
+      # ccache stands in for gcc, g++ and zig through the links in its
+      # directory, which comes first in PATH. It also serves the build of the
+      # pull request's base commit, which shares most of its sources.
+      - name: Set up ccache
+        shell: bash
+        run: |
+          set -euo pipefail
+          ln -sf ../../bin/ccache /usr/lib/ccache/zig
+          printf '%s\n' /usr/lib/ccache >> "$GITHUB_PATH"
+          printf 'CCACHE_DIR=%s\n' "$HOME/.cache/ccache" >> "$GITHUB_ENV"
+
+      - name: Restore compiler cache
+        if: inputs.ref == ''
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/ccache
+            ~/.cache/zig
+          key: ccache-footprint-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-footprint-
 
       # The full history is needed to build the pull request's base commit.
       - name: Check out source and dependencies
@@ -272,7 +391,7 @@ jobs:
       - name: Check footprint
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: make --jobs 3 footprint FOOTPRINT_BASE="$BASE_SHA" FOOTPRINT_REPORT=build/footprint.md
+        run: make --jobs "$(nproc)" footprint FOOTPRINT_BASE="$BASE_SHA" FOOTPRINT_REPORT=build/footprint.md
 
       - name: Add the report to the run summary
         if: always() && hashFiles('build/footprint.md') != ''
@@ -294,6 +413,10 @@ jobs:
             build/footprint-pr
           if-no-files-found: error
           retention-days: 7
+
+      - name: Show compiler cache statistics
+        if: always()
+        run: ccache --show-stats
 
   macos-build-and-test:
     name: Verify ${{ matrix.target }}
@@ -329,6 +452,36 @@ jobs:
         with:
           ruby-version: "3.3"
 
+      # ccache stands in for clang and clang++ through links in its directory,
+      # which comes first in PATH. /usr/bin/clang++ is a shim that stays the
+      # same across Xcode updates, so cached results are tied to the version
+      # the compiler reports instead.
+      - name: Set up ccache
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/ccache.tar.gz"
+          curl -fsSL --retry 3 \
+            "https://github.com/ccache/ccache/releases/download/v${CCACHE_VERSION}/ccache-${CCACHE_VERSION}-darwin.tar.gz" \
+            -o "$archive"
+          printf '%s  %s\n' "${CCACHE_SHA256_DARWIN}" "$archive" | shasum -a 256 --check --status
+          directory="$RUNNER_TEMP/ccache"
+          mkdir -p "$directory"
+          tar -xzf "$archive" -C "$directory" --strip-components 1 "ccache-${CCACHE_VERSION}-darwin/ccache"
+          ln -s ccache "$directory/clang"
+          ln -s ccache "$directory/clang++"
+          printf '%s\n' "$directory" >> "$GITHUB_PATH"
+          printf 'CCACHE_DIR=%s\n' "$HOME/.cache/ccache" >> "$GITHUB_ENV"
+          printf 'CCACHE_COMPILERCHECK=string:%s\n' "$(clang++ --version | shasum -a 256 | cut -c1-64)" >> "$GITHUB_ENV"
+
+      - name: Restore compiler cache
+        if: inputs.ref == ''
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ matrix.target }}-
+
       - name: Verify installer
         run: |
           sh -n install.sh
@@ -336,7 +489,7 @@ jobs:
           ./install.sh --help >/dev/null
 
       - name: Build
-        run: make --jobs 3 all WERROR=1
+        run: make --jobs "$(sysctl -n hw.ncpu)" all WERROR=1
 
       - name: Test
         run: make test
@@ -374,3 +527,6 @@ jobs:
             dist/microcodex-${{ matrix.target }}.sha256
           if-no-files-found: error
           retention-days: 7
+
+      - name: Show compiler cache statistics
+        run: ccache --show-stats

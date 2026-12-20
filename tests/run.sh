@@ -21,12 +21,22 @@ if ! command -v "$RUBY" >/dev/null 2>&1; then
     exit 1
 fi
 
-printf '%s\n' "building microcodex"
-(cd "$ROOT_DIR" && make "$build_goal") || exit 1
+# With more than one test file, each file runs in its own child of this script,
+# in parallel with the others: cases in a file build on each other, but files
+# do not. MICROCODEX_TEST_CHILD_DIR is set only for those children. It names
+# the child's work directory, and the child skips the build its parent did.
+child_dir=${MICROCODEX_TEST_CHILD_DIR:-}
+
+if [ -z "$child_dir" ]; then
+    printf '%s\n' "building microcodex"
+    (cd "$ROOT_DIR" && make "$build_goal") || exit 1
+fi
 
 TEST_WORKDIR=${MICROCODEX_TEST_WORKDIR:-}
 own_workdir=0
-if [ -z "$TEST_WORKDIR" ]; then
+if [ -n "$child_dir" ]; then
+    TEST_WORKDIR=$child_dir
+elif [ -z "$TEST_WORKDIR" ]; then
     tmpbase=${TMPDIR:-/tmp}
     TEST_WORKDIR=$(mktemp -d "$tmpbase/microcodex-tests.XXXXXX") || exit 1
     own_workdir=1
@@ -57,6 +67,11 @@ cleanup() {
     if [ -n "$active_mock_pid" ]; then
         kill "$active_mock_pid" 2>/dev/null || true
         wait "$active_mock_pid" 2>/dev/null || true
+    fi
+    # A child reports to its parent, which owns the work directory.
+    if [ -n "$child_dir" ]; then
+        printf '%s %s %s\n' "$tests_run" "$tests_failed" "$status" > "$child_dir/result"
+        exit "$status"
     fi
     if [ "${MICROCODEX_TEST_KEEP:-0}" = "1" ] || [ "$own_workdir" -ne 1 ]; then
         printf 'kept test workdir: %s\n' "$TEST_WORKDIR"
@@ -206,8 +221,70 @@ for test_file in "$@"; do
         printf 'missing test file: %s\n' "$test_file" >&2
         exit 1
     fi
-    # shellcheck source=/dev/null # Each test file is checked on its own.
-    . "$test_file"
+done
+
+if [ -n "$child_dir" ] || [ "$#" -eq 1 ]; then
+    for test_file in "$@"; do
+        # shellcheck source=/dev/null # Each test file is checked on its own.
+        . "$test_file"
+    done
+    if [ -z "$child_dir" ]; then
+        printf '%s tests, %s failures\n' "$tests_run" "$tests_failed"
+    fi
+    [ "$tests_failed" -eq 0 ]
+    exit
+fi
+
+# Most cases wait on a mock server or a timeout rather than the CPU, so by
+# default twice as many files as processors run at once.
+# MICROCODEX_TEST_JOBS=N sets how many.
+jobs=${MICROCODEX_TEST_JOBS:-$(($(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2) * 2))}
+file_number=0
+for test_file in "$@"; do
+    file_number=$((file_number + 1))
+    file_dir=$TEST_WORKDIR/file-$file_number
+    mkdir -p "$file_dir" || exit 1
+    printf '%s\n' "$test_file" > "$file_dir/test-file"
+done
+# xargs only passes numbers, so paths with blanks reach the children intact.
+MICROCODEX_TEST_PARENT_DIR=$TEST_WORKDIR
+export MICROCODEX_TEST_PARENT_DIR
+# shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
+awk -v count="$file_number" 'BEGIN { for (i = 1; i <= count; i++) print i }' |
+    xargs -n 1 -P "$jobs" sh -c '
+    file_dir=$MICROCODEX_TEST_PARENT_DIR/file-$1
+    MICROCODEX_TEST_CHILD_DIR=$file_dir exec sh "$0" "$(cat "$file_dir/test-file")" \
+        > "$file_dir/output" 2>&1
+' "$script_dir/run.sh"
+
+# Prints each file's output in order, with case numbers counted across files
+# as if the files had run one after another.
+file_number=0
+for test_file in "$@"; do
+    file_number=$((file_number + 1))
+    file_dir=$TEST_WORKDIR/file-$file_number
+    awk -v offset="$tests_run" '
+        /^(not )?ok [0-9]+ - / {
+            prefix = /^not / ? "not ok " : "ok "
+            rest = substr($0, length(prefix) + 1)
+            number = rest + 0
+            printf "%s%03d%s\n", prefix, number + offset, substr(rest, index(rest, " "))
+            next
+        }
+        { print }
+    ' "$file_dir/output"
+    if ! read -r file_run file_failed file_status < "$file_dir/result" 2>/dev/null; then
+        file_run=0
+        file_failed=0
+        file_status=missing
+    fi
+    tests_run=$((tests_run + file_run))
+    tests_failed=$((tests_failed + file_failed))
+    # A file that stops early, for example on `|| exit 1`, fails the run.
+    if [ "$file_status" != 0 ] && [ "$file_failed" -eq 0 ]; then
+        printf '%s stopped with exit status %s\n' "$test_file" "$file_status"
+        tests_failed=$((tests_failed + 1))
+    fi
 done
 
 printf '%s tests, %s failures\n' "$tests_run" "$tests_failed"

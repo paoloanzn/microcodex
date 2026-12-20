@@ -116,7 +116,26 @@ DEPENDENCIES := $(OBJECTS:.o=.d)
 CLANG_TIDY   ?= clang-tidy
 CLANG_FORMAT ?= clang-format
 COMPILE_DB   := build/compile_commands.json
-LINT_STAMPS  := $(patsubst %.cpp,build/lint/%.cpp.tidy,$(CPP_SOURCES))
+TIDY_COMMAND := $(CLANG_TIDY) -p build --quiet --warnings-as-errors='*' --extra-arg=-Wno-unknown-warning-option \
+	--extra-arg=-Wnull-dereference
+
+# `make lint LINT_SHARD=K/N` lints only the Kth of N groups of sources, so CI
+# can spread the lint over N jobs. Sources are dealt out largest first, so the
+# groups take about as long as each other, and new sources join a group
+# without any change here.
+LINT_SOURCES := $(CPP_SOURCES)
+ifneq ($(LINT_SHARD),)
+LINT_SOURCES := $(shell wc -c $(CPP_SOURCES) | sort -rn | awk -v shard='$(LINT_SHARD)' \
+	'BEGIN { split(shard, part, "/") } $$2 != "total" { if (count++ % part[2] == part[1] - 1) print $$2 }')
+endif
+LINT_STAMPS  := $(patsubst %.cpp,build/lint/%.cpp.tidy,$(LINT_SOURCES))
+
+# `make lint LINT_CACHE=DIR` also skips a source when DIR records a clean lint
+# of the same input: the source and every file it includes, by content, with
+# the same clang-tidy, configuration and flags. CI keeps DIR between runs,
+# where the timestamps behind LINT_STAMPS start fresh.
+LINT_CACHE ?=
+SHA256     ?= sha256sum
 
 all: $(TARGET) $(COMPILE_DB)
 
@@ -171,9 +190,21 @@ lint: $(LINT_STAMPS)
 
 build/lint/%.cpp.tidy: %.cpp $(HEADERS) .clang-tidy $(COMPILE_DB)
 	@mkdir -p $(dir $@)
-	@echo "Linting $<"
-	@$(CLANG_TIDY) -p build --quiet --warnings-as-errors='*' --extra-arg=-Wno-unknown-warning-option --extra-arg=-Wnull-dereference $<
-	@touch $@
+	@key=; \
+	if [ -n '$(LINT_CACHE)' ]; then \
+		key=$$({ $(CLANG_TIDY) --version && cat .clang-tidy && \
+			printf '%s\n' "$(TIDY_COMMAND) $(CXX) $(CXXFLAGS)" && \
+			$(CXX) $(CXXFLAGS) -M -MT x $< | sed -e 's/^x://' -e 's/\\$$//' | tr -s ' \t' '\n\n' | \
+				grep -v '^$$' | while read -r dependency; do \
+					printf '%s\n' "$$dependency" && cat "$$dependency" || exit 1; \
+				done; \
+		} | $(SHA256) | cut -c1-64) || exit 1; \
+		if [ -f '$(LINT_CACHE)'/"$$key" ]; then echo "Lint of $< is cached"; touch $@; exit 0; fi; \
+	fi; \
+	echo "Linting $<"; \
+	$(TIDY_COMMAND) $< || exit 1; \
+	if [ -n "$$key" ]; then mkdir -p '$(LINT_CACHE)' && touch '$(LINT_CACHE)'/"$$key"; fi; \
+	touch $@
 
 format:
 	@$(CLANG_FORMAT) -i $(CPP_SOURCES) $(HEADERS)
@@ -200,8 +231,9 @@ endif
 # Checks the executable's size and a session's peak memory against the budgets
 # at the top of tests/footprint.sh. FOOTPRINT_BASE=REV also fails on too much
 # growth over REV, and FOOTPRINT_REPORT=FILE saves the Markdown report.
+# The leading + hands make's job slots to the build of the base commit.
 footprint: $(RELEASE_GOAL) build/peak-rss
-	@sh tests/footprint.sh $(if $(FOOTPRINT_BASE),--base '$(FOOTPRINT_BASE)') \
+	+@sh tests/footprint.sh $(if $(FOOTPRINT_BASE),--base '$(FOOTPRINT_BASE)') \
 		$(if $(FOOTPRINT_REPORT),--report '$(FOOTPRINT_REPORT)')
 
 # Measures peak memory for tests/footprint.sh; see tests/peak-rss.c.
