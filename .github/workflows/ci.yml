@@ -1,5 +1,6 @@
 # Format check, clang-tidy lint, script lint, and warning-free builds and tests
-# on Linux and macOS. Runs on every push and pull request; the release
+# on Linux and macOS. Runs on every pull request and on pushes to main, so a
+# pull request's commits are not verified twice; the release
 # workflow also calls it, so release artifacts are only published when CI
 # passes on the released commit.
 #
@@ -12,6 +13,7 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
   workflow_call:
