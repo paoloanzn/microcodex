@@ -142,7 +142,7 @@ expect_process "T3.9: a tool call is reported as soon as it finishes" 0 \
 Both commands finished
 STDOUT
 
-[tool bash] {"command":"sleep 1; printf slow"}
+[tool bash] {"command":"sleep 3; printf slow"}
 
 [tool bash] {"command":"printf fast"}
 [tool bash completed] {"stdout":"fast","stderr":"","exit_code":0}

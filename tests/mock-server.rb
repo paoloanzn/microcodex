@@ -741,7 +741,7 @@ def finish_order_calls_response
   sse(
     {type: "response.output_item.done",
      item: {type: "function_call", call_id: "call_slow_first", name: "bash",
-            arguments: JSON.generate(command: "sleep 1; printf slow")}},
+            arguments: JSON.generate(command: "sleep 3; printf slow")}},
     {type: "response.output_item.done",
      item: {type: "function_call", call_id: "call_fast_second", name: "bash",
             arguments: JSON.generate(command: "printf fast")}},
