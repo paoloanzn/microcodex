@@ -15,8 +15,8 @@
 # --- Budgets: the single source of truth ------------------------------------
 # Changing a budget is a product decision: change it here, in the pull request
 # that needs it, and explain why there. CI measures the x86_64 Linux release
-# build (the static executable, built on Debian 12); other platforms are
-# checked against the same numbers.
+# build (the static executable, which zig builds the same on any host); other
+# platforms are checked against the same numbers.
 max_binary_bytes=1048576 # 1 MiB: stripped build/microcodex
 max_peak_rss_kib=16384   # 16 MiB: peak RSS of one session against the mock server
 max_growth_percent=5     # with --base: largest growth over that commit, per number
@@ -136,10 +136,13 @@ measure_peak_rss() {
 # Builds REV's release executable in the worktree at base_tree and prints its
 # path: the default build on macOS and for commits from before `make static`,
 # which released it. base_tree is set by the caller, because this runs in a
-# subshell and cleanup() must see it.
+# subshell and cleanup() must see it. The worktree is needed even for a cached
+# executable, since the base runs against its own mock server.
+#
+# FOOTPRINT_BASE_CACHE=DIR keeps each base executable by commit and toolchain,
+# so a base measured before is not built again; CI keeps DIR between runs.
 build_base() {
     git -C "$repo" worktree add --quiet --detach "$base_tree" "$1" >&2 || return 1
-    git -C "$base_tree" submodule --quiet update --init --recursive >&2 || return 1
     if [ "$(uname -s)" != Darwin ] && grep -q '^static:' "$base_tree/Makefile"; then
         goal=static
         built=$base_tree/build/static/microcodex
@@ -147,9 +150,26 @@ build_base() {
         goal=build/microcodex
         built=$base_tree/build/microcodex
     fi
+    # A cached executable is copied to where the build would put it: peak RSS
+    # depends on where the measured file lives, so both commits run from the
+    # same kind of place.
+    cached=
+    if [ -n "${FOOTPRINT_BASE_CACHE:-}" ]; then
+        toolchain=$({ uname -sm; zig version; cc --version; } 2>/dev/null | cksum | cut -d' ' -f1)
+        cached=$FOOTPRINT_BASE_CACHE/$1-$toolchain/microcodex
+        if [ -x "$cached" ]; then
+            mkdir -p "$(dirname "$built")" && cp "$cached" "$built" || return 1
+            printf '%s\n' "$built"
+            return 0
+        fi
+    fi
+    git -C "$base_tree" submodule --quiet update --init --recursive >&2 || return 1
     if ! make -C "$base_tree" "$goal" >"$work/base-build.log" 2>&1; then
         cat "$work/base-build.log" >&2
         return 1
+    fi
+    if [ -n "$cached" ]; then
+        mkdir -p "$(dirname "$cached")" && cp "$built" "$cached" || return 1
     fi
     printf '%s\n' "$built"
 }

@@ -21,12 +21,23 @@ if ! command -v "$RUBY" >/dev/null 2>&1; then
     exit 1
 fi
 
-printf '%s\n' "building microcodex"
-(cd "$ROOT_DIR" && make "$build_goal") || exit 1
+# With more than one test file, each file runs in its own child of this script,
+# in parallel with the others: cases in a file build on each other, but files
+# do not. MICROCODEX_TEST_CHILD_DIR is set only for those children. It names
+# the child's work directory, and the child skips the build its parent did.
+child_dir=${MICROCODEX_TEST_CHILD_DIR:-}
+started_at=$(date +%s)
+
+if [ -z "$child_dir" ]; then
+    printf '%s\n' "building microcodex"
+    (cd "$ROOT_DIR" && make "$build_goal") || exit 1
+fi
 
 TEST_WORKDIR=${MICROCODEX_TEST_WORKDIR:-}
 own_workdir=0
-if [ -z "$TEST_WORKDIR" ]; then
+if [ -n "$child_dir" ]; then
+    TEST_WORKDIR=$child_dir
+elif [ -z "$TEST_WORKDIR" ]; then
     tmpbase=${TMPDIR:-/tmp}
     TEST_WORKDIR=$(mktemp -d "$tmpbase/microcodex-tests.XXXXXX") || exit 1
     own_workdir=1
@@ -57,6 +68,12 @@ cleanup() {
     if [ -n "$active_mock_pid" ]; then
         kill "$active_mock_pid" 2>/dev/null || true
         wait "$active_mock_pid" 2>/dev/null || true
+    fi
+    # A child reports to its parent, which owns the work directory.
+    if [ -n "$child_dir" ]; then
+        printf '%s %s %s %s\n' "$tests_run" "$tests_failed" "$status" "$(($(date +%s) - started_at))" \
+            > "$child_dir/result"
+        exit "$status"
     fi
     if [ "${MICROCODEX_TEST_KEEP:-0}" = "1" ] || [ "$own_workdir" -ne 1 ]; then
         printf 'kept test workdir: %s\n' "$TEST_WORKDIR"
@@ -206,9 +223,91 @@ for test_file in "$@"; do
         printf 'missing test file: %s\n' "$test_file" >&2
         exit 1
     fi
-    # shellcheck source=/dev/null # Each test file is checked on its own.
-    . "$test_file"
 done
+
+if [ -n "$child_dir" ] || [ "$#" -eq 1 ]; then
+    for test_file in "$@"; do
+        # shellcheck source=/dev/null # Each test file is checked on its own.
+        . "$test_file"
+    done
+    if [ -z "$child_dir" ]; then
+        printf '%s tests, %s failures\n' "$tests_run" "$tests_failed"
+    fi
+    [ "$tests_failed" -eq 0 ]
+    exit
+fi
+
+# By default as many files run at once as there are processors. More load
+# slows the UI cases on small CI machines past their mock server's deadline.
+# MICROCODEX_TEST_JOBS=N sets how many.
+jobs=${MICROCODEX_TEST_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
+
+# Each run records how long every file took. The next run starts the slowest
+# files first, and files with no record before them, so the run ends about
+# when its slowest file does.
+durations=$ROOT_DIR/build/test-durations
+file_number=0
+for test_file in "$@"; do
+    file_number=$((file_number + 1))
+    file_dir=$TEST_WORKDIR/file-$file_number
+    mkdir -p "$file_dir" || exit 1
+    printf '%s\n' "$test_file" > "$file_dir/test-file"
+    printf '%s %s\n' "$file_number" "$(basename "$test_file")"
+done > "$TEST_WORKDIR/files"
+[ -f "$durations" ] || : > "$durations"
+# xargs only passes numbers, so paths with blanks reach the children intact.
+MICROCODEX_TEST_PARENT_DIR=$TEST_WORKDIR
+export MICROCODEX_TEST_PARENT_DIR
+# shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
+awk 'FILENAME == ARGV[1] { seconds[$1] = $2; next }
+     { print ($2 in seconds ? seconds[$2] : 1000000), $1 }' "$durations" "$TEST_WORKDIR/files" |
+    sort -k1,1nr -k2,2n | cut -d' ' -f2 |
+    xargs -n 1 -P "$jobs" sh -c '
+    file_dir=$MICROCODEX_TEST_PARENT_DIR/file-$1
+    MICROCODEX_TEST_CHILD_DIR=$file_dir exec sh "$0" "$(cat "$file_dir/test-file")" \
+        > "$file_dir/output" 2>&1
+' "$script_dir/run.sh"
+
+# Prints each file's output in order, with case numbers counted across files
+# as if the files had run one after another.
+file_number=0
+for test_file in "$@"; do
+    file_number=$((file_number + 1))
+    file_dir=$TEST_WORKDIR/file-$file_number
+    awk -v offset="$tests_run" '
+        /^(not )?ok [0-9]+ - / {
+            prefix = /^not / ? "not ok " : "ok "
+            rest = substr($0, length(prefix) + 1)
+            number = rest + 0
+            printf "%s%03d%s\n", prefix, number + offset, substr(rest, index(rest, " "))
+            next
+        }
+        { print }
+    ' "$file_dir/output"
+    if ! read -r file_run file_failed file_status file_seconds < "$file_dir/result" 2>/dev/null; then
+        file_run=0
+        file_failed=0
+        file_status=missing
+        file_seconds=
+    fi
+    if [ -n "$file_seconds" ]; then
+        printf '%s %s\n' "$(basename "$test_file")" "$file_seconds" >> "$TEST_WORKDIR/durations"
+    fi
+    tests_run=$((tests_run + file_run))
+    tests_failed=$((tests_failed + file_failed))
+    # A file that stops early, for example on `|| exit 1`, fails the run.
+    if [ "$file_status" != 0 ] && [ "$file_failed" -eq 0 ]; then
+        printf '%s stopped with exit status %s\n' "$test_file" "$file_status"
+        tests_failed=$((tests_failed + 1))
+    fi
+done
+
+# Durations of files that did not run this time are kept.
+if [ -f "$TEST_WORKDIR/durations" ]; then
+    awk 'FILENAME == ARGV[1] { seconds[$1] = $2; next } !($1 in seconds) { print }
+         END { for (file in seconds) print file, seconds[file] }' \
+        "$TEST_WORKDIR/durations" "$durations" > "$durations.tmp" && mv "$durations.tmp" "$durations"
+fi
 
 printf '%s tests, %s failures\n' "$tests_run" "$tests_failed"
 [ "$tests_failed" -eq 0 ]
