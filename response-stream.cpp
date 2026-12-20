@@ -15,12 +15,18 @@
 #include <vector>
 
 #include "api.h"
+#include "concat.h"
 #include "event-emitter.h"
 #include "http.h"
 #include "json.h"
 #include "response-item.h"
+#include "size-policy.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace {
+
+using microcodex::concat;
 
 using microcodex::json::findJsonMember;
 using microcodex::json::jsonStringMember;
@@ -302,10 +308,10 @@ std::expected<void, std::string> receiveResponseHeader(const std::string_view li
 std::string responseErrorMessage(const std::string_view body, const long status) {
     std::string prefix = "Codex API returned HTTP " + std::to_string(status);
     if (const std::optional<std::string> message = nestedStringMember(body, {.outer = "error", .key = "message"})) {
-        return prefix + ": " + *message;
+        return concat({prefix, ": ", *message});
     }
     if (const std::optional<std::string> detail = optionalStringMember(body, "detail")) {
-        return prefix + ": " + *detail;
+        return concat({prefix, ": ", *detail});
     }
     return prefix;
 }
@@ -344,7 +350,7 @@ std::expected<CodexApi::ModelResponse, std::string> CodexApi::performRequest(con
         "session-id: " + session_id_,
         "thread-id: " + session_id_,
         "x-client-request-id: " + session_id_,
-        "x-codex-window-id: " + session_id_ + ":" + std::to_string(turn_number_ - 1),
+        concat({"x-codex-window-id: ", session_id_, ":", std::to_string(turn_number_ - 1)}),
     };
     if (!config_.account_id.empty()) headers.push_back("ChatGPT-Account-ID: " + config_.account_id);
     if (emit_events && !turn_state_.empty()) headers.push_back("x-codex-turn-state: " + turn_state_);
@@ -385,3 +391,5 @@ std::expected<CodexApi::ModelResponse, std::string> CodexApi::performRequest(con
 }
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

@@ -4,7 +4,7 @@
 // termbox2 is a single-header library. Its implementation must be enabled in
 // exactly one translation unit, and the header must precede system headers so
 // its POSIX feature-test macros take effect.
-#define TB_IMPL
+#define TB_OPT_LIBC_WCHAR
 #include <termbox2.h>
 
 #include <poll.h>
@@ -13,11 +13,81 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <span>
 #include <string_view>
 
 #include "terminal.h"
 
+namespace termbox {
 namespace {
+
+using WidthRange = std::array<int, 3>;
+
+// Termbox partitions Unicode into adjacent ranges. Within a 16K page,
+// an end point and one of four widths fit in a single 16-bit word.
+constexpr int page_size = 1 << 14;
+constexpr int unicode_limit = 0x110000;
+constexpr int page_count = unicode_limit / page_size;
+
+consteval auto packWidths() {
+    constexpr auto ranges = std::to_array<WidthRange>({
+#include "build/termbox-widths.h"
+    });
+    // Each page boundary splits at most one range.
+    constexpr std::size_t capacity = ranges.size() + page_count - 1;
+    static_assert(capacity <= 0xffff);
+    struct Table {
+        std::array<std::uint16_t, page_count + 1> offsets{};
+        std::array<std::uint16_t, capacity> ends{};
+    } table;
+    int next = 1;
+    std::uint16_t count = 0;
+    for (const auto& [first, last, width] : ranges) {
+        if (first != next || first > last || last >= unicode_limit || width < -1 || width > 2) return Table{};
+        while (next <= last) {
+            const int page_end = ((next / page_size) + 1) * page_size;
+            next = std::min(last + 1, page_end);
+            const int offset = (next - 1) % page_size;
+            table.ends.at(count++) = static_cast<std::uint16_t>((offset * 4) + width + 1);
+            if (next == page_end) table.offsets.at(static_cast<std::size_t>(next / page_size)) = count;
+        }
+    }
+    return table;
+}
+
+constexpr auto widths = packWidths();
+static_assert(widths.offsets.back() != 0, "Expected adjacent termbox ranges covering Unicode");
+
+int wcwidth(const std::uint32_t ch) {
+    if (ch <= 0xff) {
+        if (ch == 0) return 0;
+        return (ch >= 0x20 && ch <= 0x7e) || ch >= 0xa0 ? 1 : -1;
+    }
+    if (ch >= unicode_limit) return -1;
+    const std::size_t page = ch / page_size;
+    const std::size_t start = widths.offsets.at(page);
+    const auto ends = std::span(widths.ends).subspan(start, widths.offsets.at(page + 1) - start);
+    return static_cast<int>(*std::ranges::lower_bound(ends, (ch % page_size) << 2) & 3U) - 1;
+}
+
+int iswprint(const std::uint32_t ch) { return ch != 0 && wcwidth(ch) >= 0 ? 1 : 0; }
+
+}  // namespace
+
+// Keep the C API, but resolve termbox's unqualified wide-character
+// calls here instead of using the host's locale and Unicode version.
+extern "C" {
+#define TB_IMPL
+#include <termbox2.h>
+}
+}  // namespace termbox
+
+namespace {
+using termbox::bytebuf_flush;
+using termbox::bytebuf_nputs;
+using termbox::extract_event;
+using termbox::global;
 
 // The bytes termbox has read but not yet parsed into events.
 std::string_view pendingInput() { return {global.in.buf, global.in.len}; }

@@ -22,9 +22,13 @@
 #include <utility>
 #include <vector>
 
+#include "concat.h"
 #include "io.h"
 #include "json.h"
 #include "response-item.h"
+#include "size-policy.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace microcodex {
 
@@ -34,7 +38,7 @@ constexpr std::size_t maximum_record_bytes = std::size_t{16} * 1024 * 1024;
 
 std::string systemError(const std::string_view operation) {
     const int error_number = errno;
-    return std::string(operation) + ": " + std::generic_category().message(error_number);
+    return concat({operation, ": ", std::generic_category().message(error_number)});
 }
 
 // Returns the variable's value, or an empty view when it is unset.
@@ -49,7 +53,7 @@ std::expected<std::uint64_t, std::string> unsignedMember(const std::string_view 
         return std::unexpected(member.error());
     }
     auto value = json::unsignedInteger<std::uint64_t>(*member);
-    if (!value) return std::unexpected("JSON member '" + std::string(name) + "' is not an unsigned integer");
+    if (!value) return std::unexpected(concat({"JSON member '", name, "' is not an unsigned integer"}));
     return *value;
 }
 
@@ -152,7 +156,7 @@ std::expected<std::string, std::string> parseModelRecord(const std::string_view 
 }
 
 std::string metadataRecord(const ConversationMetadata& metadata) {
-    std::string record = R"({"type":"conversation","version":)" + std::to_string(metadata.version) + ",\"id\":";
+    std::string record = concat({R"({"type":"conversation","version":)", std::to_string(metadata.version), ",\"id\":"});
     json::appendJsonString(record, metadata.id);
     record += ",\"created_at\":";
     json::appendJsonString(record, metadata.created_at);
@@ -166,7 +170,7 @@ std::string metadataRecord(const ConversationMetadata& metadata) {
 
 std::string turnRecord(const std::uint64_t number, const std::string_view id, const std::span<const std::string> items,
                        const std::string_view snapshot) {
-    std::string record = R"({"type":"turn","number":)" + std::to_string(number) + ",\"id\":";
+    std::string record = concat({R"({"type":"turn","number":)", std::to_string(number), ",\"id\":"});
     json::appendJsonString(record, id);
     if (!snapshot.empty()) {
         record += ",\"snapshot\":";
@@ -182,7 +186,7 @@ std::string turnRecord(const std::uint64_t number, const std::string_view id, co
 }
 
 std::string rewindRecord(const std::uint64_t to_turn) {
-    return R"({"type":"rewind","to_turn":)" + std::to_string(to_turn) + "}";
+    return concat({R"({"type":"rewind","to_turn":)", std::to_string(to_turn), "}"});
 }
 
 std::string modelRecord(const std::string_view model) {
@@ -193,9 +197,9 @@ std::string modelRecord(const std::string_view model) {
 }
 
 std::string checkpointRecord(const CompactionCheckpoint& checkpoint) {
-    std::string record = R"({"type":"checkpoint","generation":)" + std::to_string(checkpoint.generation) +
-                         ",\"through_turn\":" + std::to_string(checkpoint.through_turn) +
-                         ",\"keep_from_turn\":" + std::to_string(checkpoint.keep_from_turn) + ",\"summary\":";
+    std::string record = concat({R"({"type":"checkpoint","generation":)", std::to_string(checkpoint.generation),
+                                 ",\"through_turn\":", std::to_string(checkpoint.through_turn),
+                                 ",\"keep_from_turn\":", std::to_string(checkpoint.keep_from_turn), ",\"summary\":"});
     json::appendJsonString(record, checkpoint.summary);
     record += '}';
     return record;
@@ -212,11 +216,11 @@ std::expected<std::string, std::string> readRecord(const std::filesystem::path& 
     const std::uint64_t length = span.length;
     const io::File file(path.string());
     if (!file) {
-        return std::unexpected("Could not open conversation '" + path.string() + "'");
+        return std::unexpected(concat({"Could not open conversation '", path.native(), "'"}));
     }
     std::optional<std::string> read = file.readAt(offset, static_cast<std::size_t>(length));
     if (!read) {
-        return std::unexpected("Could not read conversation '" + path.string() + "'");
+        return std::unexpected(concat({"Could not read conversation '", path.native(), "'"}));
     }
     std::string line = std::move(*read);
     if (line.size() != static_cast<std::size_t>(length)) {
@@ -282,8 +286,8 @@ std::expected<std::optional<std::uint64_t>, std::string> scanRecord(ResumeScan& 
     }
     auto type = json::requiredJsonString(line, "type");
     if (!type) {
-        return std::unexpected("Invalid conversation record at byte " + std::to_string(record_offset) + ": " +
-                               type.error());
+        return std::unexpected(
+            concat({"Invalid conversation record at byte ", std::to_string(record_offset), ": ", type.error()}));
     }
 
     if (!scan.metadata) {
@@ -316,7 +320,7 @@ std::expected<std::optional<std::uint64_t>, std::string> scanRecord(ResumeScan& 
         scan.metadata->model = std::move(*model);
         return std::optional<std::uint64_t>{};
     }
-    return std::unexpected("Unknown conversation record type '" + *type + "'");
+    return std::unexpected(concat({"Unknown conversation record type '", *type, "'"}));
 }
 
 // The newest checkpoint a rewind has not dropped, read back from the file.
@@ -346,7 +350,7 @@ std::expected<ConversationMetadata, std::string> readConversationMetadata(const 
     io::LineReader input(path.string());
     std::string first_line;
     if (!input || !input.getline(first_line)) {
-        return std::unexpected("Could not read conversation metadata from '" + path.string() + "'");
+        return std::unexpected(concat({"Could not read conversation metadata from '", path.native(), "'"}));
     }
     return parseMetadata(first_line);
 }
@@ -412,7 +416,7 @@ std::expected<ConversationFile, std::string> ConversationFile::open(const std::f
     std::error_code error;
     const std::uint64_t size = std::filesystem::file_size(path, error);
     if (error) {
-        return std::unexpected("Could not inspect conversation '" + path.string() + "': " + error.message());
+        return std::unexpected(concat({"Could not inspect conversation '", path.native(), "': ", error.message()}));
     }
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): open(2) is variadic for its mode argument.
     const int descriptor = ::open(path.c_str(), O_WRONLY | O_APPEND);
@@ -426,7 +430,7 @@ std::expected<ConversationFile, std::string> ConversationFile::openReadOnly(cons
     std::error_code error;
     const std::uint64_t size = std::filesystem::file_size(path, error);
     if (error) {
-        return std::unexpected("Could not inspect conversation '" + path.string() + "': " + error.message());
+        return std::unexpected(concat({"Could not inspect conversation '", path.native(), "': ", error.message()}));
     }
     return ConversationFile(path, -1, size);
 }
@@ -439,7 +443,7 @@ std::expected<ConversationFile, std::string> ConversationFile::fork(const std::f
     const std::optional<std::string> head = reader ? reader.readAt(0, std::size_t{64} * 1024) : std::nullopt;
     const std::size_t metadata_end = head ? head->find('\n') : std::string::npos;
     if (metadata_end == std::string::npos) {
-        return std::unexpected("Could not read conversation '" + source.path_.string() + "'");
+        return std::unexpected(concat({"Could not read conversation '", source.path_.native(), "'"}));
     }
     auto file = create(directory, metadata);
     if (!file) return std::unexpected(file.error());
@@ -553,7 +557,7 @@ std::expected<void, std::string> ConversationFile::removeUnterminatedTail(const 
 std::expected<ResumedConversation, std::string> ConversationFile::resume() {
     io::LineReader input(path_.string());
     if (!input) {
-        return std::unexpected("Could not read conversation '" + path_.string() + "'");
+        return std::unexpected(concat({"Could not read conversation '", path_.native(), "'"}));
     }
 
     turn_locations_.clear();
@@ -603,7 +607,7 @@ std::expected<ResumedConversation, std::string> ConversationFile::resume() {
     const std::uint64_t keep_from_turn = checkpoint ? checkpoint->keep_from_turn : 1;
     if (checkpoint) {
         resumed.input_items.push_back(
-            userMessageItem("<conversation_summary>\n" + checkpoint->summary + "\n</conversation_summary>"));
+            userMessageItem(concat({"<conversation_summary>\n", checkpoint->summary, "\n</conversation_summary>"})));
         resumed.has_summary = true;
     }
 
@@ -692,3 +696,5 @@ std::expected<std::vector<ConversationSummary>, std::string> listConversations(c
 }
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

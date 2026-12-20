@@ -16,26 +16,32 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <set>
 #include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "concat.h"
 #include "context-compaction.h"
 #include "conversation.h"
 #include "event-emitter.h"
 #include "json.h"
 #include "model-catalog.h"
 #include "response-item.h"
+#include "size-policy.h"
 #include "tool-execution.h"
 #include "tool.h"
 #include "workspace-snapshot.h"
 
+MICROCODEX_SIZE_BEGIN
+
 namespace {
+
+using microcodex::concat;
 
 using microcodex::json::appendJsonString;
 
@@ -67,7 +73,7 @@ std::string_view wireReasoningEffort(const std::string_view effort) {
 constexpr std::string_view turn_usage_limit_error = "The Codex response was incomplete: max_output_tokens";
 constexpr std::string_view tool_round_limit_error = "Codex exceeded the maximum number of tool rounds";
 std::string turnAbortedItem(const std::string_view error) {
-    return microcodex::userMessageItem("<turn_aborted>\n" + std::string(error) + "\n</turn_aborted>");
+    return microcodex::userMessageItem(concat({"<turn_aborted>\n", error, "\n</turn_aborted>"}));
 }
 
 std::string makeUuid() {
@@ -185,7 +191,7 @@ std::expected<void, std::string> validateRequestConfig(const microcodex::CodexAp
 
 std::expected<void, std::string> validateRequestTools(
     const std::span<const std::shared_ptr<const microcodex::ToolBase>> tools) {
-    std::unordered_set<std::string_view> tool_names;
+    std::set<std::string_view> tool_names;
     for (const auto& tool : tools) {
         if (tool == nullptr) {
             return std::unexpected("Tools cannot contain null entries");
@@ -194,7 +200,7 @@ std::expected<void, std::string> validateRequestTools(
             return std::unexpected("Tool names cannot be empty");
         }
         if (!tool_names.emplace(tool->name()).second) {
-            return std::unexpected("Duplicate tool name '" + std::string(tool->name()) + "'");
+            return std::unexpected(concat({"Duplicate tool name '", tool->name(), "'"}));
         }
     }
     return {};
@@ -218,8 +224,8 @@ void appendInputItems(std::string& body, const std::string_view leading_item, co
 // instructions.
 std::string userInstructionsItem(const std::string_view text) {
     if (text.empty()) return {};
-    return microcodex::userMessageItem("# AGENTS.md instructions\n\n<INSTRUCTIONS>\n" + std::string(text) +
-                                       "\n</INSTRUCTIONS>");
+    return microcodex::userMessageItem(
+        concat({"# AGENTS.md instructions\n\n<INSTRUCTIONS>\n", text, "\n</INSTRUCTIONS>"}));
 }
 
 void appendToolDefinitions(std::string& body,
@@ -261,10 +267,10 @@ std::expected<void, std::string> validateReasoningEffort(const std::string_view 
         list += value;
     }
     if (effort.empty()) {
-        return std::unexpected(std::string(source) + " requires an effort value (expected one of: " + list + ")");
+        return std::unexpected(concat({source, " requires an effort value (expected one of: ", list, ")"}));
     }
-    return std::unexpected(std::string(source) + ": unsupported reasoning effort '" + std::string(effort) +
-                           "' (expected one of: " + list + ")");
+    return std::unexpected(
+        concat({source, ": unsupported reasoning effort '", effort, "' (expected one of: ", list, ")"}));
 }
 
 CodexApi::CodexApi(CodexApiConfig config)
@@ -362,8 +368,8 @@ std::expected<RewindTarget, std::string> rewindTarget(const ConversationFile& fi
 
 std::expected<void, std::string> restoreTurnFiles(const RewindTarget& target, const std::uint64_t turn) {
     if (target.snapshot.empty()) {
-        return std::unexpected("Turn " + std::to_string(turn) +
-                               " has no workspace snapshot, so its files cannot be restored");
+        return std::unexpected(
+            concat({"Turn ", std::to_string(turn), " has no workspace snapshot, so its files cannot be restored"}));
     }
     auto restored = restoreWorkspaceSnapshot(target.snapshot);
     if (!restored) return std::unexpected("Could not restore files: " + restored.error());
@@ -478,7 +484,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
     // The files as they are before the turn, so /rewind and /fork can bring
     // them back. A failed snapshot only leaves the turn without one.
     const std::string snapshot = config_.workspace_snapshots && conversation_file_
-                                     ? captureWorkspaceSnapshot(session_id_ + "/" + turn_id, *stop)
+                                     ? captureWorkspaceSnapshot(concat({session_id_, "/", turn_id}), *stop)
                                      : std::string{};
 
     compacted = compactContext(*stop, turn_start, false);
@@ -668,7 +674,7 @@ std::expected<void, std::string> CodexApi::setModel(std::string model) {
     }
     const ModelContextLimits* limits = findModelContextLimits(config_.models, model);
     if (limits == nullptr) {
-        return std::unexpected("Model '" + model + "' is not in the models catalog");
+        return std::unexpected(concat({"Model '", model, "' is not in the models catalog"}));
     }
     // Save first, so a failed write leaves the model unchanged. Before the
     // first turn there is no file yet, and it is created with the new model.
@@ -743,7 +749,7 @@ std::expected<std::string, std::string> CodexApi::buildRequestBody(const std::sp
         if (!valid_tools) return std::unexpected(valid_tools.error());
     }
 
-    const std::string window_id = session_id_ + ":" + std::to_string(compaction_generation_);
+    const std::string window_id = concat({session_id_, ":", std::to_string(compaction_generation_)});
     std::string body = "{\"model\":";
     appendJsonString(body, config_.model);
     body += ",\"instructions\":";
@@ -941,3 +947,5 @@ void CodexApi::emitEvent(const CodexEvent& event) const noexcept {
 }
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

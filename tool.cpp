@@ -9,7 +9,11 @@
 #include <string>
 #include <string_view>
 
+#include "concat.h"
 #include "json.h"
+#include "size-policy.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace microcodex {
 
@@ -31,7 +35,7 @@ std::expected<std::size_t, std::string> ToolArguments::size(const std::string_vi
     auto value = json::scalarMember(json_, name);
     if (!value) return std::unexpected(value.error());
     auto result = json::unsignedInteger<std::size_t>(*value);
-    if (!result) return std::unexpected("JSON member '" + std::string(name) + "' is not a non-negative integer");
+    if (!result) return std::unexpected(concat({"JSON member '", name, "' is not a non-negative integer"}));
     return *result;
 }
 
@@ -40,7 +44,7 @@ std::expected<bool, std::string> ToolArguments::boolean(const std::string_view n
     if (!value) return std::unexpected(value.error());
     if (*value == "true") return true;
     if (*value == "false") return false;
-    return std::unexpected("JSON member '" + std::string(name) + "' is not a boolean");
+    return std::unexpected(concat({"JSON member '", name, "' is not a boolean"}));
 }
 
 std::expected<bool, std::string> ToolArguments::boolean(const std::string_view name, const bool default_value) const {
@@ -50,7 +54,7 @@ std::expected<bool, std::string> ToolArguments::boolean(const std::string_view n
     if (!member) return default_value;
     if (*member == "true") return true;
     if (*member == "false") return false;
-    return std::unexpected("JSON member '" + std::string(name) + "' is not a boolean");
+    return std::unexpected(concat({"JSON member '", name, "' is not a boolean"}));
 }
 
 }  // namespace microcodex
@@ -69,3 +73,5 @@ std::string toolJsonString(const ToolJsonFields& fields) {
 }
 
 }  // namespace microcodex::detail
+
+MICROCODEX_SIZE_END

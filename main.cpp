@@ -31,6 +31,7 @@
 
 #include "agent.h"
 #include "api.h"
+#include "concat.h"
 #include "conversation.h"
 #include "edit.h"
 #include "event-emitter.h"
@@ -39,11 +40,16 @@
 #include "model-catalog.h"
 #include "oauth.h"
 #include "response-item.h"
+#include "size-policy.h"
 #include "slash-command.h"
 #include "turn-worker.h"
 #include "ui.h"
 
+MICROCODEX_SIZE_BEGIN
+
 namespace {
+
+using microcodex::concat;
 
 constexpr std::string_view default_model = "gpt-6.3-astra";
 constexpr std::string_view default_reasoning_effort = "medium";
@@ -110,8 +116,8 @@ std::expected<void, std::string> parseAgentOptions(const std::span<char* const> 
         } else if (flag == "--effort") {
             ++argument;
             if (argument == arguments.size()) {
-                return std::unexpected("--effort requires an effort value (expected one of: " + effortValueList() +
-                                       ")");
+                return std::unexpected(
+                    concat({"--effort requires an effort value (expected one of: ", effortValueList(), ")"}));
             }
             auto valid = microcodex::validateReasoningEffort(arguments[argument], "--effort");
             if (!valid) return std::unexpected(valid.error());
@@ -165,7 +171,7 @@ std::expected<std::filesystem::path, std::string> conversationPath(const std::st
     std::filesystem::path path = *directory / filename;
     std::error_code error;
     if (!std::filesystem::is_regular_file(path, error)) {
-        return std::unexpected("Conversation '" + std::string(id) + "' was not found");
+        return std::unexpected(concat({"Conversation '", id, "' was not found"}));
     }
     return path;
 }
@@ -379,8 +385,8 @@ void appendEdit(std::string& line, const microcodex::EditResult& edit) {
     line += R"(,"hunks":[)";
     for (const microcodex::EditHunk& hunk : edit.hunks) {
         if (line.back() != '[') line += ',';
-        line += R"({"old_start":)" + std::to_string(hunk.old_start) + R"(,"new_start":)" +
-                std::to_string(hunk.new_start) + R"(,"lines":[)";
+        line += concat({R"({"old_start":)", std::to_string(hunk.old_start), R"(,"new_start":)",
+                        std::to_string(hunk.new_start), R"(,"lines":[)"});
         if (const auto& before = hunk.context_before) add(' ', *before);
         for (const std::string& text : hunk.removed_lines) add('-', text);
         for (const std::string& text : hunk.added_lines) add('+', text);
@@ -531,7 +537,8 @@ std::expected<void, std::string> applyModelContextLimits(microcodex::CodexApiCon
     // still switch to a model it does list.
     config.models = std::move(*models);
     const microcodex::ModelContextLimits* model = microcodex::findModelContextLimits(config.models, config.model);
-    if (model == nullptr) return std::unexpected("Models API did not return metadata for '" + config.model + "'");
+    if (model == nullptr)
+        return std::unexpected(concat({"Models API did not return metadata for '", config.model, "'"}));
     config.compaction = microcodex::compactionConfigForModel(*model, config.compaction.retained_context_tokens,
                                                              config.compaction.maximum_summary_bytes);
     return {};
@@ -632,7 +639,7 @@ int runAgent(const std::span<char* const> arguments, const std::string_view exec
     auto credentials = microcodex::loadOAuthCredentials();
     if (!credentials) return fail("Could not load saved credentials: " + credentials.error());
     const std::optional<microcodex::OAuthCredentials>& saved_credentials = *credentials;
-    if (!saved_credentials) return fail("Not logged in. Run '" + std::string(executable) + " login' first.");
+    if (!saved_credentials) return fail(concat({"Not logged in. Run '", executable, " login' first."}));
 
     auto config = configureAgent(*request, std::move(*resume_path), *saved_credentials);
     if (!config) return fail(config.error());
@@ -660,6 +667,8 @@ int main(const int argc, char* argv[]) {
     }
     return runAgent(arguments, executable);
 }
+
+MICROCODEX_SIZE_END
 
 #ifdef MICROCODEX_STATIC_RUNTIME
 // Size, static build only: libc++abi's default terminate handler names the

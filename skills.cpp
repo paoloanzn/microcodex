@@ -14,7 +14,11 @@
 #include <utility>
 #include <vector>
 
+#include "concat.h"
 #include "io.h"
+#include "size-policy.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace microcodex {
 
@@ -214,7 +218,7 @@ std::string availableSkillsInstructions() {
         "description, and absolute file path.\n\n"
         "### Available skills\n";
     for (const SkillMetadata& skill : skills) {
-        catalog += "- " + skill.name + ": " + skill.description + " (file: " + skill.path.string() + ")\n";
+        catalog += concat({"- ", skill.name, ": ", skill.description, " (file: ", skill.path.native(), ")\n"});
     }
     return catalog;
 }
@@ -255,3 +259,5 @@ std::string loadGlobalInstructions() {
 }
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

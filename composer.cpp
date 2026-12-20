@@ -14,8 +14,12 @@
 #include <utility>
 #include <vector>
 
+#include "concat.h"
+#include "size-policy.h"
 #include "styled-text.h"
 #include "terminal.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace microcodex::ui {
 
@@ -254,10 +258,10 @@ void Composer::insertPaste() {
         std::ranges::count_if(paste_, [](const unsigned char byte) { return (byte & 0xc0) != 0x80; }));
     std::string displayed;
     if (character_count > large_paste_character_threshold || pasteNeedsSafeDisplay(paste_)) {
-        const std::string base = "[Pasted Content " + std::to_string(character_count) + " chars]";
+        const std::string base = concat({"[Pasted Content ", std::to_string(character_count), " chars]"});
         displayed = base;
         for (std::size_t number = 2; input_.contains(displayed); ++number) {
-            displayed = base + " #" + std::to_string(number);
+            displayed = concat({base, " #", std::to_string(number)});
         }
         pending_pastes_.emplace_back(displayed, std::move(paste_));
     } else {
@@ -373,3 +377,5 @@ bool Composer::handleKey(const tb_event& event) {
 }
 
 }  // namespace microcodex::ui
+
+MICROCODEX_SIZE_END

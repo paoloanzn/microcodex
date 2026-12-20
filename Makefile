@@ -129,6 +129,17 @@ $(UNSTRIPPED_TARGET): $(OBJECTS)
 $(TARGET): $(UNSTRIPPED_TARGET)
 	$(STRIP) -o $@ $<
 
+# Use termbox's own Unicode data for both builds. Only the initializer
+# rows are needed; termbox.cpp validates and packs them at compile time.
+$(BUILD_DIR)/termbox.cpp.o build/lint/termbox.cpp.tidy: build/termbox-widths.h
+
+build/termbox-widths.h: vendor/termbox2/termbox2.h
+	@mkdir -p $(@D)
+	@{ while read -r line && [ "$$line" != '} wcwidth_table[] = {' ]; do :; done; \
+	   while read -r line && [ "$$line" != '};' ]; do printf '%s\n' "$$line"; done; \
+	} < $< > $@.tmp
+	@mv $@.tmp $@
+
 $(BUILD_DIR)/%.cpp.o: %.cpp
 	@mkdir -p $(dir $@)
 	@echo "Compiling $< -> $@"

@@ -13,9 +13,13 @@
 #include <utility>
 #include <vector>
 
+#include "concat.h"
 #include "context-compaction.h"
 #include "http.h"
 #include "json.h"
+#include "size-policy.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace microcodex {
 
@@ -39,7 +43,7 @@ std::expected<std::optional<std::size_t>, std::string> optionalSizeMember(const 
     if (!text || *text == "null") return std::optional<std::size_t>{};
 
     auto value = json::unsignedInteger<std::size_t>(*text);
-    if (!value) return std::unexpected("JSON member '" + std::string(name) + "' is not an unsigned integer");
+    if (!value) return std::unexpected(concat({"JSON member '", name, "' is not an unsigned integer"}));
     return value;
 }
 
@@ -70,7 +74,7 @@ std::string modelsError(const std::string_view body, const long status) {
     if (!message) return fallback;
     const std::optional<std::string>& text = *message;
     if (!text) return fallback;
-    return fallback + ": " + *text;
+    return concat({fallback, ": ", *text});
 }
 
 std::expected<ModelContextLimits, std::string> parseModelEntry(const std::string_view element) {
@@ -89,17 +93,17 @@ std::expected<ModelContextLimits, std::string> parseModelEntry(const std::string
 
     const std::optional<std::size_t> resolved_window = *context_window ? *context_window : *maximum_context_window;
     if (!resolved_window || *resolved_window == 0) {
-        return std::unexpected("Model '" + *name + "' has no context window");
+        return std::unexpected(concat({"Model '", *name, "' has no context window"}));
     }
     const std::size_t maximum_window = maximum_context_window->value_or(*resolved_window);
     const std::size_t usable_percent = effective_percent->value_or(default_effective_context_window_percent);
     if (maximum_window < *resolved_window || usable_percent == 0 || usable_percent > 100) {
-        return std::unexpected("Model '" + *name + "' has invalid context limits");
+        return std::unexpected(concat({"Model '", *name, "' has invalid context limits"}));
     }
     const std::size_t default_compact_at = percentage(*resolved_window, default_auto_compact_percent);
     const std::size_t resolved_compact_at = std::min(compact_at->value_or(default_compact_at), default_compact_at);
     if (resolved_compact_at == 0) {
-        return std::unexpected("Model '" + *name + "' has an invalid compaction limit");
+        return std::unexpected(concat({"Model '", *name, "' has an invalid compaction limit"}));
     }
 
     return ModelContextLimits{
@@ -178,3 +182,5 @@ CompactionConfig compactionConfigForModel(const ModelContextLimits& model, const
 }
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

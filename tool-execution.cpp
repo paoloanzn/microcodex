@@ -13,18 +13,22 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "concat.h"
 #include "event-emitter.h"
 #include "response-item.h"
+#include "size-policy.h"
 #include "tool.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace microcodex::detail {
 namespace {
@@ -36,7 +40,8 @@ constexpr std::chrono::seconds tool_stop_grace_period(2);
 std::string boundedToolOutput(std::string output, const std::size_t maximum_bytes) {
     if (maximum_bytes == 0 || output.size() <= maximum_bytes) return output;
 
-    const std::string marker = "\n... [tool output truncated from " + std::to_string(output.size()) + " bytes] ...\n";
+    const std::string marker =
+        concat({"\n... [tool output truncated from ", std::to_string(output.size()), " bytes] ...\n"});
     if (marker.size() >= maximum_bytes) {
         return marker.substr(0, maximum_bytes);
     }
@@ -55,7 +60,7 @@ std::expected<void, std::string> validateToolCalls(const std::span<const CodexTo
         return std::unexpected("Codex requested more than the configured maximum number of parallel tool calls");
     }
 
-    std::unordered_set<std::string_view> call_ids;
+    std::set<std::string_view> call_ids;
     for (const CodexToolCall& call : calls) {
         if (call.call_id.empty()) {
             return std::unexpected("Tool call ID cannot be empty");
@@ -64,7 +69,7 @@ std::expected<void, std::string> validateToolCalls(const std::span<const CodexTo
             return std::unexpected("Tool name cannot be empty");
         }
         if (!call_ids.emplace(call.call_id).second) {
-            return std::unexpected("Duplicate tool call ID '" + call.call_id + "'");
+            return std::unexpected(concat({"Duplicate tool call ID '", call.call_id, "'"}));
         }
     }
     return {};
@@ -74,7 +79,7 @@ Result executeToolCall(const ToolBase* tool, const CodexToolCall& call, const st
                        const std::size_t maximum_output_bytes) {
     try {
         if (token.stop_requested()) return std::unexpected("Tool execution interrupted");
-        if (tool == nullptr) return std::unexpected("Unknown tool '" + call.name + "'");
+        if (tool == nullptr) return std::unexpected(concat({"Unknown tool '", call.name, "'"}));
         auto result = tool->executeJson(call.arguments, token);
         if (token.stop_requested()) return std::unexpected("Tool execution interrupted");
         if (result) result->output = boundedToolOutput(std::move(result->output), maximum_output_bytes);
@@ -181,8 +186,8 @@ std::vector<CodexToolOutput> collectOutputs(const std::span<ToolTask> tasks, Too
     const auto report = [&](const std::size_t index) {
         ToolTask& task = tasks[index];
         Result result = task.phase == Phase::Stopping
-                            ? Result(std::unexpected("Tool execution timed out after " +
-                                                     std::to_string(task.timeout.count()) + " seconds"))
+                            ? Result(std::unexpected(concat({"Tool execution timed out after ",
+                                                             std::to_string(task.timeout.count()), " seconds"})))
                             : progress.slots[index].take();
         const auto& call = calls[index];
         auto& output = outputs[index];
@@ -268,3 +273,5 @@ std::expected<std::vector<CodexToolOutput>, std::string> ToolBatch::run(const st
 }
 
 }  // namespace microcodex::detail
+
+MICROCODEX_SIZE_END

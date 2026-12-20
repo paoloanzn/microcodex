@@ -10,6 +10,9 @@
 #include <utility>
 
 #include "json.h"
+#include "size-policy.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace microcodex {
 
@@ -139,3 +142,5 @@ std::expected<std::optional<CodexToolOutput>, std::string> responseToolOutput(co
 }
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END
