@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Paolo Anzani
 // SPDX-License-Identifier: Apache-2.0
 
-#include "write.h"
-
 #include <expected>
 #include <stop_token>
 #include <string>
@@ -18,7 +16,8 @@ bool doesFileExist(const std::string& path) { return microcodex::io::canOpen(pat
 
 }  // namespace
 
-namespace microcodex {
+namespace microcodex::builtin {
+namespace {
 
 std::expected<int, std::string> write(const std::string& path, std::string_view content) {
     if (doesFileExist(path)) {
@@ -35,9 +34,6 @@ std::expected<int, std::string> write(const std::string& path, std::string_view 
 
     return 0;
 }
-
-namespace builtin {
-namespace {
 
 Result executeWrite(const ToolArguments& arguments, const std::stop_token stop_token) {
     auto path = arguments.string("path");
@@ -64,6 +60,4 @@ constexpr Definition write_tool{
     .execute = executeWrite,
 };
 
-}  // namespace builtin
-
-}  // namespace microcodex
+}  // namespace microcodex::builtin

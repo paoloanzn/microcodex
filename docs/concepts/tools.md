@@ -24,7 +24,7 @@ has the same `call_id` and the result as text:
 ```
 
 The function that does the work knows nothing about either item. It is
-ordinary C++, declared in `glob.h`:
+ordinary C++, kept private to `glob.cpp`:
 
 ```cpp
 std::expected<std::string, std::string> glob(const std::string& pattern);

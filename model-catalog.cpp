@@ -116,8 +116,6 @@ std::expected<ModelContextLimits, std::string> parseModelEntry(const std::string
     };
 }
 
-}  // namespace
-
 std::expected<std::vector<ModelContextLimits>, std::string> parseModelContextLimits(const std::string_view response) {
     auto models_member = json::findJsonMember(response, "models");
     if (!models_member) return std::unexpected(models_member.error());
@@ -135,6 +133,8 @@ std::expected<std::vector<ModelContextLimits>, std::string> parseModelContextLim
     }
     return models;
 }
+
+}  // namespace
 
 std::expected<std::vector<ModelContextLimits>, std::string> fetchModelContextLimits(
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): distinct values named at the one call site in main.cpp.

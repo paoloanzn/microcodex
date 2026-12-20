@@ -605,7 +605,8 @@ std::expected<microcodex::CodexApiConfig, std::string> configureAgent(AgentReque
     auto config = microcodex::makeCodingAgentConfig(std::move(request.model), interactive);
     config.reasoning_effort = std::move(request.reasoning_effort);
     config.resume_conversation = std::move(resume_path);
-    microcodex::applyOAuthCredentials(config, credentials);
+    config.access_token = credentials.access_token;
+    config.account_id = credentials.account_id;
     // Validate the effort before any network attempt so a bad value fails
     // with its own clear error instead of following a models-API warning.
     auto effort_config = applyEffortEnvironment(config, request.reasoning_effort_explicit);

@@ -13,8 +13,6 @@
 
 namespace microcodex {
 
-struct CodexApiConfig;
-
 // The complete token set returned by OpenAI. The access token and account
 // ID are the two values needed by CodexApi; the other tokens are retained
 // so a later session can refresh the access token without asking the user
@@ -88,11 +86,6 @@ private:
     std::unique_ptr<Impl> implementation_;
 };
 
-// CODEX_HOME/auth.json when CODEX_HOME is set, otherwise
-// ~/.codex/auth.json. This is intentionally compatible with the credential
-// file used by Codex.
-std::expected<std::filesystem::path, std::string> defaultOAuthCredentialsPath();
-
 // A missing file is a normal logged-out state and returns an empty optional.
 std::expected<std::optional<OAuthCredentials>, std::string> loadOAuthCredentials(const std::filesystem::path& path);
 std::expected<std::optional<OAuthCredentials>, std::string> loadOAuthCredentials();
@@ -111,8 +104,5 @@ std::expected<OAuthCredentials, std::string> refreshOAuthCredentials(const OAuth
 // was already logged out.
 std::expected<bool, std::string> logoutOAuth(const std::filesystem::path& path);
 std::expected<bool, std::string> logoutOAuth();
-
-// Copies the OAuth fields consumed by CodexApi into an existing config.
-void applyOAuthCredentials(CodexApiConfig& config, const OAuthCredentials& credentials);
 
 }  // namespace microcodex

@@ -40,7 +40,6 @@
 #include <utility>
 #include <vector>
 
-#include "api.h"
 #include "concat.h"
 #include "http.h"
 #include "json.h"
@@ -1183,8 +1182,10 @@ void OAuthLogin::cancel() {
     }
 }
 
-// Match Codex's path resolution so both programs can consume the same
-// auth.json when the user opts into CODEX_HOME.
+namespace {
+
+// CODEX_HOME/auth.json when CODEX_HOME is set, otherwise ~/.codex/auth.json.
+// Matching Codex's path resolution lets both programs share one auth.json.
 std::expected<std::filesystem::path, std::string> defaultOAuthCredentialsPath() {
     if (const std::string_view codex_home = environmentValue("CODEX_HOME"); !codex_home.empty()) {
         return std::filesystem::path(codex_home) / "auth.json";
@@ -1194,6 +1195,8 @@ std::expected<std::filesystem::path, std::string> defaultOAuthCredentialsPath() 
     }
     return std::unexpected("Cannot find OAuth credentials path: HOME is not set");
 }
+
+}  // namespace
 
 std::expected<std::optional<OAuthCredentials>, std::string> loadOAuthCredentials(const std::filesystem::path& path) {
     auto contents = readSmallFile(path);
@@ -1359,12 +1362,6 @@ std::expected<bool, std::string> logoutOAuth() {
         return std::unexpected(path.error());
     }
     return logoutOAuth(*path);
-}
-
-// These are the only OAuth values consumed by api.cpp request headers.
-void applyOAuthCredentials(CodexApiConfig& config, const OAuthCredentials& credentials) {
-    config.access_token = credentials.access_token;
-    config.account_id = credentials.account_id;
 }
 
 }  // namespace microcodex

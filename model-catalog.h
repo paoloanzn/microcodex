@@ -23,7 +23,6 @@ struct ModelContextLimits {
     std::size_t compact_at_tokens;
 };
 
-std::expected<std::vector<ModelContextLimits>, std::string> parseModelContextLimits(std::string_view response);
 std::expected<std::vector<ModelContextLimits>, std::string> fetchModelContextLimits(std::string_view responses_endpoint,
                                                                                     std::string_view access_token,
                                                                                     std::string_view account_id);

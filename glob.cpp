@@ -1,10 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Paolo Anzani
 // SPDX-License-Identifier: Apache-2.0
 
-#include "glob.h"
-
-// The POSIX header, not this project's "glob.h".
-#include <glob.h>  // NOLINT(readability-duplicate-include) IWYU pragma: keep
+#include <glob.h>
 
 #include <expected>
 #include <span>
@@ -60,7 +57,8 @@ std::string joinMatches(const glob_t& matches) {
 
 }  // namespace
 
-namespace microcodex {
+namespace microcodex::builtin {
+namespace {
 
 std::expected<std::string, std::string> glob(const std::string& pattern) {
     if (pattern.empty()) {
@@ -78,9 +76,6 @@ std::expected<std::string, std::string> glob(const std::string& pattern) {
 
     return joinMatches(matches.value());
 }
-
-namespace builtin {
-namespace {
 
 Result executeGlob(const ToolArguments& arguments, const std::stop_token stop_token) {
     auto pattern = arguments.string("pattern");
@@ -104,6 +99,4 @@ constexpr Definition glob_tool{
     .execute = executeGlob,
 };
 
-}  // namespace builtin
-
-}  // namespace microcodex
+}  // namespace microcodex::builtin

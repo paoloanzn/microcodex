@@ -24,9 +24,8 @@ microcodex's own small HTTP/1.1 client in `http.cpp`.
 
 ## Modules
 
-The modules form layers, and calls go mostly downward. The exceptions are
-small: `agent.h` and `oauth.cpp` include `api.h` to fill in a
-`CodexApiConfig`.
+The modules form layers, and calls go mostly downward. The exception is
+small: `agent.h` includes `api.h` to fill in a `CodexApiConfig`.
 
 ```mermaid
 flowchart TB

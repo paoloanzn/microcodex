@@ -27,28 +27,10 @@ A tool must follow these rules, because of how
 ## 1. Write the function
 
 A tool is an ordinary function that knows nothing about JSON. Put it in its
-own module at the repository root. The `Makefile` compiles every `*.cpp` file
-there, so no build change is needed.
-
-`file-size.h`:
-
-```cpp
-// SPDX-FileCopyrightText: 2026 Paolo Anzani
-// SPDX-License-Identifier: Apache-2.0
-
-#pragma once
-
-#include <cstdint>
-#include <expected>
-#include <string>
-
-namespace microcodex {
-
-// Returns the size of a regular file in bytes.
-std::expected<std::uintmax_t, std::string> fileSize(const std::string& path);
-
-}  // namespace microcodex
-```
+own `.cpp` file at the repository root. The `Makefile` compiles every `*.cpp`
+file there, so no build change is needed. Keep the function in an anonymous
+namespace in that file: it needs a header only once another module calls it,
+as `edit.cpp` calls `read()` through `read.h`.
 
 `file-size.cpp`:
 
@@ -56,16 +38,16 @@ std::expected<std::uintmax_t, std::string> fileSize(const std::string& path);
 // SPDX-FileCopyrightText: 2026 Paolo Anzani
 // SPDX-License-Identifier: Apache-2.0
 
-#include "file-size.h"
-
 #include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <string>
 #include <system_error>
 
-namespace microcodex {
+namespace microcodex::builtin {
+namespace {
 
+// Returns the size of a regular file in bytes.
 std::expected<std::uintmax_t, std::string> fileSize(const std::string& path) {
     std::error_code error;
     if (!std::filesystem::is_regular_file(path, error)) {
@@ -78,7 +60,8 @@ std::expected<std::uintmax_t, std::string> fileSize(const std::string& path) {
     return size;
 }
 
-}  // namespace microcodex
+}  // namespace
+}  // namespace microcodex::builtin
 ```
 
 The `std::error_code` overloads keep `std::filesystem` from throwing. A
@@ -91,7 +74,8 @@ Keep the adapter and schema beside `fileSize()` in `file-size.cpp`. Add
 `<stop_token>`, `"builtin-tool.h"` and `"tool.h"` to the includes. Declare
 `extern const Definition file_size_tool;` beside the other definitions in
 [`builtin-tool.h`](../../builtin-tool.h) so the constant has external linkage.
-Append this after the closing `microcodex` namespace in `file-size.cpp`:
+Append this to the end of `file-size.cpp`. Reopening the namespaces is
+harmless; `fileSize()` and the adapter share one anonymous namespace:
 
 ```cpp
 namespace microcodex::builtin {

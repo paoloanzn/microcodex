@@ -346,6 +346,8 @@ std::expected<std::filesystem::path, std::string> conversationDirectory() {
     return std::unexpected("Neither CODEX_HOME nor HOME is set");
 }
 
+namespace {
+
 std::expected<ConversationMetadata, std::string> readConversationMetadata(const std::filesystem::path& path) {
     io::LineReader input(path.string());
     std::string first_line;
@@ -354,6 +356,8 @@ std::expected<ConversationMetadata, std::string> readConversationMetadata(const 
     }
     return parseMetadata(first_line);
 }
+
+}  // namespace
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): private constructor; every call site is in this file.
 ConversationFile::ConversationFile(std::filesystem::path path, const int descriptor, const std::uint64_t file_size)

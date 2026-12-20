@@ -58,7 +58,6 @@ struct CompactionCheckpoint {
 };
 
 std::expected<std::filesystem::path, std::string> conversationDirectory();
-std::expected<ConversationMetadata, std::string> readConversationMetadata(const std::filesystem::path& path);
 std::expected<std::vector<ConversationSummary>, std::string> listConversations(const std::filesystem::path& directory);
 
 // ConversationFile is the sole durable representation of a conversation.

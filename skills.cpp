@@ -24,6 +24,12 @@ namespace microcodex {
 
 namespace {
 
+struct SkillMetadata {
+    std::string name;
+    std::string description;
+    std::filesystem::path path;
+};
+
 constexpr std::size_t maximum_skill_file_bytes = std::size_t{1024} * 1024;
 constexpr std::size_t maximum_skill_entries = 20'000;
 constexpr int maximum_scan_depth = 6;
@@ -154,8 +160,8 @@ std::optional<SkillMetadata> readSkillMetadata(const std::filesystem::path& path
                          .path = absolute.lexically_normal()};
 }
 
-}  // namespace
-
+// $CODEX_HOME, or ~/.codex when CODEX_HOME is unset. Empty when neither
+// CODEX_HOME nor HOME is set.
 std::filesystem::path codexHomeDirectory() {
     if (const char* codex_home = std::getenv("CODEX_HOME"); codex_home != nullptr && *codex_home != '\0') {
         return codex_home;
@@ -166,11 +172,15 @@ std::filesystem::path codexHomeDirectory() {
     return {};
 }
 
+// Codex's skill installer uses $CODEX_HOME/skills, defaulting to
+// ~/.codex/skills. An empty result means no usable shared skill root exists.
 std::filesystem::path codexSkillsDirectory() {
     const std::filesystem::path home = codexHomeDirectory();
     return home.empty() ? home : home / "skills";
 }
 
+// Recursively discovers SKILL.md files and reads only their YAML-frontmatter
+// name and description. Invalid or unreadable skills are omitted.
 std::vector<SkillMetadata> discoverCodexSkills() {
     const std::filesystem::path root = codexSkillsDirectory();
     std::error_code error;
@@ -206,6 +216,8 @@ std::vector<SkillMetadata> discoverCodexSkills() {
     std::ranges::sort_heap(skills, by_name);
     return skills;
 }
+
+}  // namespace
 
 std::string availableSkillsInstructions() {
     const std::vector<SkillMetadata> skills = discoverCodexSkills();
