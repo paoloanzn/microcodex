@@ -148,6 +148,10 @@ CommandEffect statusCommand(std::string_view /*arguments*/, const CommandSnapsho
     return ShowNotice{std::move(text)};
 }
 
+CommandEffect hooksCommand(const std::string_view arguments, const CommandSnapshot& /*snapshot*/) {
+    return UpdateApi{[args = std::string(arguments)](CodexApi& api) { return api.reviewHooks(args); }};
+}
+
 struct CommandDefinition {
     std::string_view name;
     std::string_view description;
@@ -179,6 +183,10 @@ constexpr auto commands = std::to_array<CommandDefinition>({
      .run = forkCommand},
     {.name = "new", .description = "Start a new conversation", .hint = {}, .run = simpleCommand<ResetConversation>},
     {.name = "status", .description = "Show the model, effort and context usage", .hint = {}, .run = statusCommand},
+    {.name = "hooks",
+     .description = "Review and manage command hooks",
+     .hint = "[trust|disable id]",
+     .run = hooksCommand},
     {.name = "quit", .description = "Exit MicroCodex", .hint = {}, .run = simpleCommand<Quit>, .during_turn = true},
 });
 static_assert(builtin::distinctNames(commands));

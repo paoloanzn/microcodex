@@ -326,6 +326,9 @@ int runPrompt(microcodex::CodexApiConfig config, const std::string_view prompt) 
                 microcodex::io::out() << event.text << microcodex::io::flush;
                 received_text = true;
                 break;
+            case microcodex::CodexEventType::HookMessage:
+                microcodex::io::err() << "[hook] " << event.text << '\n';
+                break;
             case microcodex::CodexEventType::ToolStarted:
                 microcodex::io::err() << "\n[tool " << event.tool_name << "] " << event.text << '\n';
                 break;
@@ -364,7 +367,7 @@ int runPrompt(microcodex::CodexApiConfig config, const std::string_view prompt) 
 
 // The serve protocol's name for each CodexEventType, in enum order, and the
 // key its text goes under.
-constexpr std::array<std::pair<std::string_view, std::string_view>, 7> json_events{{
+constexpr std::array<std::pair<std::string_view, std::string_view>, 8> json_events{{
     {"turn_started", ""},
     {"text_delta", "text"},
     {"tool_started", "args"},
@@ -372,6 +375,7 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 7> json_even
     {"turn_completed", "text"},
     {"turn_interrupted", "reason"},
     {"error", "message"},
+    {"hook", "message"},
 }};
 
 // An edit's display data. Each hunk's lines are prefixed like a unified diff.

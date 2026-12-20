@@ -21,6 +21,7 @@ enum class CodexEventType : std::uint8_t {
     TurnCompleted,
     TurnInterrupted,
     Error,
+    HookMessage,
 };
 
 // Events are intentionally plain data so a UI can copy them into

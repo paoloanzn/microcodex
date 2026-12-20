@@ -123,8 +123,10 @@ conversation in the current directory, or continues the saved one given with
 
 Events are the [turn events](../concepts/turn-lifecycle.md#events), named
 `turn_started`, `text_delta`, `tool_started`, `tool_finished`,
-`turn_completed`, `turn_interrupted` and `error`. Their text is under `text`,
+`turn_completed`, `turn_interrupted`, `hook` and `error`. Their text is under `text`,
 `args` (the arguments as a JSON string), `output`, `reason` or `message`.
+A `hook` event carries a status or diagnostic in `message`. It can arrive
+before `turn_started` when a hook checks the prompt.
 Empty fields are left out. `tool_finished` has `ok`, and a successful edit
 adds `edit`: its hunks, each with its lines prefixed `' '`, `'-'` or `'+'` as
 in a unified diff.
@@ -289,6 +291,8 @@ command, so `/st` followed by Enter runs `/status`.
 | `/fork`, `/fork TURN [files\|chat]` | refused | Like `/rewind`, but in a new conversation that starts as a copy of this one. This conversation is left as it is and can still be resumed. |
 | `/new` | refused | Start a new conversation, like Ctrl-R. |
 | `/status` | refused | Show the model, effort, saved turns and context usage in tokens and as a percentage of the usable window. |
+| `/hooks` | refused | Reload and [review command hooks](#command-hooks). |
+| `/hooks trust ID`, `/hooks disable ID` | refused | Save a decision for one command shown by `/hooks`. |
 | `/quit` | allowed | Quit, like Ctrl-Q. |
 
 The footer shows the current model and effort. The command text is never sent
@@ -365,3 +369,87 @@ holds them.
   Saved turns: 2
   Context: 120,000 of 258,400 tokens (46.4%), compacts at 244,800
 ```
+
+## Command hooks
+
+MicroCodex reads `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`),
+then each `.codex/hooks.json` from the nearest Git root down to the working
+directory. Outside Git it checks just the working directory after the home
+file. This release covers five Codex command events. TOML, plugins, managed
+hooks, MCP handlers and other events are outside this subset.
+
+For example, to require a second look at shell commands that use sudo, put
+this in `.codex/hooks.json` in the project. This example uses `jq`.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "Bash",
+      "hooks": [{
+        "type": "command",
+        "command": "if jq -e '.tool_input.command | contains(\"sudo\")' >/dev/null; then echo 'Use an unprivileged command' >&2; exit 2; fi",
+        "timeout": 5,
+        "onFailure": "block"
+      }]
+    }]
+  }
+}
+```
+
+Open MicroCodex in the project and run `/hooks`. Review the source path,
+matcher, command and any scripts it invokes. Run the displayed
+`/hooks trust ID` for each command you want to enable. Use `/hooks disable ID`
+to switch it off. Reload with `/hooks` after editing a file. One-shot prompts
+and `serve` use the same saved decisions.
+
+**Approved commands run with your account's permissions.** They can read
+prompts, tool inputs and outputs, and can change files. The Bash tool's
+denylist does not sandbox hooks. A home hook can run in any project, so use
+absolute paths to trusted scripts. Decisions live in
+`$CODEX_HOME/microcodex-hook-trust`, separately from Codex approvals. They
+cover the source path, position, event, matcher and command declaration.
+Editing a referenced script leaves the declaration unchanged.
+
+The shell (`$SHELL -lc`, default `/bin/sh -lc`) receives one JSON object on
+stdin with `hook_event_name`, `session_id`, `transcript_path`, `cwd`, `model`
+and `permission_mode` (`bypassPermissions`). All events except `SessionStart`
+also have `turn_id`.
+
+| Event | Input and effect |
+|---|---|
+| `SessionStart` | Matches `source` before the first prompt (`startup`, `resume`, `clear` or `fork`) and after compaction (`compact`). Plain stdout adds context. |
+| `UserPromptSubmit` | Receives `prompt`. Plain stdout adds context. Blocking prevents the model request. |
+| `PreToolUse` | Matches the tool name and receives `tool_name`, `tool_use_id` and `tool_input`. Blocking skips the call. A rewrite goes through normal tool validation and safety checks. |
+| `PostToolUse` | Receives the actual arguments and `tool_response` after a successful call. Blocking replaces the result sent to the model. Side effects remain. |
+| `Stop` | Receives `last_assistant_message` and `stop_hook_active`. Blocking sends the reason back to the model in the same turn. Check the active flag to avoid repeating the request. Continuations share the tool round limit. |
+
+An omitted matcher, an empty string or `*` matches everything. Simple names
+and alternatives such as `Write|Edit` match exactly. Other patterns use
+POSIX extended regular expressions. The tool names are MicroCodex's own,
+except `bash` appears as `Bash` and `agent` as `spawn_agent`. Matchers also
+accept native names, capitalized aliases and `apply_patch` for writes and
+edits. Prompt and stop hooks ignore matchers.
+
+A successful command can print JSON. For example, a pre-hook can replace
+the complete argument object with
+`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"command":"pwd"}}}`.
+Use `"deny"` with `permissionDecisionReason` to reject a call. A denial wins
+over rewrites. The last rewrite to finish wins among concurrent handlers.
+To supply developer context, set `additionalContext` inside
+`hookSpecificOutput` with the matching `hookEventName` on any event except
+`Stop`. Use top-level `systemMessage` for a user-facing notice.
+
+Except for `SessionStart`, a command can block with exit 2 and a reason on
+stderr, or with `{"decision":"block","reason":"..."}`. For session and prompt
+hooks, `{"continue":false,"stopReason":"..."}` stops submission. On `Stop`
+it ends the turn and on `PostToolUse` it supplies model feedback.
+
+Handlers accept `timeout` in seconds (default 600), `statusMessage` and
+`onFailure` (`continue` by default, or `block` for synchronous hooks).
+`async: true` runs in the background without blocking or rewriting. Up to
+eight async handlers can run at once. Completed context is collected before
+the next model request. `includeWorkspaceRoots: true` adds `workspace_roots`
+on tool and stop events. Context above `additionalContextLimit` (default
+2,500 estimated tokens, zero disables the limit) is saved in a private file
+in the temporary directory. The model receives a preview and the file path.

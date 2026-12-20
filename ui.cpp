@@ -328,6 +328,7 @@ std::expected<void, std::string> addSavedItem(UiState& state, const microcodex::
     auto message = microcodex::responseMessage(item);
     if (!message) return std::unexpected(message.error());
     if (auto& value = *message; value) {
+        if (value->role == "developer") return {};
         const bool user = value->role == "user";
         addEntry(state, {
                             .kind = user ? EntryKind::User : EntryKind::Assistant,
@@ -505,6 +506,8 @@ void applyEvent(UiState& state, const microcodex::CodexEvent& event) {
             addNoticeOnce(state, EntryKind::Notice, event.text);
             state.status = "Turn interrupted";
             break;
+
+        case CodexEventType::HookMessage: addMessage(state, EntryKind::Notice, event.text); break;
 
         case CodexEventType::Error:
             finishAssistantEntries(state, event.turn_id);

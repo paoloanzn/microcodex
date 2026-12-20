@@ -205,6 +205,13 @@ TextDelta …
 TurnCompleted          (text = the full answer)
 ```
 
+With [command hooks](../reference/cli.md#command-hooks), a `HookMessage`
+event reports hook status or feedback. Session and prompt hooks can reject
+the input before `TurnStarted`. Pre-tool hooks run before the batch starts,
+so `ToolStarted` shows any rewritten arguments. `ToolFinished` reports the
+actual outcome, even if a post-tool hook replaces the model-facing result.
+A blocking stop hook continues sampling within the same turn.
+
 Once a turn has started, its last event is always one of `TurnCompleted`,
 `TurnInterrupted` or `Error`, and it is emitted before `sendUserMessage()`
 returns. An `Error` can also come before `TurnStarted` when the first

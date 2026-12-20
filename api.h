@@ -19,6 +19,7 @@
 #include "context-compaction.h"
 #include "conversation.h"
 #include "event-emitter.h"
+#include "hooks.h"
 #include "model-catalog.h"
 #include "response-item.h"
 #include "tool.h"
@@ -146,6 +147,8 @@ public:
     // Rejected while a turn is running.
     std::expected<std::string, std::string> rewindConversation(std::uint64_t turn, bool restore_files, bool fork);
 
+    std::expected<std::string, std::string> reviewHooks(std::string_view arguments);
+
     // Interrupts an active turn or manual compaction.
     void interrupt() noexcept;
 
@@ -208,6 +211,7 @@ private:
                                                              std::string_view final_item = {}) const;
     // The history's size estimate, including the user instructions message.
     [[nodiscard]] std::size_t estimatedContextTokens() const;
+    HookTurn hookTurn(std::string_view id, std::stop_token token) const;
     void emitEvent(const CodexEvent& event) const noexcept;
 
     CodexApiConfig config_;
@@ -222,6 +226,8 @@ private:
     bool has_summary_ = false;
     std::uint64_t compaction_generation_ = 0;
     std::size_t reported_input_tokens_ = 0;
+    Hooks hooks_;
+    std::string_view session_source_ = "startup";
     std::string installation_id_;
     std::string session_id_;
     std::string turn_state_;
