@@ -159,7 +159,7 @@ cut to 64 KiB.
 ### Denied commands
 
 Before starting a shell, `bash` checks the command against five patterns
-(`bash-safety.cpp`). A match returns `command denied: REASON` without running
+(`bash.cpp`). A match returns `command denied: REASON` without running
 anything:
 
 | Matches | Reason |

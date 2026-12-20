@@ -57,7 +57,6 @@ flowchart TB
     subgraph tools["Tools"]
         tool["tool.h — ToolBase, Tool template"]
         impls["read · write · edit · glob · bash"]
-        safety["bash-safety.cpp"]
     end
     subgraph infra["Infrastructure"]
         http["http.cpp — HTTP/1.1 on BearSSL"]
@@ -76,7 +75,6 @@ flowchart TB
     batch --> tool & events
     api --> events & compaction & conversation & items & tool & snapshot
     snapshot --> impls
-    impls --> safety
     catalog --> http
     oauth --> http
     conversation & items & compaction --> json
@@ -102,7 +100,7 @@ flowchart TB
 | `agent.cpp` | `makeCodingTools()` and `makeCodingAgentConfig()`: the seven built-in definitions, including the `agent` tool that starts sub-agents, `ask_user_question` for the interactive UI, and the instructions sent with every request. |
 | `system-prompt.cpp`, `skills.cpp` | The base instructions, the catalog of `SKILL.md` files appended to them, and the global `AGENTS.md` loader. |
 | `tool.h`, `tool.cpp` | The public tool interface. `builtin-tool.h` defines the static adapter contract for built-ins. See [tools](tools.md). |
-| `read.cpp`, `write.cpp`, `edit.cpp`, `glob.cpp`, `bash.cpp`, `bash-safety.cpp`, `ask-user-question.cpp` | The built-in tools. See [built-in tools](../reference/built-in-tools.md). |
+| `read.cpp`, `write.cpp`, `edit.cpp`, `glob.cpp`, `bash.cpp`, `ask-user-question.cpp` | The built-in tools. See [built-in tools](../reference/built-in-tools.md). |
 | `http.cpp` | `performHttpRequest()`: one synchronous HTTP/1.1 request over BearSSL TLS, with proxy support, streaming callbacks, timeouts and cancellation. |
 | `io.h` | File reads and writes, a line reader and a stdout/stderr printer on POSIX calls, in place of the C++ streams, whose locale code is the largest part of a static executable. |
 | `json.cpp` | A small JSON scanner. There is no JSON library; see [design rules](#design-rules). |

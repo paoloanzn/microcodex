@@ -258,7 +258,7 @@ receives a reference to the conversation, event emitter or UI.
 
 Tools run with the same permissions as the MicroCodex process, and nothing
 is sandboxed. `bash` refuses a short denylist of destructive commands before
-starting a shell (`bash-safety.cpp`). The denylist matches the command's text
+starting a shell (`bash.cpp`). The denylist matches the command's text
 and is not a security boundary. Beyond that, the only limits are the tools'
 own rules, such as `write` refusing to replace an existing file. The patterns
 are listed in [built-in tools](../reference/built-in-tools.md#bash).
