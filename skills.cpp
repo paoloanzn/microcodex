@@ -191,10 +191,15 @@ std::vector<SkillMetadata> discoverCodexSkills() {
         iterator.increment(error);
     }
 
-    std::ranges::sort(skills, [](const SkillMetadata& left, const SkillMetadata& right) {
+    // A path occurs once per scan, so (name, path) fully determines the
+    // order. Heap sort keeps the O(n log n) bound without instantiating
+    // introsort's partition and insertion paths for a large owning record.
+    const auto by_name = [](const SkillMetadata& left, const SkillMetadata& right) {
         if (left.name != right.name) return left.name < right.name;
         return left.path < right.path;
-    });
+    };
+    std::ranges::make_heap(skills, by_name);
+    std::ranges::sort_heap(skills, by_name);
     return skills;
 }
 

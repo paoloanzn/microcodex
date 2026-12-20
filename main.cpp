@@ -14,7 +14,6 @@
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
-#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -41,6 +40,7 @@
 #include "oauth.h"
 #include "response-item.h"
 #include "slash-command.h"
+#include "turn-worker.h"
 #include "ui.h"
 
 namespace {
@@ -433,7 +433,7 @@ int runServe(microcodex::CodexApiConfig config) {
     microcodex::io::out() << conversation << "}\n" << microcodex::io::flush;
 
     // A turn's result needs no reply: its last event already reports it.
-    std::future<std::expected<microcodex::CodexApiResponse, std::string>> turn;
+    microcodex::detail::TurnWorker turn(agent);
     microcodex::io::LineReader input(microcodex::io::File::borrow(STDIN_FILENO));
     for (std::string line; input.getline(line);) {
         const auto op = microcodex::json::jsonStringMember(line, "op");
@@ -448,11 +448,9 @@ int runServe(microcodex::CodexApiConfig config) {
         } else if (agent.turnInProgress()) {
             error = "A turn is already running";
         } else {
-            turn = std::async(std::launch::async,
-                              [&agent, message = text->value_or("")] { return agent.sendUserMessage(message); });
+            turn.start(text->value_or(""));
             // Until the turn runs, so that an interrupt sent right after the send reaches it.
-            while (!agent.turnInProgress() &&
-                   turn.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {}
+            while (!agent.turnInProgress() && !turn.ready()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         if (error.empty()) continue;
         const auto id = microcodex::json::findJsonMember(line, "id");

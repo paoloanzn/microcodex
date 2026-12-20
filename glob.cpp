@@ -8,7 +8,12 @@
 
 #include <expected>
 #include <span>
+#include <stop_token>
 #include <string>
+#include <utility>
+
+#include "builtin-tool.h"
+#include "tool.h"
 
 namespace {
 
@@ -73,5 +78,32 @@ std::expected<std::string, std::string> glob(const std::string& pattern) {
 
     return joinMatches(matches.value());
 }
+
+namespace builtin {
+namespace {
+
+Result executeGlob(const ToolArguments& arguments, const std::stop_token stop_token) {
+    auto pattern = arguments.string("pattern");
+    if (!pattern) {
+        return std::unexpected(pattern.error());
+    }
+    if (stop_token.stop_requested()) {
+        return std::unexpected("Tool execution interrupted");
+    }
+    auto result = glob(*pattern);
+    if (!result) return std::unexpected(result.error());
+    return ToolResult{.output = std::move(*result), .edit = {}};
+}
+
+}  // namespace
+
+constexpr Definition glob_tool{
+    .description = "Expand a filesystem glob pattern and return matching paths separated by newlines.",
+    .parameters =
+        R"({"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"],"additionalProperties":false})",
+    .execute = executeGlob,
+};
+
+}  // namespace builtin
 
 }  // namespace microcodex

@@ -10,6 +10,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
@@ -23,132 +24,19 @@
 #include <vector>
 
 #include "api.h"
-#include "ask-user-question.h"
 #include "bash.h"
-#include "edit.h"
-#include "glob.h"
+#include "builtin-registry.h"
+#include "builtin-tool.h"
 #include "json.h"
-#include "read.h"
 #include "skills.h"
 #include "system-prompt.h"
 #include "tool.h"
-#include "write.h"
 
 namespace {
 
 using microcodex::ToolArguments;
 
-std::expected<microcodex::ToolResult, std::string> executeRead(
-    std::expected<std::string, std::string> (*callable)(const std::string&, std::size_t, std::size_t),
-    const ToolArguments& arguments, const std::stop_token stop_token) {
-    auto path = arguments.string("path");
-    auto offset = arguments.size("offset");
-    auto limit = arguments.size("limit");
-    if (!path) return std::unexpected(path.error());
-    if (!offset) return std::unexpected(offset.error());
-    if (!limit) return std::unexpected(limit.error());
-    if (stop_token.stop_requested()) {
-        return std::unexpected("Tool execution interrupted");
-    }
-    auto result = callable(*path, *offset, *limit);
-    if (!result) return std::unexpected(result.error());
-    return microcodex::ToolResult{.output = std::move(*result), .edit = {}};
-}
-
-std::expected<microcodex::ToolResult, std::string> executeWrite(
-    std::expected<int, std::string> (*callable)(const std::string&, std::string_view), const ToolArguments& arguments,
-    const std::stop_token stop_token) {
-    auto path = arguments.string("path");
-    auto content = arguments.string("content");
-    if (!path || !content) {
-        return std::unexpected(!path ? path.error() : content.error());
-    }
-    if (stop_token.stop_requested()) {
-        return std::unexpected("Tool execution interrupted");
-    }
-    auto result = callable(*path, *content);
-    if (!result) {
-        return std::unexpected(result.error());
-    }
-    return microcodex::ToolResult{.output = "Created " + *path, .edit = {}};
-}
-
-std::expected<microcodex::ToolResult, std::string> executeEdit(
-    std::expected<microcodex::EditResult, std::string> (*callable)(const std::string&, std::string_view,
-                                                                   std::string_view, bool),
-    const ToolArguments& arguments, const std::stop_token stop_token) {
-    auto path = arguments.string("path");
-    auto old_content = arguments.string("old_content");
-    auto new_content = arguments.string("new_content");
-    auto replace_all = arguments.boolean("replace_all", false);
-    if (!path || !old_content || !new_content || !replace_all) {
-        if (!path) return std::unexpected(path.error());
-        if (!old_content) return std::unexpected(old_content.error());
-        if (!new_content) return std::unexpected(new_content.error());
-        return std::unexpected(replace_all.error());
-    }
-    if (stop_token.stop_requested()) {
-        return std::unexpected("Tool execution interrupted");
-    }
-    auto result = callable(*path, *old_content, *new_content, *replace_all);
-    if (!result) {
-        return std::unexpected(result.error());
-    }
-    return microcodex::ToolResult{
-        .output = "Edited " + *path,
-        .edit = std::make_shared<microcodex::EditResult>(std::move(*result)),
-    };
-}
-
-std::expected<microcodex::ToolResult, std::string> executeGlob(
-    std::expected<std::string, std::string> (*callable)(const std::string&), const ToolArguments& arguments,
-    const std::stop_token stop_token) {
-    auto pattern = arguments.string("pattern");
-    if (!pattern) {
-        return std::unexpected(pattern.error());
-    }
-    if (stop_token.stop_requested()) {
-        return std::unexpected("Tool execution interrupted");
-    }
-    auto result = callable(*pattern);
-    if (!result) return std::unexpected(result.error());
-    return microcodex::ToolResult{.output = std::move(*result), .edit = {}};
-}
-
-std::expected<microcodex::ToolResult, std::string> executeBash(
-    std::expected<microcodex::BashCommandResult, std::string> (*callable)(const std::string&, std::stop_token),
-    const ToolArguments& arguments, const std::stop_token stop_token) {
-    auto command = arguments.string("command");
-    if (!command) {
-        return std::unexpected(command.error());
-    }
-    auto result = callable(*command, stop_token);
-    if (!result) {
-        return std::unexpected(result.error());
-    }
-
-    std::string output = "{\"stdout\":";
-    microcodex::json::appendString(output, result->output);
-    output += ",\"stderr\":";
-    microcodex::json::appendString(output, result->errors);
-    output += ",\"exit_code\":" + std::to_string(result->error_code) + '}';
-    return microcodex::ToolResult{.output = std::move(output), .edit = {}};
-}
-
 // Set in the environment of every sub-agent the agent tool starts.
-std::expected<microcodex::ToolResult, std::string> executeAskUserQuestion(
-    std::expected<std::string, std::string> (*callable)(const std::vector<microcodex::UserQuestion>&),
-    const ToolArguments& arguments, const std::stop_token stop_token) {
-    auto questions = microcodex::readUserQuestions(arguments);
-    if (!questions) return std::unexpected(questions.error());
-    if (stop_token.stop_requested()) {
-        return std::unexpected("Tool execution interrupted");
-    }
-    auto result = callable(*questions);
-    if (!result) return std::unexpected(result.error());
-    return microcodex::ToolResult{.output = std::move(*result), .edit = {}};
-}
-
 constexpr std::string_view sub_agent_variable = "MICROCODEX_SUB_AGENT";
 // How much of a failed sub-agent's stderr its result keeps, from the end.
 constexpr std::size_t agent_error_tail_bytes = 4096;
@@ -223,13 +111,17 @@ std::optional<std::string> takeConversationId(std::string& stderr_text) {
     return id;
 }
 
-std::expected<microcodex::ToolResult, std::string> executeAgent(
-    std::expected<microcodex::BashCommandResult, std::string> (*callable)(const std::vector<std::string>&, std::string,
-                                                                          std::stop_token),
-    const ToolArguments& arguments, const std::stop_token stop_token) {
+}  // namespace
+
+namespace microcodex {
+
+namespace builtin {
+namespace {
+
+Result executeAgent(const ToolArguments& arguments, const std::stop_token stop_token) {
     auto command = agentCommand(arguments);
     if (!command) return std::unexpected(command.error());
-    auto result = callable(*command, std::string(sub_agent_variable) + "=1", stop_token);
+    auto result = runProgram(*command, std::string(sub_agent_variable) + "=1", stop_token);
     if (!result) return std::unexpected(result.error());
 
     std::string answer = std::move(result->output);
@@ -238,93 +130,93 @@ std::expected<microcodex::ToolResult, std::string> executeAgent(
 
     std::string output = R"({"agent_id":)";
     if (id) {
-        microcodex::json::appendString(output, *id);
+        json::appendString(output, *id);
     } else {
         output += "null";
     }
     output += R"(,"answer":)";
-    microcodex::json::appendString(output, answer);
+    json::appendString(output, answer);
     output += R"(,"exit_code":)" + std::to_string(result->error_code);
     if (result->error_code != 0) {
         const std::string_view errors(result->errors);
         output += R"(,"error":)";
-        microcodex::json::appendString(output,
-                                       errors.substr(errors.size() - std::min(errors.size(), agent_error_tail_bytes)));
+        json::appendString(output, errors.substr(errors.size() - std::min(errors.size(), agent_error_tail_bytes)));
     }
     output += '}';
-    return microcodex::ToolResult{.output = std::move(output), .edit = {}};
+    return ToolResult{.output = std::move(output), .edit = {}};
 }
-
-using ReadTool =
-    microcodex::Tool<std::expected<std::string, std::string>, const std::string&, std::size_t, std::size_t>;
-using WriteTool = microcodex::Tool<std::expected<int, std::string>, const std::string&, std::string_view>;
-using EditTool = microcodex::Tool<std::expected<microcodex::EditResult, std::string>, const std::string&,
-                                  std::string_view, std::string_view, bool>;
-using GlobTool = microcodex::Tool<std::expected<std::string, std::string>, const std::string&>;
-using AgentTool = microcodex::Tool<std::expected<microcodex::BashCommandResult, std::string>,
-                                   const std::vector<std::string>&, std::string, std::stop_token>;
-using AskUserQuestionTool =
-    microcodex::Tool<std::expected<std::string, std::string>, const std::vector<microcodex::UserQuestion>&>;
-using BashTool =
-    microcodex::Tool<std::expected<microcodex::BashCommandResult, std::string>, const std::string&, std::stop_token>;
 
 }  // namespace
 
-namespace microcodex {
+constexpr Definition agent_tool{
+    .description =
+        "Start a sub-agent: a separate MicroCodex session with your tools and working directory. It works on the "
+        "task on its own and returns its final answer and an agent_id. Only use it when the user explicitly asks "
+        "for sub-agents, delegation or parallel agents. Several agent calls in one response run in parallel, so "
+        "never give two of them the same files to edit. Pass agent_id to send a sub-agent a follow-up with its "
+        "conversation kept.",
+    .parameters =
+        R"({"type":"object","properties":{"task":{"type":"string","description":"Everything the sub-agent needs to know: it sees none of this conversation."},"agent_id":{"type":"string","description":"The agent_id of an earlier result, to send that sub-agent a follow-up."},"model":{"type":"string","description":"Defaults to your model; a follow-up keeps the sub-agent's model."},"effort":{"type":"string","description":"Reasoning effort, one of the --effort values. Defaults to yours."}},"required":["task"],"additionalProperties":false})",
+    .execute = executeAgent,
+    // Never nest sub-agents. Each runs a whole turn with its own tool limits.
+    .parent_only = true,
+    .timeout = std::chrono::seconds(0),
+};
+
+}  // namespace builtin
+
+namespace {
+
+struct Registration {
+    std::string_view name;
+    const builtin::Definition& definition;
+};
+
+constexpr auto coding_tools = std::to_array<Registration>({
+    {.name = "read", .definition = builtin::read_tool},
+    {.name = "write", .definition = builtin::write_tool},
+    {.name = "edit", .definition = builtin::edit_tool},
+    {.name = "glob", .definition = builtin::glob_tool},
+    {.name = "bash", .definition = builtin::bash_tool},
+    {.name = "agent", .definition = builtin::agent_tool},
+    {.name = "ask_user_question", .definition = builtin::ask_user_question_tool},
+});
+static_assert(builtin::distinctNames(coding_tools));
+
+// One implementation of the public interface for every built-in signature.
+// Entries and their definitions have static storage, even if a timed-out
+// tool outlives the session that registered it.
+class BuiltinTool final : public ToolBase {
+public:
+    explicit BuiltinTool(const Registration& entry) : entry_(entry) {}
+
+    [[nodiscard]] std::string_view name() const override { return entry_.name; }
+    [[nodiscard]] std::optional<std::chrono::seconds> timeout() const override { return entry_.definition.timeout; }
+    [[nodiscard]] std::string toJsonString() const override {
+        return detail::toolJsonString(
+            {.name = name(), .description = entry_.definition.description, .parameters = entry_.definition.parameters});
+    }
+
+    [[nodiscard]] builtin::Result executeJson(const std::string_view arguments,
+                                              const std::stop_token stop_token) const override {
+        if (stop_token.stop_requested()) return std::unexpected("Tool execution interrupted");
+        auto result = entry_.definition.execute(ToolArguments{arguments}, stop_token);
+        if (stop_token.stop_requested()) return std::unexpected("Tool execution interrupted");
+        return result;
+    }
+
+private:
+    const Registration& entry_;
+};
+
+}  // namespace
 
 std::vector<std::shared_ptr<const ToolBase>> makeCodingTools(const bool interactive) {
     std::vector<std::shared_ptr<const ToolBase>> tools;
-    tools.emplace_back(std::make_shared<ReadTool>(
-        "read", "Read up to limit bytes from a file starting at offset.", read,
-        R"({"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":0}},"required":["path","offset","limit"],"additionalProperties":false})",
-        executeRead));
-    tools.emplace_back(std::make_shared<WriteTool>(
-        "write", "Create a new file with content. Fails when the path already exists.", write,
-        R"({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false})",
-        executeWrite));
-    tools.emplace_back(std::make_shared<EditTool>(
-        "edit", "Replace exact text in an existing file. replace_all defaults to false when omitted.", edit,
-        R"({"type":"object","properties":{"path":{"type":"string"},"old_content":{"type":"string"},"new_content":{"type":"string"},"replace_all":{"type":"boolean","default":false}},"required":["path","old_content","new_content"],"additionalProperties":false})",
-        executeEdit));
-    tools.emplace_back(std::make_shared<GlobTool>(
-        "glob", "Expand a filesystem glob pattern and return matching paths separated by newlines.", glob,
-        R"({"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"],"additionalProperties":false})",
-        executeGlob));
-    tools.emplace_back(std::make_shared<BashTool>(
-        "bash",
-        "Run a shell command in the user's login-shell environment and return JSON containing stdout, stderr, and "
-        "exit_code.",
-        static_cast<std::expected<BashCommandResult, std::string> (*)(const std::string&, std::stop_token)>(bash),
-        R"({"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false})",
-        executeBash));
-    // A sub-agent gets no agent tool, so sub-agents never nest.
-    if (!isSubAgent()) {
-        tools.emplace_back(std::make_shared<AgentTool>(
-            "agent",
-            "Start a sub-agent: a separate MicroCodex session with your tools and working directory. It works on the "
-            "task on its own and returns its final answer and an agent_id. Only use it when the user explicitly asks "
-            "for sub-agents, delegation or parallel agents. Several agent calls in one response run in parallel, so "
-            "never give two of them the same files to edit. Pass agent_id to send a sub-agent a follow-up with its "
-            "conversation kept.",
-            runProgram,
-            R"({"type":"object","properties":{"task":{"type":"string","description":"Everything the sub-agent needs to know: it sees none of this conversation."},"agent_id":{"type":"string","description":"The agent_id of an earlier result, to send that sub-agent a follow-up."},"model":{"type":"string","description":"Defaults to your model; a follow-up keeps the sub-agent's model."},"effort":{"type":"string","description":"Reasoning effort, one of the --effort values. Defaults to yours."}},"required":["task"],"additionalProperties":false})",
-            executeAgent,
-            // A sub-agent runs a whole turn with its own tool timeouts, so
-            // only an interruption stops it.
-            std::chrono::seconds(0)));
-    }
-    if (interactive) {
-        tools.emplace_back(std::make_shared<AskUserQuestionTool>(
-            "ask_user_question",
-            "Ask the user 1 to 4 multiple-choice questions when you need their decision to continue: an ambiguous "
-            "request, a choice between approaches, or a preference. Do not ask what you can find out yourself. "
-            "Question N is question_N with its header_N, multi_select_N and options_N; leave out the questions you "
-            "do not need. Give each 2 to 4 options, one per line as \"Label: what choosing it means\". The user can "
-            "always type another answer. The questions are shown when your turn ends and the answers arrive as the "
-            "user's next message, so end your turn right after calling it.",
-            microcodex::askUserQuestions,
-            R"({"type":"object","properties":{"question_1":{"type":"string","description":"The full question, ending with a question mark."},"header_1":{"type":"string","description":"A label of at most 12 characters, such as Approach."},"multi_select_1":{"type":"boolean","description":"Whether the user may choose several options. Defaults to false."},"options_1":{"type":"string","description":"2 to 4 options, one per line: \"Label: what choosing it means\"."},"question_2":{"type":"string"},"header_2":{"type":"string"},"multi_select_2":{"type":"boolean"},"options_2":{"type":"string"},"question_3":{"type":"string"},"header_3":{"type":"string"},"multi_select_3":{"type":"boolean"},"options_3":{"type":"string"},"question_4":{"type":"string"},"header_4":{"type":"string"},"multi_select_4":{"type":"boolean"},"options_4":{"type":"string"}},"required":["question_1","header_1","options_1"],"additionalProperties":false})",
-            executeAskUserQuestion));
+    for (const auto& entry : coding_tools) {
+        if (entry.definition.parent_only && isSubAgent()) continue;
+        if (entry.definition.interactive_only && !interactive) continue;
+        tools.push_back(std::make_shared<BuiltinTool>(entry));
     }
     return tools;
 }

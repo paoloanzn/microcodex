@@ -6,14 +6,18 @@
 #include <algorithm>
 #include <cstddef>
 #include <expected>
+#include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "builtin-tool.h"
 #include "io.h"
 #include "read.h"
+#include "tool.h"
 
 namespace {
 
@@ -216,5 +220,43 @@ std::expected<EditResult, std::string> edit(const std::string& path, const std::
 
     return EditResult{.path = path, .hunks = std::move(hunks)};
 }
+
+namespace builtin {
+namespace {
+
+Result executeEdit(const ToolArguments& arguments, const std::stop_token stop_token) {
+    auto path = arguments.string("path");
+    auto old_content = arguments.string("old_content");
+    auto new_content = arguments.string("new_content");
+    auto replace_all = arguments.boolean("replace_all", false);
+    if (!path || !old_content || !new_content || !replace_all) {
+        if (!path) return std::unexpected(path.error());
+        if (!old_content) return std::unexpected(old_content.error());
+        if (!new_content) return std::unexpected(new_content.error());
+        return std::unexpected(replace_all.error());
+    }
+    if (stop_token.stop_requested()) {
+        return std::unexpected("Tool execution interrupted");
+    }
+    auto result = edit(*path, *old_content, *new_content, *replace_all);
+    if (!result) {
+        return std::unexpected(result.error());
+    }
+    return ToolResult{
+        .output = "Edited " + *path,
+        .edit = std::make_shared<EditResult>(std::move(*result)),
+    };
+}
+
+}  // namespace
+
+constexpr Definition edit_tool{
+    .description = "Replace exact text in an existing file. replace_all defaults to false when omitted.",
+    .parameters =
+        R"({"type":"object","properties":{"path":{"type":"string"},"old_content":{"type":"string"},"new_content":{"type":"string"},"replace_all":{"type":"boolean","default":false}},"required":["path","old_content","new_content"],"additionalProperties":false})",
+    .execute = executeEdit,
+};
+
+}  // namespace builtin
 
 }  // namespace microcodex

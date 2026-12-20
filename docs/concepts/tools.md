@@ -2,7 +2,7 @@
 
 A **tool** is a C++ function the model can ask MicroCodex to run. This page
 follows one tool, `glob`, from the model's request to the function and back,
-then explains how `CodexApi` runs calls. The six built-in tools are described
+then explains how `CodexApi` runs calls. The seven built-in tools are described
 in [built-in tools](../reference/built-in-tools.md). Writing a new one is
 walked through in [adding a tool](../development/adding-a-tool.md).
 
@@ -36,18 +36,19 @@ text.
 
 ## A tool is three pieces
 
-`makeCodingTools()` in `agent.cpp` builds the `glob` tool in one statement:
+[`glob.cpp`](../../glob.cpp) keeps the function, its JSON adapter and its
+definition together. [`agent.cpp`](../../agent.cpp) registers this definition
+under the wire name `glob`.
 
 ```cpp
-tools.emplace_back(std::make_shared<GlobTool>(
-    "glob", "Expand a filesystem glob pattern and return matching paths separated by newlines.", glob,
-    R"({"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"],"additionalProperties":false})",
-    executeGlob));
+constexpr Definition glob_tool{
+    .description = "Expand a filesystem glob pattern and return matching paths separated by newlines.",
+    .parameters = R"({"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"],"additionalProperties":false})",
+    .execute = executeGlob,
+};
 ```
 
-The statement puts together three pieces:
-
-| Piece | In the statement | What it does |
+| Piece | Example | What it does |
 |---|---|---|
 | **Function** | `glob` | The work. It takes typed parameters and knows nothing about JSON. |
 | **Adapter** | `executeGlob` | The translator. It reads `pattern` out of the JSON arguments, calls `glob`, and turns what it returns into the output text. |
@@ -57,9 +58,7 @@ The adapter is the piece that connects the function to the model. This is
 all of it:
 
 ```cpp
-std::expected<microcodex::ToolResult, std::string> executeGlob(
-    std::expected<std::string, std::string> (*callable)(const std::string&), const ToolArguments& arguments,
-    const std::stop_token stop_token) {
+Result executeGlob(const ToolArguments& arguments, const std::stop_token stop_token) {
     auto pattern = arguments.string("pattern");
     if (!pattern) {
         return std::unexpected(pattern.error());
@@ -67,9 +66,9 @@ std::expected<microcodex::ToolResult, std::string> executeGlob(
     if (stop_token.stop_requested()) {
         return std::unexpected("Tool execution interrupted");
     }
-    auto result = callable(*pattern);
+    auto result = glob(*pattern);
     if (!result) return std::unexpected(result.error());
-    return microcodex::ToolResult{.output = std::move(*result), .edit = {}};
+    return ToolResult{.output = std::move(*result), .edit = {}};
 }
 ```
 
@@ -78,35 +77,26 @@ if the call was stopped, call the function, and wrap its result. Any step can
 fail with a message, and the model receives it as `Error: ` followed by the
 message, such as `Error: No files matched pattern`.
 
-`GlobTool` is the type that holds the three pieces:
-
-```cpp
-using GlobTool = microcodex::Tool<std::expected<std::string, std::string>, const std::string&>;
-```
-
-The template arguments of `Tool<>` are the function's return type and
-parameter types, copied from its declaration.
-
 ## What `CodexApi` sees
 
-`CodexApi` keeps every tool in one list. But each `Tool<>` is a different
-C++ type, because each wraps a function with a different signature: the
-`Tool<>` for `glob` and the `Tool<>` for `read` cannot go in the same
-`std::vector`. So every `Tool<>` derives from one base class, `ToolBase`, and
-the list holds `std::shared_ptr<const ToolBase>`.
+`CodexApi` stores `std::shared_ptr<const ToolBase>`. `makeCodingTools()`
+wraps each enabled definition in the same `BuiltinTool` class. This avoids
+a separate virtual interface implementation and adapter wrapper for each
+function signature. The public `Tool<T, S...>` template remains available
+for custom tools.
 
 `ToolBase` describes a tool from the outside: something with a name, a
 definition, and a way to run a call given as JSON. `CodexApi` uses these four
 members and nothing else:
 
-| `CodexApi` needs to | `ToolBase` member | `Tool<>` answers with |
+| `CodexApi` needs to | `ToolBase` member | Built-in answer |
 |---|---|---|
 | find the tool a call names | `name()` | the name |
 | tell the model about the tool | `toJsonString()` | the definition, as `{"type":"function","name":…,"description":…,"strict":false,"parameters":…}` |
-| run a call | `executeJson(arguments, stop_token)` | the adapter, given the function |
-| know how long a call may run | `timeout()` | an optional limit, the constructor's last argument (see [timeouts](#timeouts)) |
+| run a call | `executeJson(arguments, stop_token)` | the adapter, given a `ToolArguments` view |
+| know how long a call may run | `timeout()` | an optional limit, the definition's `timeout` field (see [timeouts](#timeouts)) |
 
-The function, its parameter types and the adapter stay inside `Tool<>`.
+The function, its parameter types and the adapter stay in the tool module.
 `CodexApi` never sees them, so adding a tool never changes `CodexApi`.
 
 Put together, the `glob` call from the start of this page runs like this:
@@ -114,7 +104,7 @@ Put together, the `glob` call from the start of this page runs like this:
 1. `CodexApi` finds the tool whose `name()` is `glob`.
 2. It calls `executeJson()` with the string
    `{"pattern":"docs/development/*.md"}`, on a thread of its own.
-3. `Tool<>` passes the function and the arguments to `executeGlob`.
+3. `BuiltinTool` passes the arguments and stop token to `executeGlob`.
 4. `executeGlob` reads `pattern` and calls
    `glob("docs/development/*.md")`.
 5. The two paths come back as a `ToolResult`, and `CodexApi` sends its
@@ -155,32 +145,23 @@ The `edit` tool returns `"Edited <path>"` to the model and puts the diff in
 `edit`. The diff is never added to the conversation history, so it costs no
 context tokens. `edit` is the only tool that sets this field.
 
-### Checks `Tool<>` adds
+### Registration and cancellation
 
-`Tool::executeJson()` checks the stop token before it calls the adapter and
-again after, so a call that was stopped never reports success. It also
-refuses to run without an adapter, with
-`Tool 'NAME' has no JSON execution adapter`. The adapter is an optional
-constructor argument, so a tool built without one is still offered to the
-model, but every call of it fails.
+`builtin::Definition` requires a function reference with the adapter's exact
+signature. A missing adapter or a capturing lambda fails to compile. The
+registry checks nonempty, unique names at compile time. `makeCodingTools()`
+filters definitions by `parent_only` and `interactive_only` before creating
+the session's tool list.
 
-### Limits of the function
-
-The function is stored as a plain function pointer, `T (*)(S...)`. Two things
-follow from that:
-
-- **An overloaded function needs a cast** to pick one overload. `bash` has
-  two, so `makeCodingTools()` casts it to the one that takes a stop token.
-- **It cannot carry state.** A pointer to a function captures nothing, so a
-  tool that needs data beyond its arguments has to reach it some other way;
-  see [tools that need session state](../development/adding-a-tool.md#tools-that-need-session-state).
-
-Tools are created once, in `makeCodingTools()`, and never change, so several
-threads can run the same tool at once.
+`BuiltinTool::executeJson()` checks the stop token before and after the
+adapter. The adapter still has to check before a filesystem mutation or pass
+the token to long-running work. The public `Tool<>` template retains its
+optional adapter and reports `Tool 'NAME' has no JSON execution adapter`
+when called without one.
 
 ## Running calls
 
-When a reply contains function calls, `CodexApi::executeToolCalls()` runs all
+When a reply contains function calls, `ToolBatch::run()` in `tool-execution.cpp` runs all
 of them at the same time. It emits `ToolFinished` for each call as soon as
 that call ends, not in the order of the batch. If the first call is slow and
 the second is quick, the second is reported as soon as it is done, without
@@ -193,8 +174,8 @@ sequenceDiagram
     participant A as task: call 1
     participant B as task: call 2
 
-    Turn->>A: std::async (own stop source, start time, timeout)
-    Turn->>B: std::async (own stop source, start time, timeout)
+    Turn->>A: std::jthread (own stop source, start time, timeout)
+    Turn->>B: std::jthread (own stop source, start time, timeout)
     Note over Turn: sleep until a call finishes<br/>or the next deadline passes
     A-->>Turn: marks itself finished
     Turn-->>Turn: emit ToolFinished for call 1
@@ -202,25 +183,23 @@ sequenceDiagram
     Turn->>B: request_stop()
     Note over Turn: sleep until B finishes<br/>or its 2 s grace period ends
     Turn-->>Turn: emit ToolFinished for call 2:<br/>"Error: Tool execution timed out after 120 seconds"
-    Note over B: if still running, the future goes<br/>to a reaper thread and its result is dropped
+    Note over B: if still running, detach the worker<br/>and ignore its result
 ```
 
 Before anything runs, the batch is checked: at most
 `maximum_parallel_tool_calls` (32) calls, each with a non-empty, unique
 `call_id` and a non-empty name. A batch that fails this check fails the turn.
 
-Each call then gets a `ToolTask`: a `std::future` from `std::async`, its own
-`std::stop_source`, its start time and its timeout. `ToolStarted` is emitted
-as each task starts. A `std::stop_callback` on the turn's stop token forwards
-an interruption to every task.
+Each `ToolTask` has a `std::jthread`, a handle to its stop source and an
+optional deadline. `ToolStarted` is emitted as each task starts. A
+`std::stop_callback` on the turn's stop token forwards an interruption to
+every task.
 
-Each task marks itself finished in a `ToolBatchProgress`, shared with the
-collecting thread, just before it returns. The collector sleeps on that
-object's condition variable until a call finishes or the next deadline
-passes, then reports every call that has finished. `std::future` has no way
-to wait for whichever of several futures is ready first, which is why the
-tasks signal it themselves. The object is shared through a `std::shared_ptr`
-because a task that times out may outlive the batch.
+Each worker writes its own slot in `ToolBatchProgress` and signals the
+condition variable. The collector wakes on completion or at the earliest
+deadline. It takes a snapshot of the finished flags under the lock, then
+releases the lock before joining workers, requesting stops or emitting
+events. Only the collector writes the output list, indexed by call position.
 
 ### What a call returns
 
@@ -269,12 +248,11 @@ stopped at the same moment. They then share one 2-second grace period to
 notice the stop and exit. `bash` notices it: it sends `SIGINT` to its process
 group, then `SIGKILL` after one second.
 
-A tool that ignores its stop token cannot be waited for. A `std::future` from
-`std::async` blocks in its destructor until the task finishes, so the future
-is moved to a detached **reaper** thread that waits for it and drops the
-result. The turn goes on without it. This is why a task never captures
-`CodexApi` (`this`): it may outlive the call that started it. It receives
-copies of the tool list, the call and the output limit instead.
+If the grace period expires, the collector detaches that worker and reports
+a timeout without reading its result. The worker may outlive the session,
+so `runWorker()` takes an owned copy of the call, a shared pointer to the
+selected tool, the output limit and shared completion storage. It never
+receives a reference to the conversation, event emitter or UI.
 
 ## Safety
 

@@ -14,7 +14,6 @@
 #include <deque>
 #include <exception>
 #include <expected>
-#include <future>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -30,6 +29,7 @@
 #include "agent.h"
 #include "api.h"
 #include "ask-user-question.h"
+#include "composer.h"
 #include "conversation.h"
 #include "edit.h"
 #include "event-emitter.h"
@@ -40,6 +40,7 @@
 #include "styled-text.h"
 #include "terminal.h"
 #include "tool.h"
+#include "turn-worker.h"
 
 namespace {
 
@@ -56,7 +57,6 @@ using microcodex::ui::wrapStyledText;
 
 constexpr std::size_t maximum_transcript_bytes = std::size_t{512} * 1024;
 constexpr std::size_t maximum_tool_preview_bytes = std::size_t{16} * 1024;
-constexpr std::size_t large_paste_character_threshold = 1000;
 constexpr std::size_t maximum_collapsed_tool_output_rows = 5;
 constexpr int animation_frame_milliseconds = 32;
 constexpr int idle_poll_milliseconds = 250;
@@ -116,9 +116,7 @@ struct OpenQuestions {
 
 struct UiState {
     std::deque<UiEntry> transcript;
-    std::vector<std::pair<std::string, std::string>> pending_pastes;
-    std::string input;
-    std::string paste;
+    microcodex::ui::Composer composer;
     std::string status = "Ready";
     std::string active_model;
     std::string active_effort;
@@ -130,16 +128,14 @@ struct UiState {
     // The open ask_user_question panel. While it is set it takes the keys.
     std::optional<OpenQuestions> question;
     // Selected row of the command menu. The menu's entries are not stored:
-    // they are recomputed from `input`, so they always match the composer.
+    // they are recomputed from the input, so they always match the composer.
     std::size_t command_selection = 0;
-    std::size_t input_cursor = 0;
     std::size_t transcript_bytes = 0;
     std::size_t scroll = 0;
     std::chrono::steady_clock::time_point turn_started_at;
     int working_row = -1;
     bool compacting = false;
     bool tool_output_expanded = false;
-    bool pasting = false;
     bool dirty = true;
     bool quitting = false;
 };
@@ -221,8 +217,7 @@ struct WrappedText {
     int cursor_column = 0;
 };
 
-using TurnResult = std::expected<void, std::string>;
-using TurnFuture = std::future<TurnResult>;
+using microcodex::detail::TurnWorker;
 
 std::size_t editBytes(const std::shared_ptr<const microcodex::EditResult>& edit) {
     if (!edit) return 0;
@@ -484,254 +479,6 @@ void applyPendingEvents(UiState& state, PendingEvents& pending) {
         state.status = "A display update was dropped (out of memory)";
         state.dirty = true;
     }
-}
-
-std::size_t previousUtf8(const std::string_view text, std::size_t offset) {
-    if (offset == 0) {
-        return 0;
-    }
-    --offset;
-    while (offset > 0 && (static_cast<unsigned char>(text[offset]) & 0xc0) == 0x80) {
-        --offset;
-    }
-    return offset;
-}
-
-std::size_t nextUtf8(const std::string_view text, const std::size_t offset) {
-    if (offset >= text.size()) {
-        return text.size();
-    }
-    std::size_t next = offset + 1;
-    while (next < text.size() && (static_cast<unsigned char>(text[next]) & 0xc0) == 0x80) {
-        ++next;
-    }
-    return next;
-}
-
-bool isWordCodepoint(const std::uint32_t codepoint) {
-    return (codepoint >= 'a' && codepoint <= 'z') || (codepoint >= 'A' && codepoint <= 'Z') ||
-           (codepoint >= '0' && codepoint <= '9') || codepoint == '_' || codepoint >= 0x80;
-}
-
-bool isWordAt(const std::string_view text, const std::size_t offset) {
-    return offset < text.size() && isWordCodepoint(decodeCodepoint(text, offset).first);
-}
-
-std::size_t previousWord(const std::string_view text, std::size_t offset) {
-    while (offset > 0) {
-        const std::size_t previous = previousUtf8(text, offset);
-        if (isWordAt(text, previous)) {
-            break;
-        }
-        offset = previous;
-    }
-    while (offset > 0) {
-        const std::size_t previous = previousUtf8(text, offset);
-        if (!isWordAt(text, previous)) {
-            break;
-        }
-        offset = previous;
-    }
-    return offset;
-}
-
-std::size_t nextWord(const std::string_view text, std::size_t offset) {
-    if (isWordAt(text, offset)) {
-        while (offset < text.size() && isWordAt(text, offset)) {
-            offset = nextUtf8(text, offset);
-        }
-        return offset;
-    }
-    while (offset < text.size() && !isWordAt(text, offset)) {
-        offset = nextUtf8(text, offset);
-    }
-    while (offset < text.size() && isWordAt(text, offset)) {
-        offset = nextUtf8(text, offset);
-    }
-    return offset;
-}
-
-std::size_t lineStart(const std::string_view text, const std::size_t offset) {
-    if (offset == 0) {
-        return 0;
-    }
-    const std::size_t newline = text.rfind('\n', offset - 1);
-    return newline == std::string_view::npos ? 0 : newline + 1;
-}
-
-std::size_t lineEnd(const std::string_view text, const std::size_t offset) {
-    const std::size_t newline = text.find('\n', offset);
-    return newline == std::string_view::npos ? text.size() : newline;
-}
-
-int visualColumn(const std::string_view text, const std::size_t start, const std::size_t end) {
-    int column = 0;
-    for (std::size_t offset = start; offset < end;) {
-        const auto [codepoint, length] = decodeCodepoint(text, offset);
-        if (length == 0) {
-            break;
-        }
-        if (codepoint == '\t') {
-            column += 4 - (column % 4);
-        } else if (codepoint != '\r' && codepoint != '\n') {
-            column += std::max(0, tb_wcwidth(codepoint));
-        }
-        offset += length;
-    }
-    return column;
-}
-
-std::size_t offsetAtVisualColumn(const std::string_view text, const std::size_t start, const std::size_t end,
-                                 const int target_column) {
-    int column = 0;
-    std::size_t offset = start;
-    while (offset < end) {
-        const auto [codepoint, length] = decodeCodepoint(text, offset);
-        if (length == 0) {
-            break;
-        }
-        int width = 0;
-        if (codepoint == '\t') {
-            width = 4 - (column % 4);
-        } else if (codepoint != '\r' && codepoint != '\n') {
-            width = std::max(0, tb_wcwidth(codepoint));
-        }
-        if (column + width > target_column) {
-            break;
-        }
-        column += width;
-        offset += length;
-    }
-    return offset;
-}
-
-enum class VerticalDirection : std::uint8_t {
-    Up,
-    Down,
-};
-
-std::size_t moveCursorVertically(const std::string_view text, const std::size_t cursor,
-                                 const VerticalDirection direction) {
-    const std::size_t current_start = lineStart(text, cursor);
-    const std::size_t current_end = lineEnd(text, cursor);
-    const int column = visualColumn(text, current_start, cursor);
-
-    if (direction == VerticalDirection::Up) {
-        if (current_start == 0) {
-            return cursor;
-        }
-        const std::size_t previous_end = current_start - 1;
-        const std::size_t previous_start = lineStart(text, previous_end);
-        return offsetAtVisualColumn(text, previous_start, previous_end, column);
-    }
-    if (current_end == text.size()) {
-        return cursor;
-    }
-    const std::size_t next_start = current_end + 1;
-    const std::size_t next_end = lineEnd(text, next_start);
-    return offsetAtVisualColumn(text, next_start, next_end, column);
-}
-
-void keepCursorOutsidePaste(UiState& state) {
-    for (const auto& [placeholder, paste] : state.pending_pastes) {
-        const auto position = state.input.find(placeholder);
-        if (position != std::string::npos && state.input_cursor > position &&
-            state.input_cursor < position + placeholder.size()) {
-            state.input_cursor = position + placeholder.size();
-        }
-    }
-}
-
-void eraseInputRange(UiState& state, std::size_t first, std::size_t last) {
-    if (first == last) return;
-    // A placeholder is one editable unit, including for word and line erases.
-    bool expanded = true;
-    while (expanded) {
-        expanded = false;
-        for (const auto& [placeholder, paste] : state.pending_pastes) {
-            const auto position = state.input.find(placeholder);
-            if (position != std::string::npos && first < position + placeholder.size() && last > position &&
-                (first > position || last < position + placeholder.size())) {
-                first = std::min(first, position);
-                last = std::max(last, position + placeholder.size());
-                expanded = true;
-            }
-        }
-    }
-    std::erase_if(state.pending_pastes, [&](const auto& entry) {
-        const auto position = state.input.find(entry.first);
-        return position != std::string::npos && first < position + entry.first.size() && last > position;
-    });
-    state.input.erase(first, last - first);
-    state.input_cursor = first;
-    state.dirty = true;
-}
-
-void insertCodepoint(UiState& state, const std::uint32_t codepoint) {
-    std::array<char, 7> utf8{};
-    const int length = tb_utf8_unicode_to_char(utf8.data(), codepoint);
-    if (length <= 0) {
-        return;
-    }
-    keepCursorOutsidePaste(state);
-    state.input.insert(state.input_cursor, utf8.data(), static_cast<std::size_t>(length));
-    state.input_cursor += static_cast<std::size_t>(length);
-    state.dirty = true;
-}
-
-bool isInvisiblePasteCodepoint(const std::uint32_t codepoint) {
-    // Keep pasted control and format characters out of termbox's display
-    // buffer. They remain in the pending paste and are restored on send.
-    if ((codepoint < 0x20 && codepoint != '\r' && codepoint != '\n' && codepoint != '\t') ||
-        (codepoint >= 0x7f && codepoint <= 0x9f)) {
-        return true;
-    }
-    return codepoint == 0x00ad || codepoint == 0x061c || (codepoint >= 0x200b && codepoint <= 0x200f) ||
-           (codepoint >= 0x202a && codepoint <= 0x202e) || (codepoint >= 0x2060 && codepoint <= 0x206f) ||
-           codepoint == 0xfeff;
-}
-
-bool pasteNeedsSafeDisplay(const std::string_view paste) {
-    for (std::size_t offset = 0; offset < paste.size();) {
-        const auto [codepoint, length] = decodeCodepoint(paste, offset);
-        if (length == 0) {
-            return true;
-        }
-        if (isInvisiblePasteCodepoint(codepoint)) {
-            return true;
-        }
-        offset += length;
-    }
-    return false;
-}
-
-void insertPaste(UiState& state) {
-    for (std::size_t position = state.paste.find('\r'); position != std::string::npos;
-         position = state.paste.find('\r', position)) {
-        if (position + 1 < state.paste.size() && state.paste[position + 1] == '\n') {
-            state.paste.erase(position, 1);
-        } else {
-            state.paste[position++] = '\n';
-        }
-    }
-    const auto character_count = static_cast<std::size_t>(
-        std::ranges::count_if(state.paste, [](const unsigned char byte) { return (byte & 0xc0) != 0x80; }));
-    std::string displayed;
-    if (character_count > large_paste_character_threshold || pasteNeedsSafeDisplay(state.paste)) {
-        const std::string base = "[Pasted Content " + std::to_string(character_count) + " chars]";
-        displayed = base;
-        for (std::size_t number = 2; state.input.find(displayed) != std::string::npos; ++number) {
-            displayed = base + " #" + std::to_string(number);
-        }
-        state.pending_pastes.emplace_back(displayed, std::move(state.paste));
-    } else {
-        displayed = std::move(state.paste);
-    }
-    keepCursorOutsidePaste(state);
-    state.input.insert(state.input_cursor, displayed);
-    state.input_cursor += displayed.size();
-    state.paste.clear();
-    state.dirty = true;
 }
 
 // Tab stops are every four columns.
@@ -1313,7 +1060,7 @@ std::vector<StyledLine> overlayLines(const UiState& state, const microcodex::Sla
         return lines;
     }
 
-    const std::vector<const microcodex::SlashCommand*> matches = commands.completions(state.input);
+    const std::vector<const microcodex::SlashCommand*> matches = commands.completions(state.composer.text());
     if (matches.empty()) return lines;
     std::vector<std::string> labels;
     std::size_t label_width = 0;
@@ -1421,7 +1168,7 @@ void drawPrompt(const UiState& state, const WrappedText& prompt, const ComposerL
         } else {
             appendSpan(line, prompt.lines[index]);
         }
-        if (state.input.empty() && index == 0) {
+        if (state.composer.text().empty() && index == 0) {
             appendSpan(line, "Ask MicroCodex to do anything", muted_foreground | TB_DIM);
         }
         drawLine(prompt_top + prompt_row, line, width);
@@ -1440,7 +1187,7 @@ int render(UiState& state, const microcodex::SlashCommandRegistry& commands, con
         return result;
     }
 
-    const WrappedText prompt = wrapText(state.input, width, "› ", "  ", state.input_cursor);
+    const WrappedText prompt = wrapText(state.composer.text(), width, "› ", "  ", state.composer.cursor());
     const std::vector<StyledLine> overlay = overlayLines(state, commands, width);
     const ComposerLayout layout = composerLayout(prompt, height, turn_active, overlay.size());
     const int body_rows = std::max(0, height - layout.lowerRows());
@@ -1489,41 +1236,17 @@ int render(UiState& state, const microcodex::SlashCommandRegistry& commands, con
     return result;
 }
 
-// The composer text with each paste label replaced by its pasted text.
-std::string composerMessage(const UiState& state) {
-    std::string message = state.input;
-    for (const auto& [placeholder, paste] : state.pending_pastes) {
-        const std::size_t position = message.find(placeholder);
-        if (position != std::string::npos) {
-            message.replace(position, placeholder.size(), paste);
-        }
-    }
-    return message;
-}
-
 void setComposerText(UiState& state, std::string text) {
-    state.input = std::move(text);
-    state.input_cursor = state.input.size();
+    state.composer.setText(std::move(text));
     state.dirty = true;
-}
-
-void clearComposer(UiState& state) {
-    state.input.clear();
-    state.pending_pastes.clear();
-    state.input_cursor = 0;
 }
 
 // A message starts a turn; no message requests manual compaction. Both own
 // the same worker slot so interrupt, quit and command refusal work for either.
-void startWorker(UiState& state, microcodex::CodexApi& api, TurnFuture& turn, std::optional<std::string> message) {
+void startWorker(UiState& state, TurnWorker& turn, std::optional<std::string> message) {
     const bool compacting = !message;
     try {
-        turn = std::async(std::launch::async, [&api, message = std::move(message)]() -> TurnResult {
-            if (!message) return api.compactConversation();
-            auto response = api.sendUserMessage(*message);
-            if (!response) return std::unexpected(std::move(response.error()));
-            return {};
-        });
+        turn.start(std::move(message));
         state.compacting = compacting;
         state.turn_started_at = std::chrono::steady_clock::now();
         state.status = compacting ? "Compacting context..." : "Starting turn...";
@@ -1534,26 +1257,26 @@ void startWorker(UiState& state, microcodex::CodexApi& api, TurnFuture& turn, st
     state.dirty = true;
 }
 
-void sendMessage(UiState& state, microcodex::CodexApi& api, TurnFuture& turn, std::string message);
+void sendMessage(UiState& state, TurnWorker& turn, std::string message);
 
-void startTurn(UiState& state, microcodex::CodexApi& api, TurnFuture& turn) {
-    if (turn.valid()) {
+void startTurn(UiState& state, TurnWorker& turn) {
+    if (turn.active()) {
         state.status = "A turn is already running";
         state.dirty = true;
         return;
     }
-    if (state.input.empty()) {
+    if (state.composer.text().empty()) {
         state.status = "Enter a message first";
         state.dirty = true;
         return;
     }
 
-    std::string message = composerMessage(state);
-    clearComposer(state);
-    sendMessage(state, api, turn, std::move(message));
+    std::string message = state.composer.message();
+    state.composer.clear();
+    sendMessage(state, turn, std::move(message));
 }
 
-void sendMessage(UiState& state, microcodex::CodexApi& api, TurnFuture& turn, std::string message) {
+void sendMessage(UiState& state, TurnWorker& turn, std::string message) {
     state.scroll = 0;
     addEntry(state, {
                         .kind = EntryKind::User,
@@ -1566,16 +1289,16 @@ void sendMessage(UiState& state, microcodex::CodexApi& api, TurnFuture& turn, st
                         .edit = {},
                     });
 
-    startWorker(state, api, turn, std::move(message));
+    startWorker(state, turn, std::move(message));
 }
 
-void collectFinishedTurn(UiState& state, PendingEvents& pending, TurnFuture& turn) {
-    if (!turn.valid() || turn.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+void collectFinishedTurn(UiState& state, PendingEvents& pending, TurnWorker& turn) {
+    if (!turn.ready()) {
         return;
     }
 
     try {
-        TurnResult result = turn.get();
+        auto result = turn.collect();
         // All normal terminal events are emitted before sendUserMessage()
         // returns. Drain once more before deciding whether an error still
         // needs to be displayed.
@@ -1610,8 +1333,8 @@ void collectFinishedTurn(UiState& state, PendingEvents& pending, TurnFuture& tur
     }
 }
 
-void resetConversation(UiState& state, microcodex::CodexApi& api, const TurnFuture& turn) {
-    if (turn.valid()) {
+void resetConversation(UiState& state, microcodex::CodexApi& api, const TurnWorker& turn) {
+    if (turn.active()) {
         state.status = "Interrupt the active turn before resetting";
         state.dirty = true;
         return;
@@ -1674,9 +1397,9 @@ bool askToRestoreFiles(UiState& state, const microcodex::CodexApi& api, const st
 // Without a turn, opens a picker of recent user messages. With one whose
 // files can be restored, asks whether they should be. Then rewinds or forks
 // the agent, reloads the transcript and puts that message in the composer.
-void rewindConversation(UiState& state, microcodex::CodexApi& api, const TurnFuture& turn,
+void rewindConversation(UiState& state, microcodex::CodexApi& api, const TurnWorker& turn,
                         const microcodex::RewindConversation& rewind) {
-    if (turn.valid()) {
+    if (turn.active()) {
         addMessage(state, EntryKind::Error,
                    rewind.fork ? "Cannot fork while a turn is running" : "Cannot rewind while a turn is running");
         return;
@@ -1715,18 +1438,18 @@ struct Overloaded : Handlers... {
 };
 
 // The only place slash-command effects are carried out.
-void applyCommandEffect(UiState& state, microcodex::CodexApi& api, TurnFuture& turn, microcodex::CommandEffect effect) {
+void applyCommandEffect(UiState& state, microcodex::CodexApi& api, TurnWorker& turn, microcodex::CommandEffect effect) {
     std::visit(Overloaded{
                    [&state](microcodex::ShowNotice& notice) { addMessage(state, EntryKind::Notice, notice.text); },
                    [&state](microcodex::ShowError& error) { addMessage(state, EntryKind::Error, error.text); },
                    [&state](microcodex::SetComposerText& draft) { setComposerText(state, std::move(draft.text)); },
                    [&](microcodex::ResetConversation& /*reset*/) { resetConversation(state, api, turn); },
                    [&](microcodex::CompactConversation& /*compact*/) {
-                       if (turn.valid()) {
+                       if (turn.active()) {
                            addMessage(state, EntryKind::Error, "Cannot compact context while a turn is running");
                            return;
                        }
-                       startWorker(state, api, turn, std::nullopt);
+                       startWorker(state, turn, std::nullopt);
                    },
                    [&](microcodex::RewindConversation& rewind) { rewindConversation(state, api, turn, rewind); },
                    [&state](microcodex::Quit& /*quit*/) { state.quitting = true; },
@@ -1737,7 +1460,7 @@ void applyCommandEffect(UiState& state, microcodex::CodexApi& api, TurnFuture& t
                    },
                    [&](microcodex::UpdateApi& update) {
                        // The worker thread owns the agent during a turn.
-                       if (turn.valid()) {
+                       if (turn.active()) {
                            addMessage(state, EntryKind::Error, "The agent cannot change while a turn is running");
                            return;
                        }
@@ -1749,8 +1472,8 @@ void applyCommandEffect(UiState& state, microcodex::CodexApi& api, TurnFuture& t
                effect);
 }
 
-microcodex::CommandSnapshot commandSnapshot(const microcodex::CodexApi& api, const TurnFuture& turn) {
-    microcodex::CommandSnapshot snapshot{.turn_running = turn.valid(), .agent = std::nullopt};
+microcodex::CommandSnapshot commandSnapshot(const microcodex::CodexApi& api, const TurnWorker& turn) {
+    microcodex::CommandSnapshot snapshot{.turn_running = turn.active(), .agent = std::nullopt};
     if (!snapshot.turn_running) {
         if (auto status = api.status()) snapshot.agent = std::move(*status);
     }
@@ -1759,11 +1482,11 @@ microcodex::CommandSnapshot commandSnapshot(const microcodex::CodexApi& api, con
 
 // Runs `line` when it names a registered command. Returns false otherwise,
 // so the caller can send it as a message.
-bool runCommand(UiState& state, microcodex::CodexApi& api, TurnFuture& turn,
+bool runCommand(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
                 const microcodex::SlashCommandRegistry& commands, const std::string& line) {
     std::optional<std::vector<microcodex::CommandEffect>> effects = commands.dispatch(line, commandSnapshot(api, turn));
     if (!effects) return false;
-    clearComposer(state);
+    state.composer.clear();
     state.scroll = 0;
     for (microcodex::CommandEffect& effect : *effects) {
         applyCommandEffect(state, api, turn, std::move(effect));
@@ -1777,12 +1500,12 @@ bool runCommand(UiState& state, microcodex::CodexApi& api, TurnFuture& turn,
     return true;
 }
 
-void submitInput(UiState& state, microcodex::CodexApi& api, TurnFuture& turn,
+void submitInput(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
                  const microcodex::SlashCommandRegistry& commands) {
-    if (state.input.starts_with('/') && runCommand(state, api, turn, commands, composerMessage(state))) {
+    if (state.composer.text().starts_with('/') && runCommand(state, api, turn, commands, state.composer.message())) {
         return;
     }
-    startTurn(state, api, turn);
+    startTurn(state, turn);
 }
 
 bool isScrollKey(const tb_event& event) {
@@ -1793,7 +1516,7 @@ bool isScrollKey(const tb_event& event) {
 // Records the answer to the current question. After the last one, closes
 // the panel and sends all answers as the next user message. The composer
 // keeps any draft.
-void answerQuestion(UiState& state, OpenQuestions& open, microcodex::CodexApi& api, TurnFuture& turn) {
+void answerQuestion(UiState& state, OpenQuestions& open, TurnWorker& turn) {
     const microcodex::UserQuestion& question = open.questions[open.answers.size()];
     std::string answer;
     if (question.multi_select) {
@@ -1821,14 +1544,14 @@ void answerQuestion(UiState& state, OpenQuestions& open, microcodex::CodexApi& a
         message += "\n- " + open.questions[index].question + " " + open.answers[index];
     }
     state.question.reset();
-    sendMessage(state, api, turn, std::move(message));
+    sendMessage(state, turn, std::move(message));
 }
 
 // The open questions are modal like a picker. Up and Down select, a digit
 // picks its option (or toggles it with multiSelect), any other text goes to
 // the "Other" row, and Esc or Ctrl-C closes the panel so the user can write
 // a message instead.
-bool handleQuestionKey(UiState& state, microcodex::CodexApi& api, TurnFuture& turn, const tb_event& event) {
+bool handleQuestionKey(UiState& state, TurnWorker& turn, const tb_event& event) {
     if (!state.question || event.key == TB_KEY_CTRL_Q || event.key == TB_KEY_CTRL_L || isScrollKey(event)) {
         return false;
     }
@@ -1845,9 +1568,9 @@ bool handleQuestionKey(UiState& state, microcodex::CodexApi& api, TurnFuture& tu
         state.question.reset();
         state.status = "Questions dismissed";
     } else if (event.key == TB_KEY_ENTER) {
-        answerQuestion(state, open, api, turn);
+        answerQuestion(state, open, turn);
     } else if (event.key == TB_KEY_BACKSPACE || event.key == TB_KEY_BACKSPACE2) {
-        if (!open.other.empty()) open.other.erase(previousUtf8(open.other, open.other.size()));
+        if (!open.other.empty()) open.other.erase(microcodex::ui::previousUtf8(open.other, open.other.size()));
     } else if (question.multi_select && !on_other && event.ch == ' ') {
         open.checked[open.selected] = !open.checked[open.selected];
     } else if (digit) {
@@ -1855,7 +1578,7 @@ bool handleQuestionKey(UiState& state, microcodex::CodexApi& api, TurnFuture& tu
         if (open.selected < options && question.multi_select) {
             open.checked[open.selected] = !open.checked[open.selected];
         } else if (open.selected < options) {
-            answerQuestion(state, open, api, turn);
+            answerQuestion(state, open, turn);
         }
     } else if (event.ch != 0 && tb_iswprint(event.ch) != 0) {
         open.selected = options;
@@ -1869,7 +1592,7 @@ bool handleQuestionKey(UiState& state, microcodex::CodexApi& api, TurnFuture& tu
 
 // An open picker is modal: it takes every key except quitting, redrawing
 // and scrolling.
-bool handlePickerKey(UiState& state, microcodex::CodexApi& api, TurnFuture& turn,
+bool handlePickerKey(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
                      const microcodex::SlashCommandRegistry& commands, const tb_event& event) {
     if (!state.picker || event.key == TB_KEY_CTRL_Q || event.key == TB_KEY_CTRL_L || isScrollKey(event)) {
         return false;
@@ -1893,9 +1616,9 @@ bool handlePickerKey(UiState& state, microcodex::CodexApi& api, TurnFuture& turn
 }
 
 // Up and Down select a command, Tab completes its name, and Enter runs it.
-bool handleCommandMenuKey(UiState& state, microcodex::CodexApi& api, TurnFuture& turn,
+bool handleCommandMenuKey(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
                           const microcodex::SlashCommandRegistry& commands, const tb_event& event) {
-    const std::vector<const microcodex::SlashCommand*> matches = commands.completions(state.input);
+    const std::vector<const microcodex::SlashCommand*> matches = commands.completions(state.composer.text());
     if (matches.empty()) return false;
     const std::size_t selected = std::min(state.command_selection, matches.size() - 1);
     const microcodex::SlashCommand& command = *matches[selected];
@@ -1916,126 +1639,36 @@ bool handleCommandMenuKey(UiState& state, microcodex::CodexApi& api, TurnFuture&
     return true;
 }
 
-void eraseBeforeCursor(UiState& state) {
-    if (state.input_cursor == 0) {
-        return;
-    }
-    const std::size_t previous = previousUtf8(state.input, state.input_cursor);
-    eraseInputRange(state, previous, state.input_cursor);
-}
-
-void erasePreviousWord(UiState& state) {
-    if (state.input_cursor == 0) {
-        return;
-    }
-    const std::size_t start = previousWord(state.input, state.input_cursor);
-    eraseInputRange(state, start, state.input_cursor);
-}
-
-void eraseAtCursor(UiState& state) {
-    if (state.input_cursor >= state.input.size()) {
-        return;
-    }
-    const std::size_t next = nextUtf8(state.input, state.input_cursor);
-    eraseInputRange(state, state.input_cursor, next);
-}
-
-void appendPastedKey(UiState& state, const tb_event& event) {
-    if (event.key == TB_KEY_ENTER) {
-        state.paste += '\r';
-    } else if (event.key == TB_KEY_CTRL_J) {
-        state.paste += '\n';
-    } else if (event.key == TB_KEY_TAB) {
-        state.paste += '\t';
-    } else if (event.ch != 0) {
-        std::array<char, 7> utf8{};
-        const int length = tb_utf8_unicode_to_char(utf8.data(), event.ch);
-        if (length > 0) {
-            state.paste.append(utf8.data(), static_cast<std::size_t>(length));
-        }
-    }
-}
-
-void moveInputCursor(UiState& state, const std::size_t cursor) {
-    state.input_cursor = cursor;
-    state.dirty = true;
-}
-
-bool hasAlt(const tb_event& event) { return (event.mod & TB_MOD_ALT) != 0; }
-
-// Quit, line jumps, and the Escape-prefixed word jumps many terminals send for
-// option-left and option-right.
-bool handleQuitOrJumpKey(UiState& state, const tb_event& event) {
-    if (event.key == TB_KEY_CTRL_Q) {
-        state.quitting = true;
-        return true;
-    }
-    if (event.key == TB_KEY_CTRL_A) {
-        moveInputCursor(state, lineStart(state.input, state.input_cursor));
-        return true;
-    }
-    if (event.key == TB_KEY_CTRL_E) {
-        moveInputCursor(state, lineEnd(state.input, state.input_cursor));
-        return true;
-    }
-    if (hasAlt(event) && (event.ch == 'b' || event.ch == 'B')) {
-        // Many terminals encode option-left as escape followed by "b".
-        moveInputCursor(state, previousWord(state.input, state.input_cursor));
-        return true;
-    }
-    if (hasAlt(event) && (event.ch == 'f' || event.ch == 'F')) {
-        // Likewise, option-right is commonly sent as meta-f.
-        moveInputCursor(state, nextWord(state.input, state.input_cursor));
-        return true;
-    }
-    return false;
-}
-
-void interruptOrClearInput(UiState& state, microcodex::CodexApi& api, const TurnFuture& turn) {
-    if (turn.valid()) {
+void interruptOrClearInput(UiState& state, microcodex::CodexApi& api, const TurnWorker& turn) {
+    if (turn.active()) {
         api.interrupt();
         state.status = "Interrupting turn...";
-    } else if (!state.input.empty() || !state.pending_pastes.empty()) {
-        state.input.clear();
-        state.pending_pastes.clear();
-        state.input_cursor = 0;
+    } else if (!state.composer.empty()) {
+        state.composer.clear();
         state.status = "Input cleared";
     }
     state.dirty = true;
 }
 
-// Interrupting, quitting with Ctrl-D, resetting, and erasing to either end
-// of the input.
-bool handleControlKey(UiState& state, microcodex::CodexApi& api, const TurnFuture& turn, const tb_event& event) {
+// Session shortcuts run before ordinary composer edits.
+bool handleControlKey(UiState& state, microcodex::CodexApi& api, const TurnWorker& turn, const tb_event& event) {
     if (event.key == TB_KEY_CTRL_C || event.key == TB_KEY_ESC) {
         interruptOrClearInput(state, api, turn);
         return true;
     }
-    if (event.key == TB_KEY_CTRL_D) {
-        if (!turn.valid() && state.input.empty()) {
-            state.quitting = true;
-        } else {
-            eraseAtCursor(state);
-        }
+    if (event.key == TB_KEY_CTRL_Q || (event.key == TB_KEY_CTRL_D && !turn.active() && state.composer.text().empty())) {
+        state.quitting = true;
         return true;
     }
     if (event.key == TB_KEY_CTRL_R) {
         resetConversation(state, api, turn);
         return true;
     }
-    if (event.key == TB_KEY_CTRL_U) {
-        eraseInputRange(state, 0, state.input_cursor);
-        return true;
-    }
-    if (event.key == TB_KEY_CTRL_K) {
-        eraseInputRange(state, state.input_cursor, state.input.size());
-        return true;
-    }
     return false;
 }
 
-// Redraw, tool output expansion, newlines, sending, and character erases.
-bool handleEditKey(UiState& state, microcodex::CodexApi& api, TurnFuture& turn,
+// Redraw, tool output expansion and sending.
+bool handleEditKey(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
                    const microcodex::SlashCommandRegistry& commands, const tb_event& event) {
     if (event.key == TB_KEY_CTRL_L) {
         tb_invalidate();
@@ -2048,63 +1681,8 @@ bool handleEditKey(UiState& state, microcodex::CodexApi& api, TurnFuture& turn,
         state.dirty = true;
         return true;
     }
-    if (event.key == TB_KEY_CTRL_J) {
-        insertCodepoint(state, '\n');
-        return true;
-    }
     if (event.key == TB_KEY_ENTER) {
         submitInput(state, api, turn, commands);
-        return true;
-    }
-    if (event.key == TB_KEY_BACKSPACE || event.key == TB_KEY_BACKSPACE2) {
-        if (hasAlt(event)) {
-            erasePreviousWord(state);
-        } else {
-            eraseBeforeCursor(state);
-        }
-        return true;
-    }
-    if (event.key == TB_KEY_DELETE) {
-        eraseAtCursor(state);
-        return true;
-    }
-    return false;
-}
-
-bool handleCursorKey(UiState& state, const tb_event& event) {
-    const bool word_jump = (event.mod & (TB_MOD_ALT | TB_MOD_CTRL)) != 0;
-    if (event.key == TB_KEY_ARROW_LEFT) {
-        moveInputCursor(state, word_jump ? previousWord(state.input, state.input_cursor)
-                                         : previousUtf8(state.input, state.input_cursor));
-        return true;
-    }
-    if (event.key == TB_KEY_ARROW_RIGHT) {
-        moveInputCursor(
-            state, word_jump ? nextWord(state.input, state.input_cursor) : nextUtf8(state.input, state.input_cursor));
-        return true;
-    }
-    if (hasAlt(event) && event.key == TB_KEY_ARROW_UP) {
-        moveInputCursor(state, lineStart(state.input, state.input_cursor));
-        return true;
-    }
-    if (hasAlt(event) && event.key == TB_KEY_ARROW_DOWN) {
-        moveInputCursor(state, lineEnd(state.input, state.input_cursor));
-        return true;
-    }
-    if (event.key == TB_KEY_HOME) {
-        moveInputCursor(state, 0);
-        return true;
-    }
-    if (event.key == TB_KEY_END) {
-        moveInputCursor(state, state.input.size());
-        return true;
-    }
-    if (event.key == TB_KEY_ARROW_UP) {
-        moveInputCursor(state, moveCursorVertically(state.input, state.input_cursor, VerticalDirection::Up));
-        return true;
-    }
-    if (event.key == TB_KEY_ARROW_DOWN) {
-        moveInputCursor(state, moveCursorVertically(state.input, state.input_cursor, VerticalDirection::Down));
         return true;
     }
     return false;
@@ -2128,35 +1706,24 @@ bool handleScrollKey(UiState& state, const tb_event& event) {
     return false;
 }
 
-void handleKey(UiState& state, microcodex::CodexApi& api, TurnFuture& turn,
+void handleKey(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
                const microcodex::SlashCommandRegistry& commands, const tb_event& event) {
-    const std::size_t input_size = state.input.size();
-    const bool handled =
-        handleQuestionKey(state, api, turn, event) || handlePickerKey(state, api, turn, commands, event) ||
-        handleCommandMenuKey(state, api, turn, commands, event) || handleQuitOrJumpKey(state, event) ||
-        handleControlKey(state, api, turn, event) || handleEditKey(state, api, turn, commands, event) ||
-        handleCursorKey(state, event) || handleScrollKey(state, event);
-    if (!handled && event.ch != 0 && (tb_iswprint(event.ch) != 0)) {
-        insertCodepoint(state, event.ch);
-    }
+    const std::size_t input_size = state.composer.text().size();
+    const bool handled = handleQuestionKey(state, turn, event) || handlePickerKey(state, api, turn, commands, event) ||
+                         handleCommandMenuKey(state, api, turn, commands, event) ||
+                         handleControlKey(state, api, turn, event) ||
+                         handleEditKey(state, api, turn, commands, event) || handleScrollKey(state, event);
+    if (!handled && state.composer.handleKey(event)) state.dirty = true;
     // Editing the filter starts the command menu from its first entry.
-    if (state.input.size() != input_size) state.command_selection = 0;
+    if (state.composer.text().size() != input_size) state.command_selection = 0;
 }
 
 // Applies one terminal event. Keys between the bracketed-paste markers are
 // collected into the pending paste instead of being handled as keys.
-void handleEvent(UiState& state, microcodex::CodexApi& api, TurnFuture& turn,
+void handleEvent(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
                  const microcodex::SlashCommandRegistry& commands, const tb_event& event) {
-    if (event.type == microcodex::terminal::paste_start_event) {
-        state.paste.clear();
-        state.pasting = true;
-    } else if (event.type == microcodex::terminal::paste_end_event) {
-        if (state.pasting) {
-            insertPaste(state);
-            state.pasting = false;
-        }
-    } else if (state.pasting && event.type == TB_EVENT_KEY) {
-        appendPastedKey(state, event);
+    if (state.composer.handlePaste(event)) {
+        if (event.type == microcodex::terminal::paste_end_event) state.dirty = true;
     } else if (event.type == TB_EVENT_KEY || event.type == TB_EVENT_MOUSE) {
         handleKey(state, api, turn, commands, event);
     } else if (event.type == TB_EVENT_RESIZE) {
@@ -2190,7 +1757,7 @@ std::expected<void, std::string> runInteractive(CodexApiConfig config, const Sla
     state.active_effort = config.reasoning_effort;
     CodexApi api(std::move(config), emitter);
     connectAgentTool(api);
-    TurnFuture turn;
+    TurnWorker turn(api);
 
     auto history = loadSavedHistory(state, api);
     if (!history) return std::unexpected(history.error());
@@ -2209,7 +1776,7 @@ std::expected<void, std::string> runInteractive(CodexApiConfig config, const Sla
         collectFinishedTurn(state, pending, turn);
 
         if (state.dirty) {
-            const int rendered = render(state, commands, turn.valid());
+            const int rendered = render(state, commands, turn.active());
             if (rendered != TB_OK) {
                 terminal_error = "Could not render terminal UI: " + std::string(tb_strerror(rendered));
                 break;
@@ -2218,10 +1785,10 @@ std::expected<void, std::string> runInteractive(CodexApiConfig config, const Sla
 
         tb_event event{};
         const int polled = microcodex::terminal::peekEvent(
-            &event, turn.valid() ? animation_frame_milliseconds : idle_poll_milliseconds);
+            &event, turn.active() ? animation_frame_milliseconds : idle_poll_milliseconds);
         if (polled == TB_OK) {
             handleEvent(state, api, turn, commands, event);
-        } else if (polled == TB_ERR_NO_EVENT && turn.valid()) {
+        } else if (polled == TB_ERR_NO_EVENT && turn.active()) {
             // Only the status row changes between API updates. Redrawing
             // that row avoids re-wrapping and reallocating the transcript
             // 31 times per second just to animate seven characters.
@@ -2239,7 +1806,7 @@ std::expected<void, std::string> runInteractive(CodexApiConfig config, const Sla
     // Shut down before joining: a newly launched worker may not yet have
     // installed its stop source when the user quits.
     api.shutdown();
-    if (turn.valid()) turn.wait();
+    turn.wait();
     if (!terminal_error.empty()) {
         return std::unexpected(std::move(terminal_error));
     }

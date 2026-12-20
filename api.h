@@ -180,11 +180,7 @@ public:
     [[nodiscard]] std::string reasoningEffort() const;
 
 private:
-    struct ToolExecutionResult {
-        CodexToolOutput output;
-        std::shared_ptr<const EditResult> edit;
-        bool succeeded = false;
-    };
+    static constexpr std::string_view interrupted_message = "Codex turn was interrupted";
 
     struct ModelResponse {
         CodexApiResponse response;
@@ -206,15 +202,6 @@ private:
                                                            std::stop_token stop_token);
     std::expected<void, std::string> compactContext(std::stop_token stop_token, std::size_t& protected_start,
                                                     bool force);
-    std::expected<std::vector<ToolExecutionResult>, std::string> executeToolCalls(std::span<const CodexToolCall> calls,
-                                                                                  std::stop_token stop_token,
-                                                                                  std::string_view turn_id) const;
-    // Runs one tool call without touching CodexApi state. A call that hits
-    // the execution timeout keeps running on a reaper thread after
-    // executeToolCalls returns, so it must never capture `this`.
-    static ToolExecutionResult executeToolCall(std::span<const std::shared_ptr<const ToolBase>> tools,
-                                               const CodexToolCall& call, std::stop_token stop_token,
-                                               std::size_t maximum_output_bytes);
     // The input is leading_item, then items, then final_item; empty ones are skipped.
     std::expected<std::string, std::string> buildRequestBody(std::span<const std::string> items,
                                                              std::string_view instructions, bool include_tools,

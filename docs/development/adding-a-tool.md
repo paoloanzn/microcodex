@@ -6,9 +6,6 @@ bytes. Read [tools](../concepts/tools.md) first: a tool is
 adapter and a definition, and steps 1 to 3 below write one each. Step 4 tests
 the tool against the mock server.
 
-Every snippet below was built with `make WERROR=1`, and passes `make lint`,
-`make format-check` and its test.
-
 ## Before you start
 
 - A working build (`make`) and test run (`make test`). See
@@ -21,8 +18,8 @@ A tool must follow these rules, because of how
 - **It is thread-safe.** Calls run in parallel, so two calls of the same tool
   can run at once. Avoid mutable global state.
 - **It stops when asked.** Long work should check the `std::stop_token` and
-  return early. A tool that ignores it is left running on a reaper thread
-  after its timeout.
+  return early. A tool that ignores it is detached after its timeout
+  and grace period.
 - **It reports failures as messages.** Return `std::unexpected("…")` with a
   sentence the model can act on. The model sees it as `Error: …`.
 - **Its output is small.** Anything beyond 64 KiB is cut in the middle.
@@ -90,40 +87,43 @@ thrown exception would still be caught and reported, but as
 
 ## 2. Write the adapter
 
-The adapter turns the JSON arguments into a call and the result into a
-`ToolResult`. Adapters live in the anonymous namespace of `agent.cpp`, next
-to the others. Add `#include "file-size.h"` and `#include <cstdint>` to that
-file, then:
+Keep the adapter and schema beside `fileSize()` in `file-size.cpp`. Add
+`<stop_token>`, `"builtin-tool.h"` and `"tool.h"` to the includes. Declare
+`extern const Definition file_size_tool;` beside the other definitions in
+[`builtin-tool.h`](../../builtin-tool.h) so the constant has external linkage.
+Append this after the closing `microcodex` namespace in `file-size.cpp`:
 
 ```cpp
-std::expected<microcodex::ToolResult, std::string> executeFileSize(
-    std::expected<std::uintmax_t, std::string> (*callable)(const std::string&), const ToolArguments& arguments,
-    const std::stop_token stop_token) {
+namespace microcodex::builtin {
+namespace {
+
+Result executeFileSize(const ToolArguments& arguments, const std::stop_token stop_token) {
     auto path = arguments.string("path");
     if (!path) return std::unexpected(path.error());
     if (stop_token.stop_requested()) return std::unexpected("Tool execution interrupted");
-    auto size = callable(*path);
+    auto size = fileSize(*path);
     if (!size) return std::unexpected(size.error());
-    return microcodex::ToolResult{.output = std::to_string(*size), .edit = {}};
+    return ToolResult{.output = std::to_string(*size), .edit = {}};
 }
-```
 
-Next to the other `using` aliases, name the tool type. The template arguments
-are the function's return type, then its parameter types:
+}  // namespace
 
-```cpp
-using FileSizeTool = microcodex::Tool<std::expected<std::uintmax_t, std::string>, const std::string&>;
+constexpr Definition file_size_tool{
+    .description = "Return the size of a regular file in bytes.",
+    .parameters = R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})",
+    .execute = executeFileSize,
+};
+
+}  // namespace microcodex::builtin
 ```
 
 ## 3. Register the tool
 
-Add the tool to `makeCodingTools()` in `agent.cpp`, before `return tools;`:
+Add one entry to `coding_tools` in [`agent.cpp`](../../agent.cpp). The build
+rejects an empty or duplicate name, even for an interactive-only tool.
 
 ```cpp
-tools.emplace_back(std::make_shared<FileSizeTool>(
-    "file_size", "Return the size of a regular file in bytes.", fileSize,
-    R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})",
-    executeFileSize));
+{.name = "file_size", .definition = builtin::file_size_tool},
 ```
 
 The three strings are the tool's definition. They are what the model sees,
@@ -135,7 +135,7 @@ so write them for the model:
   because `ToolArguments` only reads top-level strings, integers and
   booleans.
 
-A sixth, optional argument gives the tool its own time limit, such as
+The optional `.timeout` field gives the tool its own time limit, such as
 `std::chrono::minutes(30)`, or `std::chrono::seconds(0)` for none. Leave it
 out to use the session's limit, which is right for most tools. See
 [timeouts](../concepts/tools.md#timeouts).
@@ -254,14 +254,12 @@ as its last parameter instead, and watches it while it works. `bash` does
 this:
 
 ```cpp
-using BashTool =
-    microcodex::Tool<std::expected<microcodex::BashCommandResult, std::string>, const std::string&, std::stop_token>;
+auto result = bash(*command, stop_token);
 ```
 
-Its adapter passes the token on, with `callable(*command, stop_token)`. When
-the token is stopped, `bash` interrupts the command and returns. A tool that
+When the token is stopped, `bash` interrupts the command and returns. A tool that
 needs more time than the session's limit (120 seconds by default) also passes
-its own limit as the constructor's last argument, as `agent` does; see
+its own limit in `.timeout`, as `agent` does; see
 [timeouts](../concepts/tools.md#timeouts).
 
 ### Structured output
@@ -273,21 +271,19 @@ quotes and escapes a string.
 
 ### Tools that need session state
 
-A function pointer cannot carry state, and `ToolBase` has no link to the
-session. A tool that needs something from the running session keeps a
-pointer to it at file scope, set once before the first turn. `agent` does
-this so that sub-agents start on the parent's model: `connectAgentTool()` in
-`agent.cpp` stores the `CodexApi`, and `main.cpp` and `ui.cpp` call it right
-after they create one. The pointer is set before any tool runs and never
-changes after, so parallel calls can read it without a lock.
+A timed-out worker can outlive the session. Do not retain references to
+`CodexApi`, the UI or the event emitter in a new tool. Prefer explicit input
+or immutable owned data. `agent` is a special case: `connectAgentTool()`
+connects it to the parent's model and effort before the first turn. Its own
+timeout is disabled, so the session waits for it even after an interruption.
 
 ### Tools for the interactive UI only
 
 `makeCodingTools(interactive)` adds some tools only when `interactive` is
 true, which `main.cpp` sets for the terminal UI and not for one-shot prompts
-or `serve`. `ask_user_question` is one: it needs a user to answer. Register
-such a tool inside the `if (interactive)` block, the way `agent` is
-registered inside `if (!isSubAgent())`.
+or `serve`. `ask_user_question` is one: it needs a user to answer. Set
+`.interactive_only = true` in its definition. Set `.parent_only = true`
+for a tool that sub-agents must not receive, as `agent` does.
 
 ### Custom output in the UI
 

@@ -26,9 +26,13 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "bash-safety.h"
+#include "builtin-tool.h"
+#include "json.h"
+#include "tool.h"
 
 // glibc declares it in <unistd.h>, macOS in no header. It is the C runtime's
 // own variable, so it cannot be const.
@@ -460,5 +464,39 @@ std::expected<BashCommandResult, std::string> runProgram(const std::vector<std::
         return std::unexpected(error.what());
     }
 }
+
+namespace builtin {
+namespace {
+
+Result executeBash(const ToolArguments& arguments, const std::stop_token stop_token) {
+    auto command = arguments.string("command");
+    if (!command) {
+        return std::unexpected(command.error());
+    }
+    auto result = bash(*command, stop_token);
+    if (!result) {
+        return std::unexpected(result.error());
+    }
+
+    std::string output = "{\"stdout\":";
+    json::appendString(output, result->output);
+    output += ",\"stderr\":";
+    json::appendString(output, result->errors);
+    output += ",\"exit_code\":" + std::to_string(result->error_code) + '}';
+    return ToolResult{.output = std::move(output), .edit = {}};
+}
+
+}  // namespace
+
+constexpr Definition bash_tool{
+    .description =
+        "Run a shell command in the user's login-shell environment and return JSON containing stdout, stderr, and "
+        "exit_code.",
+    .parameters =
+        R"({"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false})",
+    .execute = executeBash,
+};
+
+}  // namespace builtin
 
 }  // namespace microcodex

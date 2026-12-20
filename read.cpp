@@ -8,10 +8,13 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <utility>
 
+#include "builtin-tool.h"
 #include "io.h"
+#include "tool.h"
 
 namespace {
 
@@ -45,5 +48,34 @@ std::expected<std::string, std::string> read(const std::string& path, size_t off
 
     return std::move(*data);
 }
+
+namespace builtin {
+namespace {
+
+Result executeRead(const ToolArguments& arguments, const std::stop_token stop_token) {
+    auto path = arguments.string("path");
+    auto offset = arguments.size("offset");
+    auto limit = arguments.size("limit");
+    if (!path) return std::unexpected(path.error());
+    if (!offset) return std::unexpected(offset.error());
+    if (!limit) return std::unexpected(limit.error());
+    if (stop_token.stop_requested()) {
+        return std::unexpected("Tool execution interrupted");
+    }
+    auto result = read(*path, *offset, *limit);
+    if (!result) return std::unexpected(result.error());
+    return ToolResult{.output = std::move(*result), .edit = {}};
+}
+
+}  // namespace
+
+constexpr Definition read_tool{
+    .description = "Read up to limit bytes from a file starting at offset.",
+    .parameters =
+        R"({"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":0}},"required":["path","offset","limit"],"additionalProperties":false})",
+    .execute = executeRead,
+};
+
+}  // namespace builtin
 
 }  // namespace microcodex
