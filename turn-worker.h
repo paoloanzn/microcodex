@@ -53,7 +53,7 @@ public:
     }
 
 private:
-    std::expected<void, std::string> run(const std::optional<std::string>& message) const {
+    [[nodiscard]] std::expected<void, std::string> run(const std::optional<std::string>& message) const {
         if (!message) return api_.compactConversation();
         auto response = api_.sendUserMessage(*message);
         if (!response) return std::unexpected(std::move(response.error()));
