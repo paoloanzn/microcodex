@@ -29,7 +29,6 @@ std::expected<std::vector<ModelContextLimits>, std::string> fetchModelContextLim
                                                                                     std::string_view account_id);
 const ModelContextLimits* findModelContextLimits(std::span<const ModelContextLimits> models,
                                                  std::string_view name) noexcept;
-CompactionConfig compactionConfigForModel(const ModelContextLimits& model, std::size_t retained_context_tokens,
-                                          std::size_t maximum_summary_bytes);
+CompactionConfig compactionConfigForModel(const ModelContextLimits& model, std::size_t retained_context_tokens);
 
 }  // namespace microcodex

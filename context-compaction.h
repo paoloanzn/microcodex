@@ -19,7 +19,6 @@ struct CompactionConfig {
     std::size_t context_limit_tokens;
     std::size_t compact_at_tokens;
     std::size_t retained_context_tokens;
-    std::size_t maximum_summary_bytes;
 };
 
 struct ContextUsage {

@@ -125,9 +125,6 @@ std::expected<PreparedCompaction, std::string> ContextCompactor::prepare(const C
     if (summary.empty()) {
         return std::unexpected("Compaction produced an empty summary");
     }
-    if (summary.size() > config_.maximum_summary_bytes) {
-        return std::unexpected("Compaction summary exceeds its size limit");
-    }
     if (plan.summary_end != plan.retained_start || plan.retained_start > context.protected_start ||
         plan.retained_start > context.items.size() || plan.first_retained_turn > context.completed_turns.size()) {
         return std::unexpected("Compaction plan no longer matches the model context");

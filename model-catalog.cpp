@@ -171,13 +171,11 @@ const ModelContextLimits* findModelContextLimits(const std::span<const ModelCont
     return model == models.end() ? nullptr : &*model;
 }
 
-CompactionConfig compactionConfigForModel(const ModelContextLimits& model, const std::size_t retained_context_tokens,
-                                          const std::size_t maximum_summary_bytes) {
+CompactionConfig compactionConfigForModel(const ModelContextLimits& model, const std::size_t retained_context_tokens) {
     return {
         .context_limit_tokens = model.effective_context_window_tokens,
         .compact_at_tokens = model.compact_at_tokens,
         .retained_context_tokens = retained_context_tokens,
-        .maximum_summary_bytes = maximum_summary_bytes,
     };
 }
 

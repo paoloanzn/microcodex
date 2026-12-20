@@ -682,8 +682,7 @@ std::expected<void, std::string> CodexApi::setModel(std::string model) {
         auto saved = conversation_file_->appendModel(model);
         if (!saved) return saved;
     }
-    CompactionConfig compaction = compactionConfigForModel(*limits, config_.compaction.retained_context_tokens,
-                                                           config_.compaction.maximum_summary_bytes);
+    CompactionConfig compaction = compactionConfigForModel(*limits, config_.compaction.retained_context_tokens);
     if (config_.compact_at_tokens_override) compaction.compact_at_tokens = *config_.compact_at_tokens_override;
     config_.compaction = compaction;
     compactor_ = ContextCompactor(compaction);
