@@ -487,6 +487,7 @@ jobs:
           path: |
             ~/.cache/ccache
             ~/.cache/zig
+            ~/.cache/footprint-base
           key: ccache-footprint-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ccache-footprint-
 
@@ -523,12 +524,20 @@ jobs:
           printf '%s\n' /usr/lib/ccache >> "$GITHUB_PATH"
           printf 'CCACHE_DIR=%s\n' "$HOME/.cache/ccache" >> "$GITHUB_ENV"
 
+      # FOOTPRINT_BASE_CACHE keeps base executables, so a base measured before
+      # is not built again.
       - name: Check footprint
+        id: footprint
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          bases="$HOME/.cache/footprint-base"
+          mkdir -p "$bases"
+          before=$(ls "$bases" | wc -l)
           ccache --zero-stats
-          make --jobs "$(nproc)" footprint FOOTPRINT_BASE="$BASE_SHA" FOOTPRINT_REPORT=build/footprint.md
+          FOOTPRINT_BASE_CACHE="$bases" \
+            make --jobs "$(nproc)" footprint FOOTPRINT_BASE="$BASE_SHA" FOOTPRINT_REPORT=build/footprint.md
+          printf 'added=%s\n' "$(($(ls "$bases" | wc -l) - before))" >> "$GITHUB_OUTPUT"
 
       - name: Add the report to the run summary
         if: always() && hashFiles('build/footprint.md') != ''
@@ -558,12 +567,13 @@ jobs:
           printf 'misses=%s\n' "$(ccache --print-stats | awk -F'\t' '$1 == "cache_miss" { print $2 }')" >> "$GITHUB_OUTPUT"
 
       - name: Save compiler cache
-        if: inputs.ref == '' && steps.ccache.outputs.misses != '0'
+        if: inputs.ref == '' && (steps.ccache.outputs.misses != '0' || steps.footprint.outputs.added != '0')
         uses: actions/cache/save@v6
         with:
           path: |
             ~/.cache/ccache
             ~/.cache/zig
+            ~/.cache/footprint-base
           key: ccache-footprint-${{ github.run_id }}-${{ github.run_attempt }}
 
   macos-build-and-test:

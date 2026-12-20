@@ -136,9 +136,22 @@ measure_peak_rss() {
 # Builds REV's release executable in the worktree at base_tree and prints its
 # path: the default build on macOS and for commits from before `make static`,
 # which released it. base_tree is set by the caller, because this runs in a
-# subshell and cleanup() must see it.
+# subshell and cleanup() must see it. The worktree is needed even for a cached
+# executable, since the base runs against its own mock server.
+#
+# FOOTPRINT_BASE_CACHE=DIR keeps each base executable by commit and toolchain,
+# so a base measured before is not built again; CI keeps DIR between runs.
 build_base() {
     git -C "$repo" worktree add --quiet --detach "$base_tree" "$1" >&2 || return 1
+    cached=
+    if [ -n "${FOOTPRINT_BASE_CACHE:-}" ]; then
+        toolchain=$({ uname -sm; zig version; cc --version; } 2>/dev/null | cksum | cut -d' ' -f1)
+        cached=$FOOTPRINT_BASE_CACHE/$1-$toolchain/microcodex
+        if [ -x "$cached" ]; then
+            printf '%s\n' "$cached"
+            return 0
+        fi
+    fi
     git -C "$base_tree" submodule --quiet update --init --recursive >&2 || return 1
     if [ "$(uname -s)" != Darwin ] && grep -q '^static:' "$base_tree/Makefile"; then
         goal=static
@@ -150,6 +163,9 @@ build_base() {
     if ! make -C "$base_tree" "$goal" >"$work/base-build.log" 2>&1; then
         cat "$work/base-build.log" >&2
         return 1
+    fi
+    if [ -n "$cached" ]; then
+        mkdir -p "$(dirname "$cached")" && cp "$built" "$cached" || return 1
     fi
     printf '%s\n' "$built"
 }
