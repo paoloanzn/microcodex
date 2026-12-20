@@ -31,8 +31,12 @@
 
 #include "bash-safety.h"
 #include "builtin-tool.h"
+#include "concat.h"
 #include "json.h"
+#include "size-policy.h"
 #include "tool.h"
+
+MICROCODEX_SIZE_BEGIN
 
 // glibc declares it in <unistd.h>, macOS in no header. It is the C runtime's
 // own variable, so it cannot be const.
@@ -40,6 +44,8 @@
 extern char** environ;
 
 namespace {
+
+using microcodex::concat;
 
 void closeDescriptor(int& descriptor) {
     if (descriptor != -1) {
@@ -67,7 +73,7 @@ void killAndReap(const pid_t pid) {
 }
 
 std::string systemError(const std::string_view operation, const int error_number) {
-    return std::string(operation) + ": " + std::generic_category().message(error_number);
+    return concat({operation, ": ", std::generic_category().message(error_number)});
 }
 
 using PipeDescriptors = std::array<int, 2>;
@@ -357,7 +363,8 @@ public:
         snapshot_ = writable.data();
 
         const std::string snapshot_path = shellSingleQuote(snapshot_.string());
-        const std::string script = shellRcPrefix(shell_) + "unset PWD OLDPWD; export -p > '" + snapshot_path + "'";
+        const std::string script =
+            concat({shellRcPrefix(shell_), "unset PWD OLDPWD; export -p > '", snapshot_path, "'"});
         if (captureSnapshot(script, stop_token)) {
             valid_snapshot_ = true;
             return;
@@ -384,7 +391,7 @@ public:
             return {
                 shell_.string(),
                 "-c",
-                "if . '" + snapshot_path + "' >/dev/null 2>&1; then :; fi\n\n" + std::string(script),
+                concat({"if . '", snapshot_path, "' >/dev/null 2>&1; then :; fi\n\n", script}),
             };
         }
         return {
@@ -500,3 +507,5 @@ constexpr Definition bash_tool{
 }  // namespace builtin
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

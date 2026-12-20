@@ -14,6 +14,10 @@
 #include <vector>
 
 #include "builtin-registry.h"
+#include "concat.h"
+#include "size-policy.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace {
 
@@ -50,11 +54,11 @@ std::expected<void, std::string> SlashCommandRegistry::add(std::shared_ptr<const
     if (!command) return std::unexpected("Slash command cannot be null");
     const std::string_view name = command->name();
     if (!isValidName(name)) {
-        return std::unexpected("Invalid slash command name '" + std::string(name) + "'");
+        return std::unexpected(concat({"Invalid slash command name '", name, "'"}));
     }
     const bool duplicate =
         std::ranges::any_of(commands_, [name](const auto& existing) { return existing->name() == name; });
-    if (duplicate) return std::unexpected("Duplicate slash command '/" + std::string(name) + "'");
+    if (duplicate) return std::unexpected(concat({"Duplicate slash command '/", name, "'"}));
     commands_.push_back(std::move(command));
     return {};
 }
@@ -71,7 +75,7 @@ std::optional<std::vector<CommandEffect>> SlashCommandRegistry::dispatch(const s
     const auto reject = [&command](const char* reason) {
         // An initializer_list would copy the entire effect variant, including pickers.
         std::vector<CommandEffect> effects;
-        effects.emplace_back(ShowError{"'/" + std::string(command.name()) + "' " + reason});
+        effects.emplace_back(ShowError{concat({"'/", command.name(), "' ", reason})});
         return effects;
     };
     if (snapshot.turn_running && !command.availableDuringTurn()) {
@@ -93,3 +97,5 @@ std::vector<const SlashCommand*> SlashCommandRegistry::completions(const std::st
 }
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

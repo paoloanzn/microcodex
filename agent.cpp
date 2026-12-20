@@ -28,9 +28,12 @@
 #include "builtin-registry.h"
 #include "builtin-tool.h"
 #include "json.h"
+#include "size-policy.h"
 #include "skills.h"
 #include "system-prompt.h"
 #include "tool.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace {
 
@@ -239,3 +242,5 @@ CodexApiConfig makeCodingAgentConfig(std::string model, const bool interactive) 
 }
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

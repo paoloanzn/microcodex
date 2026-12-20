@@ -13,6 +13,10 @@
 #include <utility>
 #include <vector>
 
+#include "size-policy.h"
+
+MICROCODEX_SIZE_BEGIN
+
 namespace microcodex::ui {
 
 std::pair<std::uint32_t, std::size_t> decodeCodepoint(const std::string_view text, const std::size_t offset) {
@@ -174,3 +178,5 @@ std::vector<StyledLine> wrapStyledText(const std::string_view text, const int wi
 }
 
 }  // namespace microcodex::ui
+
+MICROCODEX_SIZE_END

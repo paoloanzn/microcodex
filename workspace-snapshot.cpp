@@ -19,6 +19,9 @@
 
 #include "bash.h"
 #include "io.h"
+#include "size-policy.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace microcodex {
 
@@ -131,3 +134,5 @@ std::expected<void, std::string> restoreWorkspaceSnapshot(const std::string_view
 }
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

@@ -12,7 +12,11 @@
 #include <vector>
 
 #include "builtin-tool.h"
+#include "concat.h"
+#include "size-policy.h"
 #include "tool.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace {
 
@@ -80,8 +84,8 @@ std::expected<std::string, std::string> askUserQuestions(const std::vector<UserQ
     for (std::size_t index = 0; index < questions.size(); ++index) {
         const UserQuestion& question = questions[index];
         if (question.options.size() < minimum_options || question.options.size() > maximum_options) {
-            return std::unexpected("Give question " + std::to_string(index + 1) +
-                                   " 2 to 4 options, one per line in its options member");
+            return std::unexpected(concat(
+                {"Give question ", std::to_string(index + 1), " 2 to 4 options, one per line in its options member"}));
         }
         bytes += question.question.size() + question.header.size();
         for (const QuestionOption& option : question.options) {
@@ -126,3 +130,5 @@ constexpr Definition ask_user_question_tool{
 }  // namespace builtin
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

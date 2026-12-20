@@ -13,8 +13,12 @@
 #include <string_view>
 #include <utility>
 
+#include "concat.h"
 #include "conversation.h"
 #include "response-item.h"
+#include "size-policy.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace microcodex {
 
@@ -142,8 +146,8 @@ std::expected<PreparedCompaction, std::string> ContextCompactor::prepare(const C
     };
 
     prepared.input_items.reserve(1 + context.items.size() - plan.retained_start);
-    prepared.input_items.push_back(
-        userMessageItem("<conversation_summary>\n" + prepared.checkpoint.summary + "\n</conversation_summary>"));
+    prepared.input_items.push_back(userMessageItem(
+        concat({"<conversation_summary>\n", prepared.checkpoint.summary, "\n</conversation_summary>"})));
     for (std::size_t index = plan.retained_start; index < context.items.size(); ++index) {
         prepared.input_items.push_back(context.items[index]);
     }
@@ -178,3 +182,5 @@ std::size_t estimateContextTokens(const std::span<const std::string> items) {
 }
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

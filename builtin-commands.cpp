@@ -16,8 +16,12 @@
 
 #include "api.h"
 #include "builtin-registry.h"
+#include "concat.h"
 #include "json.h"
+#include "size-policy.h"
 #include "slash-command.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace microcodex {
 namespace {
@@ -82,7 +86,7 @@ CommandEffect modelCommand(const std::string_view arguments, const CommandSnapsh
             if (!list.empty()) list += ", ";
             list += model;
         }
-        return ShowError{"/model: unsupported model '" + std::string(arguments) + "' (expected one of: " + list + ")"};
+        return ShowError{concat({"/model: unsupported model '", arguments, "' (expected one of: ", list, ")"})};
     }
     return UpdateApi{[model = std::string(arguments)](CodexApi& api) -> std::expected<std::string, std::string> {
         auto changed = api.setModel(model);
@@ -90,9 +94,9 @@ CommandEffect modelCommand(const std::string_view arguments, const CommandSnapsh
         std::string text = "Model set to " + model;
         auto status = api.status();
         if (status && status->compaction_pending) {
-            text += "\nThe context (" + groupDigits(status->context_tokens) +
-                    " tokens) is over this model's compaction limit, so it is compacted before the next "
-                    "request";
+            text += concat({"\nThe context (", groupDigits(status->context_tokens),
+                            " tokens) is over this model's compaction limit, so it is compacted before the next "
+                            "request"});
         }
         return text;
     }};
@@ -129,15 +133,15 @@ CommandEffect forkCommand(const std::string_view arguments, const CommandSnapsho
 CommandEffect statusCommand(std::string_view /*arguments*/, const CommandSnapshot& snapshot) {
     if (!snapshot.agent) return ShowError{"The agent status is not available"};
     const CodexApiStatus& agent = *snapshot.agent;
-    std::string text = "Model: " + agent.model + "\nReasoning effort: " + agent.reasoning_effort +
-                       "\nSaved turns: " + std::to_string(agent.saved_turns) +
-                       "\nContext: " + groupDigits(agent.context_tokens) + " of " +
-                       groupDigits(agent.context_limit_tokens) + " tokens";
+    std::string text =
+        concat({"Model: ", agent.model, "\nReasoning effort: ", agent.reasoning_effort,
+                "\nSaved turns: ", std::to_string(agent.saved_turns), "\nContext: ", groupDigits(agent.context_tokens),
+                " of ", groupDigits(agent.context_limit_tokens), " tokens"});
     if (agent.context_limit_tokens != 0) {
         const double percent =
             100.0 * static_cast<double>(agent.context_tokens) / static_cast<double>(agent.context_limit_tokens);
         const auto tenths = static_cast<std::uint64_t>(std::llround(percent * 10.0));
-        text += " (" + std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + "%)";
+        text += concat({" (", std::to_string(tenths / 10), ".", std::to_string(tenths % 10), "%)"});
     }
     text += agent.compact_at_tokens == 0 ? ", automatic compaction off"
                                          : ", compacts at " + groupDigits(agent.compact_at_tokens);
@@ -213,3 +217,5 @@ std::expected<SlashCommandRegistry, std::string> makeBuiltinSlashCommands() {
 }
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

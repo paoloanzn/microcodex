@@ -15,7 +15,10 @@
 #include <vector>
 
 #include "shell-highlight.h"
+#include "size-policy.h"
 #include "styled-text.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace {
 
@@ -608,3 +611,5 @@ std::vector<StyledLine> renderMarkdown(const std::string_view source, const int 
 }
 
 }  // namespace microcodex::ui
+
+MICROCODEX_SIZE_END

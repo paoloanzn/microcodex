@@ -14,6 +14,11 @@
 #include <utility>
 #include <vector>
 
+#include "concat.h"
+#include "size-policy.h"
+
+MICROCODEX_SIZE_BEGIN
+
 namespace microcodex::json {
 
 using JsonMember = std::expected<std::optional<std::string_view>, std::string>;
@@ -87,17 +92,17 @@ std::expected<void, std::string> appendUnicodeEscape(const std::string_view json
         return std::unexpected(first.error());
     }
 
-    std::uint32_t code_point = first.value();
+    std::uint32_t code_point = *first;
     if (code_point >= 0xd800 && code_point <= 0xdbff) {
         if (json.size() - position < 6 || json[position] != '\\' || json[position + 1] != 'u') {
             return std::unexpected("Missing low surrogate in JSON string");
         }
         position += 2;
         auto second = parseHexCodePoint(json, position);
-        if (!second || second.value() < 0xdc00 || second.value() > 0xdfff) {
+        if (!second || *second < 0xdc00 || *second > 0xdfff) {
             return std::unexpected("Invalid low surrogate in JSON string");
         }
-        code_point = 0x10000 + ((code_point - 0xd800) << 10) + (second.value() - 0xdc00);
+        code_point = 0x10000 + ((code_point - 0xd800) << 10) + (*second - 0xdc00);
     } else if (code_point >= 0xdc00 && code_point <= 0xdfff) {
         return std::unexpected("Unexpected low surrogate in JSON string");
     }
@@ -367,7 +372,7 @@ JsonMember findJsonMember(const std::string_view object, const std::string_view 
         if (!value) {
             return std::unexpected(value.error());
         }
-        if (key.value() == wanted_key) {
+        if (*key == wanted_key) {
             return std::optional<std::string_view>{object.substr(value_start, position - value_start)};
         }
 
@@ -404,13 +409,13 @@ std::expected<std::optional<std::string>, std::string> jsonStringMember(const st
     std::size_t position = 0;
     auto value = parseJsonString(*member_json, position);
     if (!value) {
-        return std::unexpected("JSON member '" + std::string(key) + "' is not a string");
+        return std::unexpected(concat({"JSON member '", key, "' is not a string"}));
     }
     skipWhitespace(*member_json, position);
     if (position != member_json->size()) {
-        return std::unexpected("Invalid JSON string member '" + std::string(key) + "'");
+        return std::unexpected(concat({"Invalid JSON string member '", key, "'"}));
     }
-    return std::optional<std::string>{std::move(value.value())};
+    return std::optional<std::string>{std::move(*value)};
 }
 
 // Like jsonStringMember, but report an error when the key is absent.
@@ -421,7 +426,7 @@ std::expected<std::string, std::string> requiredJsonString(const std::string_vie
     }
     std::optional<std::string>& text = *value;
     if (!text) {
-        return std::unexpected("Missing JSON string member '" + std::string(key) + "'");
+        return std::unexpected(concat({"Missing JSON string member '", key, "'"}));
     }
     return std::move(*text);
 }
@@ -537,7 +542,7 @@ std::expected<std::string_view, std::string> scalarMember(const std::string_view
     }
     const std::optional<std::string_view>& value = *member;
     if (!value) {
-        return std::unexpected("Missing JSON member '" + std::string(name) + "'");
+        return std::unexpected(concat({"Missing JSON member '", name, "'"}));
     }
     return *value;
 }
@@ -561,3 +566,5 @@ std::expected<std::string, std::string> string(const std::string_view value) {
 void appendString(std::string& output, const std::string_view value) { appendJsonString(output, value); }
 
 }  // namespace microcodex::json
+
+MICROCODEX_SIZE_END

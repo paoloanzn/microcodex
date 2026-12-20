@@ -30,19 +30,25 @@
 #include "api.h"
 #include "ask-user-question.h"
 #include "composer.h"
+#include "concat.h"
 #include "conversation.h"
 #include "edit.h"
 #include "event-emitter.h"
 #include "markdown.h"
 #include "response-item.h"
 #include "shell-highlight.h"
+#include "size-policy.h"
 #include "slash-command.h"
 #include "styled-text.h"
 #include "terminal.h"
 #include "tool.h"
 #include "turn-worker.h"
 
+MICROCODEX_SIZE_BEGIN
+
 namespace {
+
+using microcodex::concat;
 
 using microcodex::ui::appendSpan;
 using microcodex::ui::decodeCodepoint;
@@ -411,7 +417,7 @@ void applyEvent(UiState& state, const microcodex::CodexEvent& event) {
                                 .finished = false,
                                 .edit = {},
                             });
-            state.status = "Running " + event.tool_name + "...";
+            state.status = concat({"Running ", event.tool_name, "..."});
             break;
 
         case CodexEventType::ToolFinished: {
@@ -617,7 +623,7 @@ std::vector<StyledLine> collapseToolOutput(std::vector<StyledLine> output_lines)
     }
 
     StyledLine omission = lineWithPrefix({{.text = "    ", .foreground = faint_foreground}});
-    appendSpan(omission, "… +" + std::to_string(omitted_rows) + " lines (ctrl + t to view full output)",
+    appendSpan(omission, concat({"… +", std::to_string(omitted_rows), " lines (ctrl + t to view full output)"}),
                muted_foreground | TB_DIM);
     collapsed.push_back(std::move(omission));
 
@@ -909,7 +915,8 @@ StyledLine workingLine(const UiState& state) {
     }
 
     const auto seconds = std::max<std::int64_t>(0, elapsed_milliseconds / 1000);
-    appendSpan(line, " (" + std::to_string(seconds) + "s • esc / ctrl + c to interrupt)", muted_foreground | TB_DIM);
+    appendSpan(line, concat({" (", std::to_string(seconds), "s • esc / ctrl + c to interrupt)"}),
+               muted_foreground | TB_DIM);
     return line;
 }
 
@@ -924,11 +931,11 @@ enum class Overlay : std::uint8_t {
 StyledLine footerLine(const UiState& state, const bool turn_active, const Overlay overlay) {
     StyledLine line;
     if (!turn_active && state.status != "Ready") {
-        appendSpan(line, "  " + state.status + "  ·  ", muted_foreground);
+        appendSpan(line, concat({"  ", state.status, "  ·  "}), muted_foreground);
     } else {
         appendSpan(line, "  ", muted_foreground);
     }
-    appendSpan(line, state.active_model + " " + state.active_effort + "  ·  ", muted_foreground);
+    appendSpan(line, concat({state.active_model, " ", state.active_effort, "  ·  "}), muted_foreground);
     std::string_view keys = turn_active ? "esc / ctrl + c interrupt   ctrl + q quit"
                                         : "enter send   ctrl + j newline   ctrl + r reset   ctrl + d quit";
     if (overlay == Overlay::CommandMenu) {
@@ -1004,14 +1011,16 @@ std::vector<StyledLine> questionLines(const OpenQuestions& open, const int width
     std::vector<StyledLine> lines;
     const microcodex::UserQuestion& question = open.questions[open.answers.size()];
     StyledLine prefix;
-    if (!question.header.empty()) appendSpan(prefix, "  [" + question.header + "]", question_foreground | TB_BOLD);
+    if (!question.header.empty())
+        appendSpan(prefix, concat({"  [", question.header, "]"}), question_foreground | TB_BOLD);
     appendSpan(prefix, "  ", TB_DEFAULT);
     StyledLine text;
     appendSpan(text, question.question, TB_DEFAULT | TB_BOLD);
     if (open.questions.size() > 1) {
-        appendSpan(text,
-                   "  (" + std::to_string(open.answers.size() + 1) + "/" + std::to_string(open.questions.size()) + ")",
-                   muted_foreground);
+        appendSpan(
+            text,
+            concat({"  (", std::to_string(open.answers.size() + 1), "/", std::to_string(open.questions.size()), ")"}),
+            muted_foreground);
     }
     appendWrappedAfter(lines, prefix, text.spans, width);
     std::size_t label_width = 0;
@@ -1252,7 +1261,7 @@ void startWorker(UiState& state, TurnWorker& turn, std::optional<std::string> me
         state.status = compacting ? "Compacting context..." : "Starting turn...";
     } catch (const std::exception& error) {
         state.status = compacting ? "Could not start compaction" : "Could not start turn";
-        addNoticeOnce(state, EntryKind::Error, state.status + ": " + error.what());
+        addNoticeOnce(state, EntryKind::Error, concat({state.status, ": ", error.what()}));
     }
     state.dirty = true;
 }
@@ -1424,8 +1433,8 @@ void rewindConversation(UiState& state, microcodex::CodexApi& api, const TurnWor
     if (!loaded) addMessage(state, EntryKind::Error, loaded.error());
     if (rewind.fork && previous_id) {
         addMessage(state, EntryKind::Notice,
-                   "Forked from conversation " + *previous_id + " at turn " + std::to_string(target) +
-                       ". Resume the original with: microcodex resume " + *previous_id);
+                   concat({"Forked from conversation ", *previous_id, " at turn ", std::to_string(target),
+                           ". Resume the original with: microcodex resume ", *previous_id}));
     }
     setComposerText(state, std::move(*text));
     state.status = (rewind.fork ? "Forked at turn " : "Rewound to turn ") + std::to_string(target) +
@@ -1608,7 +1617,7 @@ bool handlePickerKey(UiState& state, microcodex::CodexApi& api, TurnWorker& turn
         const std::string line = std::move(picker.options[picker.selected].command);
         state.picker.reset();
         if (!runCommand(state, api, turn, commands, line)) {
-            addMessage(state, EntryKind::Error, "Unknown command '" + line + "'");
+            addMessage(state, EntryKind::Error, concat({"Unknown command '", line, "'"}));
         }
     }
     state.dirty = true;
@@ -1814,3 +1823,5 @@ std::expected<void, std::string> runInteractive(CodexApiConfig config, const Sla
 }
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

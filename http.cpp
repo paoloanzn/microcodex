@@ -57,7 +57,11 @@
 #include <utility>
 #include <vector>
 
+#include "concat.h"
 #include "io.h"
+#include "size-policy.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace microcodex {
 
@@ -338,7 +342,7 @@ public:
             if (*result == 0) return std::nullopt;
             last_error = *result;
         }
-        return Failure{.message = "Failed to connect to " + host + " port " + port + ": " + errorText(last_error),
+        return Failure{.message = concat({"Failed to connect to ", host, " port ", port, ": ", errorText(last_error)}),
                        .transient = true};
     }
 
@@ -398,7 +402,7 @@ private:
         if (failure_) return failure_;
         const int error = br_ssl_engine_last_error(&tls_->client.eng);
         if (error >= BR_ERR_X509_OK) return Failure{.message = "SSL certificate problem: " + certificateProblem(error)};
-        return Failure{.message = what + " (TLS error " + std::to_string(error) + ")", .transient = true};
+        return Failure{.message = concat({what, " (TLS error ", std::to_string(error), ")"}), .transient = true};
     }
 
     [[nodiscard]] Clock::time_point idleDeadline() const {
@@ -411,13 +415,13 @@ private:
         if (request_.stop_token.stop_requested()) return Failure{.message = "HTTP request interrupted"};
         const Clock::time_point now = Clock::now();
         if (now >= deadline_) {
-            return Failure{.message = "Operation timed out after " +
-                                      std::to_string(request_.total_timeout_seconds * 1000) + " milliseconds",
+            return Failure{.message = concat({"Operation timed out after ",
+                                              std::to_string(request_.total_timeout_seconds * 1000), " milliseconds"}),
                            .transient = true};
         }
         if (now >= idle_deadline) {
-            return Failure{.message = "Operation too slow: no data for " +
-                                      std::to_string(request_.idle_timeout_seconds) + " seconds",
+            return Failure{.message = concat({"Operation too slow: no data for ",
+                                              std::to_string(request_.idle_timeout_seconds), " seconds"}),
                            .transient = true};
         }
         return std::nullopt;
@@ -716,7 +720,7 @@ std::expected<std::optional<Url>, Failure> proxyFor(const Url& url) {
 // brackets. The port is left out when it is the scheme's default, unless
 // `with_port` asks for it.
 std::string authority(const Url& url, const bool with_port) {
-    std::string text = url.host.find(':') == std::string::npos ? url.host : "[" + url.host + "]";
+    std::string text = url.host.contains(':') ? concat({"[", url.host, "]"}) : url.host;
     if (with_port || url.port != (url.https ? "443" : "80")) text += ":" + url.port;
     return text;
 }
@@ -728,10 +732,11 @@ std::string requestHead(const HttpRequest& request, const Url& url, const bool v
     std::string head = request.method == HttpMethod::Post ? "POST " : "GET ";
     // Through a proxy, plain http requests name the whole URL.
     head += via_proxy && !url.https ? std::string(request.url) : url.target;
-    head += " HTTP/1.1\r\nHost: " + authority(url, false) + "\r\nUser-Agent: microcodex\r\n";
+    head += concat({" HTTP/1.1\r\nHost: ", authority(url, false), "\r\nUser-Agent: microcodex\r\n"});
     if (!has_accept) head += "Accept: */*\r\n";
     for (const std::string& header : request.headers) head += header + "\r\n";
-    if (request.method == HttpMethod::Post) head += "Content-Length: " + std::to_string(request.body.size()) + "\r\n";
+    if (request.method == HttpMethod::Post)
+        head += concat({"Content-Length: ", std::to_string(request.body.size()), "\r\n"});
     head += "Connection: close\r\n\r\n";
     return head;
 }
@@ -779,9 +784,9 @@ public:
         while (!content_length_ || received < *content_length_) {
             if (buffer_.empty() && !fill(1)) {
                 if (!content_length_ && !connection_.failure()) return true;  // the body ends with the connection
-                return fail({.message = "transfer closed with " +
-                                        std::to_string(content_length_.value_or(received) - received) +
-                                        " bytes remaining to read",
+                return fail({.message = concat({"transfer closed with ",
+                                                std::to_string(content_length_.value_or(received) - received),
+                                                " bytes remaining to read"}),
                              .transient = true});
             }
             const std::size_t take =
@@ -856,7 +861,7 @@ private:
             const std::size_t end = buffer_.find('\n', searched);
             const std::size_t length = end == std::string::npos ? buffer_.size() : end + 1;
             if (length > maximum_line_bytes) {
-                fail({.message = "Response line exceeds " + std::to_string(maximum_line_bytes) + " bytes"});
+                fail({.message = concat({"Response line exceeds ", std::to_string(maximum_line_bytes), " bytes"})});
                 return std::nullopt;
             }
             if (end != std::string::npos) {
@@ -937,7 +942,7 @@ private:
                 return false;
             }
         } catch (const std::exception& error) {
-            callback_error_ = std::string(what) + ": " + error.what();
+            callback_error_ = concat({what, ": ", error.what()});
             return false;
         } catch (...) {
             callback_error_ = what;
@@ -967,7 +972,7 @@ private:
 std::optional<Failure> openTunnel(Connection& connection, const HttpRequest& request, const Url& url) {
     const std::string address = authority(url, true);
     if (auto failure = connection.writeAll(
-            {"CONNECT " + address + " HTTP/1.1\r\nHost: " + address + "\r\nUser-Agent: microcodex\r\n\r\n"})) {
+            {concat({"CONNECT ", address, " HTTP/1.1\r\nHost: ", address, "\r\nUser-Agent: microcodex\r\n\r\n"})})) {
         return failure;
     }
     Transfer tunnel(connection, request, {.body = nullptr, .header = nullptr, .user_data = nullptr});
@@ -1013,3 +1018,5 @@ std::expected<HttpResponse, HttpError> performHttpRequest(const HttpRequest& req
 }
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

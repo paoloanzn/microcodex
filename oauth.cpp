@@ -41,10 +41,16 @@
 #include <vector>
 
 #include "api.h"
+#include "concat.h"
 #include "http.h"
 #include "json.h"
+#include "size-policy.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace {
+
+using microcodex::concat;
 
 // Converts a non-negative wait into the timeval that select() takes. The field
 // types differ between Linux and macOS, so duration_cast picks them up.
@@ -95,7 +101,7 @@ private:
 };
 
 std::string systemError(const std::string_view operation, const int error_number = errno) {
-    return std::string(operation) + ": " + std::generic_category().message(error_number);
+    return concat({operation, ": ", std::generic_category().message(error_number)});
 }
 
 // Returns the variable's value, or an empty view when it is unset.
@@ -297,7 +303,7 @@ std::expected<QueryParameters, std::string> parseQuery(const std::string_view qu
         if (!key || !value) {
             return std::unexpected(key ? value.error() : key.error());
         }
-        if (!parameters.emplace(std::move(key.value()), std::move(value.value())).second) {
+        if (!parameters.emplace(std::move(*key), std::move(*value)).second) {
             return std::unexpected("Duplicate parameter in OAuth callback");
         }
         if (separator == std::string_view::npos) {
@@ -494,11 +500,11 @@ constexpr HttpStatus http_not_found{.code = 404, .reason = "Not Found"};
 constexpr HttpStatus http_login_failed{.code = 500, .reason = "Login Failed"};
 
 void sendHttpResponse(const int connection, const HttpStatus status, const std::string_view body) {
-    const std::string response = "HTTP/1.1 " + std::to_string(status.code) + " " + std::string(status.reason) +
-                                 "\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: "
-                                 "no-store\r\nConnection: "
-                                 "close\r\nContent-Length: " +
-                                 std::to_string(body.size()) + "\r\n\r\n" + std::string(body);
+    constexpr std::string_view headers =
+        "\r\nContent-Type: text/plain; charset=utf-8\r\n"
+        "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: ";
+    const std::string response = concat({"HTTP/1.1 ", std::to_string(status.code), " ", status.reason, headers,
+                                         std::to_string(body.size()), "\r\n\r\n", body});
 
     std::string_view unsent = response;
     while (!unsent.empty()) {
@@ -598,7 +604,7 @@ std::string tokenEndpointError(const std::string_view body, const long status) {
         auto member = microcodex::json::jsonStringMember(body, name);
         if (!member) continue;
         if (const std::optional<std::string>& message = *member; message) {
-            return "OAuth token endpoint returned HTTP " + std::to_string(status) + ": " + *message;
+            return concat({"OAuth token endpoint returned HTTP ", std::to_string(status), ": ", *message});
         }
     }
     return "OAuth token endpoint returned HTTP " + std::to_string(status);
@@ -618,9 +624,9 @@ std::expected<std::optional<std::string>, std::string> optionalStringOrNull(cons
     }
     auto value = microcodex::json::string(*raw_value);
     if (!value) {
-        return std::unexpected("JSON member '" + std::string(name) + "' is not a string or null");
+        return std::unexpected(concat({"JSON member '", name, "' is not a string or null"}));
     }
-    return std::optional<std::string>{std::move(value.value())};
+    return std::optional<std::string>{std::move(*value)};
 }
 
 // The token endpoint authenticates the JWT; this routine only decodes its
@@ -640,18 +646,18 @@ std::expected<std::string, std::string> accountIdFromIdToken(const std::string_v
     if (!payload) {
         return std::unexpected("Could not decode OAuth ID token: " + payload.error());
     }
-    auto auth = microcodex::json::findJsonMember(payload.value(), "https://api.openai.com/auth");
+    auto auth = microcodex::json::findJsonMember(*payload, "https://api.openai.com/auth");
     if (!auth) {
         return std::unexpected("Could not parse OAuth ID token: " + auth.error());
     }
-    if (!auth.value()) {
+    if (!*auth) {
         return std::string{};
     }
-    auto account_id = microcodex::json::jsonStringMember(auth.value().value(), "chatgpt_account_id");
+    auto account_id = microcodex::json::jsonStringMember(**auth, "chatgpt_account_id");
     if (!account_id) {
         return std::unexpected("Could not parse OAuth account ID: " + account_id.error());
     }
-    return account_id.value().value_or(std::string{});
+    return account_id->value_or(std::string{});
 }
 
 // Complete RFC 7636: the short-lived browser code is useless without the
@@ -661,9 +667,9 @@ std::expected<microcodex::OAuthCredentials, std::string> exchangeAuthorizationCo
     const microcodex::OAuthOptions& options, const std::string_view redirect_uri, const std::string_view code_verifier,
     const std::string_view code) {
     const std::string endpoint = options.issuer + "/oauth/token";
-    const std::string form =
-        "grant_type=authorization_code&code=" + percentEncode(code) + "&redirect_uri=" + percentEncode(redirect_uri) +
-        "&client_id=" + percentEncode(options.client_id) + "&code_verifier=" + percentEncode(code_verifier);
+    const std::string form = concat(
+        {"grant_type=authorization_code&code=", percentEncode(code), "&redirect_uri=", percentEncode(redirect_uri),
+         "&client_id=", percentEncode(options.client_id), "&code_verifier=", percentEncode(code_verifier)});
     auto response = postBody({.url = endpoint,
                               .body = form,
                               .content_type = "Content-Type: application/x-www-form-urlencoded",
@@ -684,14 +690,14 @@ std::expected<microcodex::OAuthCredentials, std::string> exchangeAuthorizationCo
     if (access_token->empty() || id_token->empty() || refresh_token->empty()) {
         return std::unexpected("OAuth token endpoint returned an empty token");
     }
-    auto account_id = accountIdFromIdToken(id_token.value());
+    auto account_id = accountIdFromIdToken(*id_token);
     if (!account_id) {
         return std::unexpected(account_id.error());
     }
-    return microcodex::OAuthCredentials{.access_token = std::move(access_token.value()),
-                                        .account_id = std::move(account_id.value()),
-                                        .id_token = std::move(id_token.value()),
-                                        .refresh_token = std::move(refresh_token.value())};
+    return microcodex::OAuthCredentials{.access_token = std::move(*access_token),
+                                        .account_id = std::move(*account_id),
+                                        .id_token = std::move(*id_token),
+                                        .refresh_token = std::move(*refresh_token)};
 }
 
 std::expected<void, std::string> validateOAuthOptions(const microcodex::OAuthOptions& options) {
@@ -811,7 +817,7 @@ std::expected<void, std::string> writeFileAtomically(const std::filesystem::path
     std::filesystem::path temporary;
     FileDescriptor file;
     for (int attempt = 0; attempt < 10; ++attempt) {
-        temporary = path.string() + ".tmp." + randomBase64Url(9);
+        temporary = concat({path.native(), ".tmp.", randomBase64Url(9)});
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): open(2) is variadic for its mode argument.
         file.reset(::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600));
         if (file) {
@@ -1059,7 +1065,7 @@ std::expected<OAuthLogin, std::string> OAuthLogin::start(OAuthOptions options) {
     implementation->options = std::move(options);
     implementation->listener = std::move(bound->socket);
     implementation->callback_port = bound->port;
-    implementation->redirect_uri = "http://localhost:" + std::to_string(bound->port) + "/auth/callback";
+    implementation->redirect_uri = concat({"http://localhost:", std::to_string(bound->port), "/auth/callback"});
     implementation->code_verifier = randomBase64Url(64);
     implementation->state = randomBase64Url(32);
     const std::string challenge = sha256Base64Url(implementation->code_verifier);
@@ -1222,10 +1228,10 @@ std::expected<std::optional<OAuthCredentials>, std::string> loadOAuthCredentials
         return std::unexpected("Could not parse OAuth credentials account ID: " + account.error());
     }
 
-    OAuthCredentials credentials{.access_token = std::move(access_token.value()),
-                                 .account_id = account.value().value_or(std::string{}),
-                                 .id_token = std::move(id_token.value()),
-                                 .refresh_token = std::move(refresh_token.value())};
+    OAuthCredentials credentials{.access_token = std::move(*access_token),
+                                 .account_id = account->value_or(std::string{}),
+                                 .id_token = std::move(*id_token),
+                                 .refresh_token = std::move(*refresh_token)};
     auto validation = validateCredentials(credentials);
     if (!validation) {
         return std::unexpected(validation.error());
@@ -1238,7 +1244,7 @@ std::expected<std::optional<OAuthCredentials>, std::string> loadOAuthCredentials
     if (!path) {
         return std::unexpected(path.error());
     }
-    return loadOAuthCredentials(path.value());
+    return loadOAuthCredentials(*path);
 }
 
 std::expected<void, std::string> saveOAuthCredentials(const OAuthCredentials& credentials,
@@ -1275,7 +1281,7 @@ std::expected<void, std::string> saveOAuthCredentials(const OAuthCredentials& cr
     if (!path) {
         return std::unexpected(path.error());
     }
-    return saveOAuthCredentials(credentials, path.value());
+    return saveOAuthCredentials(credentials, *path);
 }
 
 std::expected<OAuthCredentials, std::string> refreshOAuthCredentials(const OAuthCredentials& credentials,
@@ -1313,7 +1319,7 @@ std::expected<OAuthCredentials, std::string> refreshOAuthCredentials(const OAuth
     // OpenAI can rotate any subset of the tokens. Start from the old set and
     // replace only non-null, non-empty values returned by the server.
     OAuthCredentials refreshed = credentials;
-    refreshed.access_token = std::move(access_token.value());
+    refreshed.access_token = std::move(*access_token);
 
     auto id_token = optionalStringOrNull(response->body, "id_token");
     auto refresh_token = optionalStringOrNull(response->body, "refresh_token");
@@ -1326,7 +1332,7 @@ std::expected<OAuthCredentials, std::string> refreshOAuthCredentials(const OAuth
         if (!account_id) {
             return std::unexpected(account_id.error());
         }
-        refreshed.account_id = std::move(account_id.value());
+        refreshed.account_id = std::move(*account_id);
     }
     if (std::optional<std::string>& new_refresh_token = *refresh_token;
         new_refresh_token && !new_refresh_token->empty()) {
@@ -1352,7 +1358,7 @@ std::expected<bool, std::string> logoutOAuth() {
     if (!path) {
         return std::unexpected(path.error());
     }
-    return logoutOAuth(path.value());
+    return logoutOAuth(*path);
 }
 
 // These are the only OAuth values consumed by api.cpp request headers.
@@ -1362,3 +1368,5 @@ void applyOAuthCredentials(CodexApiConfig& config, const OAuthCredentials& crede
 }
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

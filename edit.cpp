@@ -17,7 +17,10 @@
 #include "builtin-tool.h"
 #include "io.h"
 #include "read.h"
+#include "size-policy.h"
 #include "tool.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace {
 
@@ -260,3 +263,5 @@ constexpr Definition edit_tool{
 }  // namespace builtin
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END
