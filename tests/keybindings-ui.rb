@@ -3,8 +3,11 @@
 
 # Exercises both common Option+Arrow encodings through the real terminal UI.
 # The mock server verifies the final prompt, which makes cursor movement
-# observable without depending on rendered screen escape sequences.
+# observable without depending on rendered screen escape sequences. Then a
+# mouse drag over the transcript must copy its text through OSC 52.
 
+require "base64"
+require "io/console"
 require "pty"
 require "timeout"
 
@@ -13,6 +16,7 @@ abort "usage: keybindings-ui.rb APP" unless ARGV.length == 1
 ENV["TERM"] = "xterm-256color" if ENV["TERM"].to_s.empty?
 
 PTY.spawn(ARGV.fetch(0)) do |reader, writer, pid|
+  reader.winsize = [24, 80]
   output = +""
   mutex = Mutex.new
   drain = Thread.new do
@@ -43,9 +47,32 @@ PTY.spawn(ARGV.fetch(0)) do |reader, writer, pid|
   writer.flush
 
   sleep 0.5
+  # SGR mouse reports: press at the top-left cell, drag below the
+  # transcript, release. The drag must select the whole transcript.
+  writer.write("\x1b[<0;1;1M\x1b[<32;40;10M\x1b[<32;80;20M\x1b[<0;80;20m")
+  writer.flush
+  copied = nil
+  begin
+    Timeout.timeout(5) do
+      until copied
+        sleep 0.02
+        encoded = mutex.synchronize { output[/\x1b\]52;c;([A-Za-z0-9+\/=]*)\x07/, 1] }
+        copied = Base64.strict_decode64(encoded).force_encoding("UTF-8") if encoded
+      end
+    end
+  rescue Timeout::Error
+    warn "dragging over the transcript did not copy it through OSC 52"
+  end
+  ["alpha t1op", "bottom3", "Keys received"].each do |text|
+    warn "the copied selection lacks #{text.inspect}: #{copied.inspect}" if copied && !copied.include?(text)
+  end
+  warn "the copied selection keeps trailing spaces" if copied&.match?(/ $/)
+
   writer.write("\x11")
   writer.flush
   _, status = Process.wait2(pid)
   drain.join
-  exit(status.exitstatus || 1)
+  copy_ok = copied && ["alpha t1op", "bottom3", "Keys received"].all? { |text| copied.include?(text) } &&
+            !copied.match?(/ $/)
+  exit(copy_ok ? (status.exitstatus || 1) : 1)
 end

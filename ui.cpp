@@ -3,6 +3,10 @@
 
 #include "ui.h"
 
+#include <stdio.h>  // NOLINT(modernize-deprecated-headers): POSIX declares popen here.
+
+#include <signal.h>  // NOLINT(modernize-deprecated-headers): POSIX declares sigaction here.
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -10,11 +14,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <exception>
 #include <expected>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -120,6 +126,36 @@ struct OpenQuestions {
     std::size_t selected = 0;
 };
 
+// A place in the transcript: a wrapped line, counted from the first, and a
+// display column. Line numbers stay valid while new text streams in below.
+struct TextPoint {
+    std::size_t line = 0;
+    int column = 0;
+
+    auto operator<=>(const TextPoint&) const = default;
+};
+
+// Text the user is selecting, or has selected, with the mouse.
+struct TextSelection {
+    TextPoint anchor;
+    TextPoint head;
+    bool dragging = true;
+    // A click without a drag selects nothing.
+    bool moved = false;
+
+    [[nodiscard]] TextPoint start() const { return std::min(anchor, head); }
+    [[nodiscard]] TextPoint end() const { return std::max(anchor, head); }
+};
+
+// Where the last render put the transcript: screen rows [first_row, rows)
+// show the lines from first_line on.
+struct TranscriptView {
+    std::size_t first_line = 0;
+    std::size_t line_count = 0;
+    int first_row = 0;
+    int rows = 0;
+};
+
 struct UiState {
     std::deque<UiEntry> transcript;
     microcodex::ui::Composer composer;
@@ -138,6 +174,8 @@ struct UiState {
     std::size_t command_selection = 0;
     std::size_t transcript_bytes = 0;
     std::size_t scroll = 0;
+    std::optional<TextSelection> selection;
+    TranscriptView transcript_view;
     std::chrono::steady_clock::time_point turn_started_at;
     int working_row = -1;
     bool compacting = false;
@@ -246,6 +284,8 @@ void trimTranscript(UiState& state) {
     while (state.transcript_bytes > maximum_transcript_bytes && state.transcript.size() > 1) {
         state.transcript_bytes -= entryBytes(state.transcript.front());
         state.transcript.pop_front();
+        // Dropping the oldest entry renumbers every line after it.
+        state.selection.reset();
     }
 }
 
@@ -1144,6 +1184,24 @@ ComposerLayout composerLayout(const WrappedText& prompt, const int height, const
     return layout;
 }
 
+// Shows the selected transcript cells in reverse video.
+void highlightSelection(const UiState& state, const int width) {
+    if (!state.selection || !state.selection->moved) return;
+    const TranscriptView& view = state.transcript_view;
+    const TextPoint start = state.selection->start();
+    const TextPoint end = state.selection->end();
+    for (int row = std::max(0, view.first_row); row < view.rows; ++row) {
+        const std::size_t line = view.first_line + static_cast<std::size_t>(row - view.first_row);
+        if (line < start.line || line > end.line) continue;
+        const int first_column = line == start.line ? start.column : 0;
+        const int last_column = line == end.line ? std::min(end.column, width - 1) : width - 1;
+        for (int column = first_column; column <= last_column; ++column) {
+            tb_cell* cell = nullptr;
+            if (tb_get_cell(column, row, 1, &cell) == TB_OK && cell != nullptr) cell->fg |= TB_REVERSE;
+        }
+    }
+}
+
 // Draws the bottom of the transcript into the body rows, honoring and
 // clamping the scroll offset.
 void drawTranscript(const int body_rows, UiState& state, const int width) {
@@ -1154,12 +1212,20 @@ void drawTranscript(const int body_rows, UiState& state, const int width) {
 
     const std::size_t transcript_end = transcript.size() - state.scroll;
     const std::size_t transcript_start = transcript_end > visible_rows ? transcript_end - visible_rows : 0;
-    int row = body_rows - static_cast<int>(transcript_end - transcript_start);
+    const int first_row = body_rows - static_cast<int>(transcript_end - transcript_start);
+    state.transcript_view = {
+        .first_line = transcript_start,
+        .line_count = transcript.size(),
+        .first_row = first_row,
+        .rows = body_rows,
+    };
+    int row = first_row;
     for (std::size_t index = transcript_start; index < transcript_end; ++index, ++row) {
         if (row >= 0) {
             drawLine(row, transcript[index], width);
         }
     }
+    highlightSelection(state, width);
 }
 
 void drawPrompt(const UiState& state, const WrappedText& prompt, const ComposerLayout& layout, const int prompt_top,
@@ -1517,6 +1583,154 @@ void submitInput(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
     startTurn(state, turn);
 }
 
+// The selected part of the transcript line at `index`.
+std::string lineText(const StyledLine& line, const TextSelection& selection, const std::size_t index) {
+    const TextPoint start = selection.start();
+    const TextPoint end = selection.end();
+    const int first_column = index == start.line ? start.column : 0;
+    const int last_column = index == end.line ? end.column : std::numeric_limits<int>::max();
+    std::string text;
+    int column = 0;
+    for (const StyledSpan& span : line.spans) {
+        for (std::size_t offset = 0; offset < span.text.size() && column <= last_column;) {
+            const auto [codepoint, length] = microcodex::ui::decodeCodepoint(span.text, offset);
+            if (length == 0) break;
+            if (column >= first_column) text.append(span.text, offset, length);
+            column += std::max(0, tb_wcwidth(codepoint));
+            offset += length;
+        }
+    }
+    // The terminal pads rows with spaces; a copy should not keep them.
+    text.erase(text.find_last_not_of(' ') + 1);
+    return text;
+}
+
+std::string selectedText(UiState& state, const TextSelection& selection) {
+    const std::vector<StyledLine> transcript = transcriptLines(state, tb_width());
+    const TextPoint start = selection.start();
+    const TextPoint end = selection.end();
+    std::string text;
+    for (std::size_t line = start.line; line <= end.line && line < transcript.size(); ++line) {
+        if (line != start.line) text += '\n';
+        text += lineText(transcript[line], selection, line);
+    }
+    return text;
+}
+
+std::string base64(const std::string_view bytes) {
+    constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string encoded;
+    encoded.reserve(((bytes.size() + 2) / 3) * 4);
+    for (std::size_t index = 0; index < bytes.size(); index += 3) {
+        const std::size_t count = std::min<std::size_t>(3, bytes.size() - index);
+        std::uint32_t group = 0;
+        for (std::size_t byte = 0; byte < 3; ++byte) {
+            group <<= 8U;
+            if (byte < count) group |= static_cast<unsigned char>(bytes[index + byte]);
+        }
+        for (std::size_t digit = 0; digit < 4; ++digit) {
+            encoded += digit <= count ? alphabet[(group >> (18 - (6 * digit))) & 63U] : '=';
+        }
+    }
+    return encoded;
+}
+
+// Puts `text` on the clipboard two ways. The OSC 52 escape asks the terminal
+// to do it, which also works over SSH, but not every terminal supports it.
+// On the user's own desktop the system tools do the same; the shell picks
+// the first one present and drains the input when there is none.
+void copyToClipboard(const std::string_view text) {
+    const std::string osc52 = concat({"\x1b]52;c;", base64(text), "\x07"});
+    tb_send(osc52.data(), osc52.size());
+
+    constexpr const char* copy_command =
+        "{ if command -v pbcopy; then exec pbcopy;"
+        " elif [ -n \"$WAYLAND_DISPLAY\" ] && command -v wl-copy; then exec wl-copy;"
+        " elif [ -n \"$DISPLAY\" ] && command -v xclip; then exec xclip -selection clipboard;"
+        " elif [ -n \"$DISPLAY\" ] && command -v xsel; then exec xsel --clipboard --input;"
+        " else exec cat; fi; } >/dev/null 2>&1";
+    // A tool that exits before reading everything must not kill the UI.
+    struct sigaction ignore {};
+    struct sigaction previous {};
+    ignore.sa_handler = SIG_IGN;
+    sigaction(SIGPIPE, &ignore, &previous);
+    // NOLINTNEXTLINE(cert-env33-c): runs a fixed command, never user input.
+    if (FILE* tool = popen(copy_command, "w")) {
+        static_cast<void>(std::fwrite(text.data(), 1, text.size(), tool));
+        pclose(tool);
+    }
+    sigaction(SIGPIPE, &previous, nullptr);
+}
+
+// The transcript point under screen cell (x, y), clamped to the transcript.
+std::optional<TextPoint> transcriptPoint(const UiState& state, const int x, const int y) {
+    const TranscriptView& view = state.transcript_view;
+    if (view.line_count == 0 || view.first_line >= view.line_count) return std::nullopt;
+    if (y < std::max(0, view.first_row)) return TextPoint{.line = view.first_line, .column = 0};
+    const std::size_t last_line =
+        std::min(view.line_count, view.first_line + static_cast<std::size_t>(view.rows - view.first_row)) - 1;
+    if (y >= view.rows) return TextPoint{.line = last_line, .column = std::numeric_limits<int>::max()};
+    return TextPoint{.line = view.first_line + static_cast<std::size_t>(y - view.first_row), .column = std::max(0, x)};
+}
+
+// A left press clears the old selection and, on the transcript, anchors a
+// new one there.
+void startSelection(UiState& state, const tb_event& event) {
+    if (state.selection && state.selection->moved) state.dirty = true;
+    state.selection.reset();
+    if (event.y >= state.transcript_view.rows) return;
+    if (auto point = transcriptPoint(state, event.x, event.y)) {
+        state.selection = TextSelection{.anchor = *point, .head = *point};
+    }
+}
+
+// Moves the selection's free end. Dragging past the top or bottom of the
+// transcript scrolls it by a line.
+void dragSelection(UiState& state, TextSelection& selection, const tb_event& event) {
+    const TranscriptView& view = state.transcript_view;
+    if (event.y <= std::max(0, view.first_row) && view.first_line > 0) {
+        ++state.scroll;
+        selection.head = {.line = view.first_line - 1, .column = 0};
+    } else if (event.y >= view.rows && state.scroll > 0) {
+        --state.scroll;
+        selection.head = {.line = view.first_line + static_cast<std::size_t>(view.rows - view.first_row),
+                          .column = std::numeric_limits<int>::max()};
+    } else if (auto point = transcriptPoint(state, event.x, event.y)) {
+        selection.head = *point;
+    }
+    selection.moved = selection.moved || selection.head != selection.anchor;
+    state.dirty = true;
+}
+
+// Letting go copies the selection, which stays highlighted until the next
+// click or key. A click that never moved selects nothing.
+void finishSelection(UiState& state, TextSelection& selection) {
+    selection.dragging = false;
+    if (!selection.moved) {
+        state.selection.reset();
+        return;
+    }
+    const std::string text = selectedText(state, selection);
+    if (!text.empty()) {
+        copyToClipboard(text);
+        state.status = "Copied to clipboard";
+    }
+    state.dirty = true;
+}
+
+// The mouse wheel scrolls; every other mouse event belongs to selection.
+bool handleMouseSelection(UiState& state, const tb_event& event) {
+    if (event.key == TB_KEY_MOUSE_WHEEL_UP || event.key == TB_KEY_MOUSE_WHEEL_DOWN) return false;
+    const bool motion = (event.mod & TB_MOD_MOTION) != 0;
+    if (event.key == TB_KEY_MOUSE_LEFT && !motion) {
+        startSelection(state, event);
+    } else if (state.selection && state.selection->dragging) {
+        if (event.key == TB_KEY_MOUSE_LEFT) dragSelection(state, *state.selection, event);
+        if (event.key == TB_KEY_MOUSE_RELEASE) finishSelection(state, *state.selection);
+    }
+    return true;
+}
+
 bool isScrollKey(const tb_event& event) {
     return event.key == TB_KEY_PGUP || event.key == TB_KEY_PGDN || event.key == TB_KEY_MOUSE_WHEEL_UP ||
            event.key == TB_KEY_MOUSE_WHEEL_DOWN;
@@ -1733,14 +1947,24 @@ void handleEvent(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
                  const microcodex::SlashCommandRegistry& commands, const tb_event& event) {
     if (state.composer.handlePaste(event)) {
         if (event.type == microcodex::terminal::paste_end_event) state.dirty = true;
-    } else if (event.type == TB_EVENT_KEY || event.type == TB_EVENT_MOUSE) {
+    } else if (event.type == TB_EVENT_MOUSE) {
+        if (!handleMouseSelection(state, event)) handleKey(state, api, turn, commands, event);
+    } else if (event.type == TB_EVENT_KEY) {
+        // Typing ends a selection, so the highlight never outlives its text.
+        if (state.selection) {
+            state.selection.reset();
+            state.dirty = true;
+        }
         handleKey(state, api, turn, commands, event);
     } else if (event.type == TB_EVENT_RESIZE) {
+        // A new width rewraps the transcript and renumbers its lines.
+        state.selection.reset();
         state.dirty = true;
     }
 }
 
-// Enables mouse input, bracketed paste, and 256-color output.
+// Enables mouse input (wheel scrolling and text selection), bracketed paste,
+// and 256-color output.
 std::expected<void, std::string> configureTerminal() {
     tb_set_input_mode(TB_INPUT_ESC | TB_INPUT_MOUSE);
     const int paste_mode = microcodex::terminal::enableBracketedPaste();
