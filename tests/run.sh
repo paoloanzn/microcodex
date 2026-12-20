@@ -235,10 +235,10 @@ if [ -n "$child_dir" ] || [ "$#" -eq 1 ]; then
     exit
 fi
 
-# Most cases wait on a mock server or a timeout rather than the CPU, so by
-# default twice as many files as processors run at once.
+# By default as many files run at once as there are processors. More would
+# slow cases that compare how long two commands take on a busy machine.
 # MICROCODEX_TEST_JOBS=N sets how many.
-jobs=${MICROCODEX_TEST_JOBS:-$(($(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2) * 2))}
+jobs=${MICROCODEX_TEST_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
 file_number=0
 for test_file in "$@"; do
     file_number=$((file_number + 1))

@@ -20,7 +20,7 @@ sh tests/run.sh tests/003-tool-loop.sh
 With more than one file, the files run in parallel, each in its own work
 directory, and their output is printed in file order once all have finished.
 Cases within a file still run in order, since they build on each other. By
-default twice as many files as processors run at once;
+default as many files run at once as there are processors;
 `MICROCODEX_TEST_JOBS=1` runs them one at a time.
 
 Keep the disposable work directory after a run:
