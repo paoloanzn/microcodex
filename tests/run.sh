@@ -237,10 +237,10 @@ if [ -n "$child_dir" ] || [ "$#" -eq 1 ]; then
     exit
 fi
 
-# Most cases wait on a mock server or a timeout rather than the CPU, so by
-# default twice as many files as processors run at once.
+# By default as many files run at once as there are processors. More load
+# slows the UI cases on small CI machines past their mock server's deadline.
 # MICROCODEX_TEST_JOBS=N sets how many.
-jobs=${MICROCODEX_TEST_JOBS:-$(($(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2) * 2))}
+jobs=${MICROCODEX_TEST_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
 
 # Each run records how long every file took. The next run starts the slowest
 # files first, and files with no record before them, so the run ends about

@@ -82,68 +82,53 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-# Runs BINARY once in SCENARIO, served by MOCK_SERVER, in the fresh directory
-# DIR with its own credentials and project, and leaves the peak RSS in KiB in
-# DIR/peak.
-measure_once() {
+# Prints the largest peak RSS, in KiB, of `runs` runs of BINARY in SCENARIO,
+# served by MOCK_SERVER. Each run gets fresh credentials and a fresh project.
+measure_peak_rss() {
     measured_binary=$1
     mock_server=$2
     scenario=$3
     prompt=$4
-    dir=$5
-    mkdir -p "$dir/codex" "$dir/project" || return 1
-    printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"id_token":"test-id-token","access_token":"test-access-token","refresh_token":"test-refresh-token","account_id":"test-account"}}' \
-        > "$dir/codex/auth.json" || return 1
-    chmod 600 "$dir/codex/auth.json"
-
-    ruby "$mock_server" "$scenario" "$dir/port" "$dir" </dev/null >"$dir/mock.out" 2>"$dir/mock.err" &
-    mock_pid=$!
-    attempt=0
-    while [ ! -s "$dir/port" ]; do
-        attempt=$((attempt + 1))
-        if [ "$attempt" -ge 500 ] || ! kill -0 "$mock_pid" 2>/dev/null; then
-            kill "$mock_pid" 2>/dev/null
-            printf 'mock server for %s did not start:\n' "$scenario" >&2
-            cat "$dir/mock.err" >&2
-            return 1
-        fi
-        sleep 0.01
-    done
-
-    (cd "$dir/project" &&
-        HOME=$dir CODEX_HOME=$dir/codex SHELL=/bin/sh \
-            MICROCODEX_API_ENDPOINT=http://127.0.0.1:$(sed -n '1p' "$dir/port")/responses \
-            "$peak_rss" "$dir/peak" "$measured_binary" "$prompt") \
-        </dev/null >"$dir/app.out" 2>"$dir/app.err"
-    app_status=$?
-    wait "$mock_pid"
-    mock_status=$?
-    if [ "$app_status" -ne 0 ] || [ "$mock_status" -ne 0 ]; then
-        printf '%s failed in scenario %s (exit %s, mock server exit %s):\n' \
-            "$measured_binary" "$scenario" "$app_status" "$mock_status" >&2
-        cat "$dir/app.err" "$dir/mock.err" >&2
-        return 1
-    fi
-}
-
-# Prints the largest peak RSS, in KiB, of `runs` runs of BINARY in SCENARIO,
-# served by MOCK_SERVER. The runs are separate processes with their own mock
-# servers, so they run at the same time; each one's peak is its own.
-measure_peak_rss() {
-    run_dirs=
+    largest=0
     run=1
     while [ "$run" -le "$runs" ]; do
         dir=$(mktemp -d "$work/run.XXXXXX") || return 1
-        (measure_once "$@" "$dir"; printf '%s\n' "$?" > "$dir/status") &
-        run_dirs="$run_dirs $dir"
-        run=$((run + 1))
-    done
-    wait
-    largest=0
-    for dir in $run_dirs; do
-        [ "$(cat "$dir/status")" = 0 ] || return 1
+        mkdir -p "$dir/codex" "$dir/project" || return 1
+        printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"id_token":"test-id-token","access_token":"test-access-token","refresh_token":"test-refresh-token","account_id":"test-account"}}' \
+            > "$dir/codex/auth.json" || return 1
+        chmod 600 "$dir/codex/auth.json"
+
+        ruby "$mock_server" "$scenario" "$dir/port" "$dir" </dev/null >"$dir/mock.out" 2>"$dir/mock.err" &
+        mock_pid=$!
+        attempt=0
+        while [ ! -s "$dir/port" ]; do
+            attempt=$((attempt + 1))
+            if [ "$attempt" -ge 500 ] || ! kill -0 "$mock_pid" 2>/dev/null; then
+                kill "$mock_pid" 2>/dev/null
+                printf 'mock server for %s did not start:\n' "$scenario" >&2
+                cat "$dir/mock.err" >&2
+                return 1
+            fi
+            sleep 0.01
+        done
+
+        (cd "$dir/project" &&
+            HOME=$dir CODEX_HOME=$dir/codex SHELL=/bin/sh \
+                MICROCODEX_API_ENDPOINT=http://127.0.0.1:$(sed -n '1p' "$dir/port")/responses \
+                "$peak_rss" "$dir/peak" "$measured_binary" "$prompt") \
+            </dev/null >"$dir/app.out" 2>"$dir/app.err"
+        app_status=$?
+        wait "$mock_pid"
+        mock_status=$?
+        if [ "$app_status" -ne 0 ] || [ "$mock_status" -ne 0 ]; then
+            printf '%s failed in scenario %s (exit %s, mock server exit %s):\n' \
+                "$measured_binary" "$scenario" "$app_status" "$mock_status" >&2
+            cat "$dir/app.err" "$dir/mock.err" >&2
+            return 1
+        fi
         peak=$(cat "$dir/peak") || return 1
         [ "$peak" -gt "$largest" ] && largest=$peak
+        run=$((run + 1))
     done
     printf '%s\n' "$largest"
 }
