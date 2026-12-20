@@ -26,6 +26,7 @@ fi
 # do not. MICROCODEX_TEST_CHILD_DIR is set only for those children. It names
 # the child's work directory, and the child skips the build its parent did.
 child_dir=${MICROCODEX_TEST_CHILD_DIR:-}
+started_at=$(date +%s)
 
 if [ -z "$child_dir" ]; then
     printf '%s\n' "building microcodex"
@@ -70,7 +71,8 @@ cleanup() {
     fi
     # A child reports to its parent, which owns the work directory.
     if [ -n "$child_dir" ]; then
-        printf '%s %s %s\n' "$tests_run" "$tests_failed" "$status" > "$child_dir/result"
+        printf '%s %s %s %s\n' "$tests_run" "$tests_failed" "$status" "$(($(date +%s) - started_at))" \
+            > "$child_dir/result"
         exit "$status"
     fi
     if [ "${MICROCODEX_TEST_KEEP:-0}" = "1" ] || [ "$own_workdir" -ne 1 ]; then
@@ -235,22 +237,31 @@ if [ -n "$child_dir" ] || [ "$#" -eq 1 ]; then
     exit
 fi
 
-# By default as many files run at once as there are processors. More would
-# slow cases that compare how long two commands take on a busy machine.
+# Most cases wait on a mock server or a timeout rather than the CPU, so by
+# default twice as many files as processors run at once.
 # MICROCODEX_TEST_JOBS=N sets how many.
-jobs=${MICROCODEX_TEST_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
+jobs=${MICROCODEX_TEST_JOBS:-$(($(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2) * 2))}
+
+# Each run records how long every file took. The next run starts the slowest
+# files first, and files with no record before them, so the run ends about
+# when its slowest file does.
+durations=$ROOT_DIR/build/test-durations
 file_number=0
 for test_file in "$@"; do
     file_number=$((file_number + 1))
     file_dir=$TEST_WORKDIR/file-$file_number
     mkdir -p "$file_dir" || exit 1
     printf '%s\n' "$test_file" > "$file_dir/test-file"
-done
+    printf '%s %s\n' "$file_number" "$(basename "$test_file")"
+done > "$TEST_WORKDIR/files"
+[ -f "$durations" ] || : > "$durations"
 # xargs only passes numbers, so paths with blanks reach the children intact.
 MICROCODEX_TEST_PARENT_DIR=$TEST_WORKDIR
 export MICROCODEX_TEST_PARENT_DIR
 # shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
-awk -v count="$file_number" 'BEGIN { for (i = 1; i <= count; i++) print i }' |
+awk 'FILENAME == ARGV[1] { seconds[$1] = $2; next }
+     { print ($2 in seconds ? seconds[$2] : 1000000), $1 }' "$durations" "$TEST_WORKDIR/files" |
+    sort -k1,1nr -k2,2n | cut -d' ' -f2 |
     xargs -n 1 -P "$jobs" sh -c '
     file_dir=$MICROCODEX_TEST_PARENT_DIR/file-$1
     MICROCODEX_TEST_CHILD_DIR=$file_dir exec sh "$0" "$(cat "$file_dir/test-file")" \
@@ -273,10 +284,14 @@ for test_file in "$@"; do
         }
         { print }
     ' "$file_dir/output"
-    if ! read -r file_run file_failed file_status < "$file_dir/result" 2>/dev/null; then
+    if ! read -r file_run file_failed file_status file_seconds < "$file_dir/result" 2>/dev/null; then
         file_run=0
         file_failed=0
         file_status=missing
+        file_seconds=
+    fi
+    if [ -n "$file_seconds" ]; then
+        printf '%s %s\n' "$(basename "$test_file")" "$file_seconds" >> "$TEST_WORKDIR/durations"
     fi
     tests_run=$((tests_run + file_run))
     tests_failed=$((tests_failed + file_failed))
@@ -286,6 +301,13 @@ for test_file in "$@"; do
         tests_failed=$((tests_failed + 1))
     fi
 done
+
+# Durations of files that did not run this time are kept.
+if [ -f "$TEST_WORKDIR/durations" ]; then
+    awk 'FILENAME == ARGV[1] { seconds[$1] = $2; next } !($1 in seconds) { print }
+         END { for (file in seconds) print file, seconds[file] }' \
+        "$TEST_WORKDIR/durations" "$durations" > "$durations.tmp" && mv "$durations.tmp" "$durations"
+fi
 
 printf '%s tests, %s failures\n' "$tests_run" "$tests_failed"
 [ "$tests_failed" -eq 0 ]
