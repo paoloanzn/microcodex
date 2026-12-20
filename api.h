@@ -65,7 +65,6 @@ struct CodexApiConfig {
         .context_limit_tokens = 258'400,
         .compact_at_tokens = 244'800,
         .retained_context_tokens = std::size_t{20} * 1024,
-        .maximum_summary_bytes = std::size_t{32} * 1024,
     };
     // The /models catalog read at startup. setModel() accepts only these
     // models and takes their context limits from it. Empty when the catalog

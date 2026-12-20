@@ -15,14 +15,13 @@ new state.
 
 ## Limits
 
-`CompactionConfig` holds four numbers:
+`CompactionConfig` holds three numbers:
 
 | Field | Meaning | Built-in default |
 |---|---|---|
 | `context_limit_tokens` | The usable context window. | 258,400 |
 | `compact_at_tokens` | Compact when the context reaches this size. | 244,800 |
 | `retained_context_tokens` | Budget for the recent turns kept word for word. | 20,480 |
-| `maximum_summary_bytes` | Longest summary accepted. | 32,768 |
 
 The built-in values are a fallback for a model with a 272,000-token window.
 Before an online run, `main.cpp` replaces the first two with values from the
@@ -128,8 +127,8 @@ and all completed turns are summarized.
 - no tools are offered, and no events are emitted, so the UI does not show the
   summary as an answer.
 
-The answer text becomes the summary. An empty summary, or one larger than
-`maximum_summary_bytes`, is an error.
+The answer text becomes the summary. An empty summary is an error. Like Codex,
+there is no size limit on the summary.
 
 ## Installing the result
 

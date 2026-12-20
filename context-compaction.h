@@ -19,7 +19,6 @@ struct CompactionConfig {
     std::size_t context_limit_tokens;
     std::size_t compact_at_tokens;
     std::size_t retained_context_tokens;
-    std::size_t maximum_summary_bytes;
 };
 
 struct ContextUsage {
@@ -62,9 +61,9 @@ public:
     [[nodiscard]] std::expected<CompactionPlan, std::string> plan(const ContextView& context,
                                                                   bool retain_recent_turns = true) const;
 
-    [[nodiscard]] std::expected<PreparedCompaction, std::string> prepare(const ContextView& context,
-                                                                         const CompactionPlan& plan,
-                                                                         std::string summary) const;
+    [[nodiscard]] static std::expected<PreparedCompaction, std::string> prepare(const ContextView& context,
+                                                                                const CompactionPlan& plan,
+                                                                                std::string summary);
 
     [[nodiscard]] static std::string_view summaryInstructions();
 

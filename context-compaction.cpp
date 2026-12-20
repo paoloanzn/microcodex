@@ -121,12 +121,9 @@ std::expected<CompactionPlan, std::string> ContextCompactor::plan(const ContextV
 
 std::expected<PreparedCompaction, std::string> ContextCompactor::prepare(const ContextView& context,
                                                                          const CompactionPlan& plan,
-                                                                         std::string summary) const {
+                                                                         std::string summary) {
     if (summary.empty()) {
         return std::unexpected("Compaction produced an empty summary");
-    }
-    if (summary.size() > config_.maximum_summary_bytes) {
-        return std::unexpected("Compaction summary exceeds its size limit");
     }
     if (plan.summary_end != plan.retained_start || plan.retained_start > context.protected_start ||
         plan.retained_start > context.items.size() || plan.first_retained_turn > context.completed_turns.size()) {

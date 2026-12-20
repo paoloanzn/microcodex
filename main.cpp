@@ -539,8 +539,7 @@ std::expected<void, std::string> applyModelContextLimits(microcodex::CodexApiCon
     const microcodex::ModelContextLimits* model = microcodex::findModelContextLimits(config.models, config.model);
     if (model == nullptr)
         return std::unexpected(concat({"Models API did not return metadata for '", config.model, "'"}));
-    config.compaction = microcodex::compactionConfigForModel(*model, config.compaction.retained_context_tokens,
-                                                             config.compaction.maximum_summary_bytes);
+    config.compaction = microcodex::compactionConfigForModel(*model, config.compaction.retained_context_tokens);
     return {};
 }
 
