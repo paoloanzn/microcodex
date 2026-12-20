@@ -72,9 +72,10 @@ The implementation is pragmatic rather than strict, in three ways:
 ## Two threads and a queue
 
 The UI runs on the main thread and owns the terminal and all display state
-(`UiState`). Each turn runs on a worker thread started with `std::async`,
-because `CodexApi::sendUserMessage()` blocks until the turn ends. The two
-threads share exactly one object, a mutex-protected event queue:
+(`UiState`). `TurnWorker` starts a `std::jthread` for each message or manual
+compaction because both operations block until completion. The main thread
+polls for completion and joins before reading the result. Events travel
+through a mutex-protected queue:
 
 ```mermaid
 flowchart LR
@@ -117,7 +118,7 @@ is designed to be called from another thread. `resetConversation()` and
 Each pass of the loop in `runInteractive()`:
 
 1. Takes all queued events and applies them to `UiState` (`applyPendingEvents()`).
-2. Checks whether the turn's `std::future` is ready. If it is, it drains the
+2. Checks whether `TurnWorker::ready()` is true. If it is, it drains the
    queue once more and shows the returned error, if any (`collectFinishedTurn()`).
 3. Redraws the whole screen if `UiState::dirty` is set.
 4. Waits for terminal input: up to 32 ms while a turn runs, 250 ms otherwise.
@@ -187,9 +188,10 @@ bits instead of 32.
 
 ## Input
 
-The composer holds the message being typed as a UTF-8 string (`UiState::input`)
-and a byte offset for the cursor. Cursor movement steps over whole code
-points, and the composer wraps to at most 6 rows.
+`UiState::composer` owns the UTF-8 text being edited and the cursor's byte
+offset. `Composer::text()` exposes the display text as a read-only view.
+Cursor movement steps over whole code points, and the composer wraps to at
+most 6 rows.
 
 termbox2 has no paste event, so `termbox.cpp` adds one. It registers an input
 hook (`TB_FUNC_EXTRACT_PRE`) that recognizes the bracketed-paste markers
@@ -202,9 +204,8 @@ the Alt modifier.
 A paste of more than 1,000 characters, or one with control or invisible
 format characters, is not shown as typed text. The composer shows a label,
 such as `[Pasted Content 1200 chars]`, and the real text is kept in
-`UiState::pending_pastes`. The label is edited as one unit: erasing any part
-of it removes the whole paste. When the message is sent, each label is
-replaced with its text.
+`Composer::pending_pastes_`. The label is edited as one unit: erasing any part
+of it removes the whole paste. `Composer::message()` replaces each label with its text on submission.
 
 ## Slash commands
 
@@ -216,11 +217,13 @@ reducer, and effects are data a command hands to it. Commands are therefore
 plain functions of their input, and the code that parses, lists and draws
 commands never names a specific one.
 
-The code is split in two:
+The code is split in three:
 
 - `slash-command.h` defines the `SlashCommand` interface, registry interface
-  and effect types. `slash-command.cpp` implements the registry and the
-  built-in commands. Neither depends on termbox or `ui.cpp`.
+  and effect types. `slash-command.cpp` implements parsing and dispatch.
+- `builtin-commands.cpp` holds the built-in handlers and the `commands` table.
+  A shared `BuiltinCommand` wraps each handler's single effect in a list.
+  The table checks names at compile time. No command depends on termbox.
 - `ui.cpp` asks the registry for matches and effects, carries the effects
   out, and draws the menu and the picker.
 
@@ -261,7 +264,7 @@ of this:
 The rest is a convention that review has to check, because `const` does not
 prevent `mutable` members, global variables or I/O:
 
-- **A command owns no state.** The built-in commands have no data members.
+- **A command owns no state.** The built-in handlers are free functions.
   State a command needs across calls, such as a toggle, belongs in `UiState`
   or `CodexApi`: the command reads it through the snapshot and changes it by
   returning an effect.
@@ -297,13 +300,13 @@ works the same way with the catalog's models and `CodexApi::setModel()`.
 function, and nothing runs until the UI calls it:
 
 ```cpp
-// In EffortCommand::run(): builds the function and returns it, without calling it.
-return {microcodex::UpdateApi{
+// In effortCommand(): builds the function and returns it, without calling it.
+return microcodex::UpdateApi{
     [level = std::string(arguments)](microcodex::CodexApi& api) -> std::expected<std::string, std::string> {
         auto changed = api.setReasoningEffort(level);
         if (!changed) return std::unexpected(changed.error());
         return "Reasoning effort set to " + level;
-    }}};
+    }};
 ```
 
 The function captures `level` by value, so it stays valid after `run()`
@@ -345,7 +348,7 @@ effort back from `CodexApi::status()` for the footer.
 
 The menu adds a single field to `UiState`: `command_selection`. The matching
 commands are not stored. `render()` and the key handler both call
-`SlashCommandRegistry::completions(state.input)`, so they always agree with
+`SlashCommandRegistry::completions(state.composer.text())`, so they always agree with
 the composer. The selection returns to the first entry whenever a key changes
 the input.
 

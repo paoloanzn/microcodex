@@ -5,11 +5,13 @@
 
 #include <cstddef>
 #include <expected>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "builtin-tool.h"
 #include "tool.h"
 
 namespace {
@@ -90,5 +92,37 @@ std::expected<std::string, std::string> askUserQuestions(const std::vector<UserQ
     return "The questions are shown to the user once your turn ends. End your turn now and write nothing more; the "
            "answers arrive as the user's next message.";
 }
+
+namespace builtin {
+namespace {
+
+Result executeAskUserQuestion(const ToolArguments& arguments, const std::stop_token stop_token) {
+    auto questions = readUserQuestions(arguments);
+    if (!questions) return std::unexpected(questions.error());
+    if (stop_token.stop_requested()) {
+        return std::unexpected("Tool execution interrupted");
+    }
+    auto result = askUserQuestions(*questions);
+    if (!result) return std::unexpected(result.error());
+    return ToolResult{.output = std::move(*result), .edit = {}};
+}
+
+}  // namespace
+
+constexpr Definition ask_user_question_tool{
+    .description =
+        "Ask the user 1 to 4 multiple-choice questions when you need their decision to continue: an ambiguous "
+        "request, a choice between approaches, or a preference. Do not ask what you can find out yourself. "
+        "Question N is question_N with its header_N, multi_select_N and options_N; leave out the questions you "
+        "do not need. Give each 2 to 4 options, one per line as \"Label: what choosing it means\". The user can "
+        "always type another answer. The questions are shown when your turn ends and the answers arrive as the "
+        "user's next message, so end your turn right after calling it.",
+    .parameters =
+        R"({"type":"object","properties":{"question_1":{"type":"string","description":"The full question, ending with a question mark."},"header_1":{"type":"string","description":"A label of at most 12 characters, such as Approach."},"multi_select_1":{"type":"boolean","description":"Whether the user may choose several options. Defaults to false."},"options_1":{"type":"string","description":"2 to 4 options, one per line: \"Label: what choosing it means\"."},"question_2":{"type":"string"},"header_2":{"type":"string"},"multi_select_2":{"type":"boolean"},"options_2":{"type":"string"},"question_3":{"type":"string"},"header_3":{"type":"string"},"multi_select_3":{"type":"boolean"},"options_3":{"type":"string"},"question_4":{"type":"string"},"header_4":{"type":"string"},"multi_select_4":{"type":"boolean"},"options_4":{"type":"string"}},"required":["question_1","header_1","options_1"],"additionalProperties":false})",
+    .execute = executeAskUserQuestion,
+    .interactive_only = true,
+};
+
+}  // namespace builtin
 
 }  // namespace microcodex

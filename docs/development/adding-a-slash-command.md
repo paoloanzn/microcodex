@@ -34,23 +34,16 @@ safe then, as `/quit` is; opting in does not make agent settings available.
 
 ## 2. Implement and register the command
 
-Put this class beside `EffortCommand` in the anonymous namespace of
-[`slash-command.cpp`](../../slash-command.cpp). The file already imports
-`CommandEffect` and `CommandSnapshot` there.
+Put this function beside `effortCommand()` in the anonymous namespace of
+[`builtin-commands.cpp`](../../builtin-commands.cpp). The shared `BuiltinCommand`
+adapter turns the returned effect into the list expected by the registry.
+The public `SlashCommand` interface still supports multiple effects.
 
 ```cpp
-class DraftCommand final : public microcodex::SlashCommand {
-public:
-    [[nodiscard]] std::string_view name() const override { return "draft"; }
-    [[nodiscard]] std::string_view description() const override { return "Put text in the composer without sending it"; }
-    [[nodiscard]] std::string_view argumentHint() const override { return "<text>"; }
-
-    [[nodiscard]] std::vector<CommandEffect> run(const std::string_view arguments,
-                                                 const CommandSnapshot& /*snapshot*/) const override {
-        if (arguments.empty()) return {microcodex::ShowError{"Usage: /draft <text>"}};
-        return {microcodex::SetComposerText{std::string(arguments)}};
-    }
-};
+CommandEffect draftCommand(const std::string_view arguments, const CommandSnapshot& /*snapshot*/) {
+    if (arguments.empty()) return ShowError{"Usage: /draft <text>"};
+    return SetComposerText{std::string(arguments)};
+}
 ```
 
 The registry splits at the first whitespace after the name and trims the
@@ -60,14 +53,15 @@ nonempty hint allows arguments but doesn't require or validate them. That's
 why `/draft` checks for empty input itself. The effect owns a `std::string`
 because the argument view need not survive dispatch.
 
-Add one entry to the initializer list in `makeBuiltinSlashCommands()`:
+Add one entry to `commands` in the same file. Leave `during_turn` at its
+default (`false`) unless the command is safe while the worker is running:
 
 ```cpp
-std::shared_ptr<const SlashCommand>(std::make_shared<DraftCommand>()),
+{.name = "draft", .description = "Put text in the composer without sending it", .hint = "<text>", .run = draftCommand},
 ```
 
 Use a unique, nonempty name made of `a`–`z`, `0`–`9` and `-`, without the
-leading slash. The registry rejects invalid and duplicate names. Registration
+leading slash. The built-in table rejects invalid and duplicate names at compile time. Registration
 also adds the command to the completion menu, in list order. Tab on `/dr`
 completes `/draft ` so the user can type the argument; Enter on the same
 menu entry runs `/draft` with no argument.
@@ -84,7 +78,7 @@ Give the command two forms: `/effort high` applies a value; `/effort` helps
 the user construct that same command. The completion menu chooses a command;
 the picker it opens chooses an argument.
 
-Here is the no-argument branch of `EffortCommand::run()`:
+Here is the no-argument branch of `effortCommand()`:
 
 ```cpp
 if (arguments.empty()) {
@@ -98,14 +92,14 @@ if (arguments.empty()) {
             .command = "/effort " + std::string(level),
         });
     }
-    return {std::move(picker)};
+    return picker;
 }
 ```
 
 `label` and `description` are for display. `command` is the **full line to
 run on Enter**, not a callback. `selected` is a zero-based index: setting it
 before appending the current level highlights that row. For a dynamic list,
-follow `ModelCommand`: it takes the choices from `snapshot.agent->models`
+follow `modelCommand()`: it takes the choices from `snapshot.agent->models`
 and returns `ShowError` if status or the catalog is unavailable. An empty
 `OpenPicker` is ignored by the UI, so it won't tell the user what's wrong.
 
@@ -118,7 +112,7 @@ Once the picker opens, the command's job is done until the user chooses:
    line, closes the picker, and passes the line to `runCommand()` with a
    fresh snapshot.
 3. Choosing **high** now follows the exact path of typing `/effort high`.
-   `EffortCommand` checks `validateReasoningEffort()` and returns `ShowError`
+   `effortCommand()` checks `validateReasoningEffort()` and returns `ShowError`
    on failure. On success it returns `UpdateApi` with a function that captures
    `level = std::string(arguments)` by value and calls
    `CodexApi::setReasoningEffort(level)`. The UI refuses that effect during

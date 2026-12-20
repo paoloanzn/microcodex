@@ -35,12 +35,14 @@ flowchart TB
     end
     subgraph frontends["Front ends"]
         ui["ui.cpp<br/>interactive session"]
-        slash["slash-command.cpp<br/>commands and effects"]
+        slash["slash-command.cpp · builtin-commands.cpp<br/>registry and effects"]
         prompt["runPrompt() in main.cpp<br/>one-shot prompt"]
         serve["runServe() in main.cpp<br/>JSON lines over stdio"]
     end
     subgraph core["Agent core"]
-        api["api.cpp — CodexApi<br/>turn loop, SSE, tool execution"]
+        api["api.cpp — CodexApi<br/>turn loop"]
+        stream["response-stream.cpp<br/>SSE and retries"]
+        batch["tool-execution.cpp<br/>parallel calls"]
         events["event-emitter.cpp"]
         compaction["context-compaction.cpp"]
         conversation["conversation.cpp<br/>JSONL file"]
@@ -70,7 +72,10 @@ flowchart TB
     slash --> api
     prompt & serve --> api
     agent --> sysprompt & skills & tool & impls
-    api --> events & compaction & conversation & items & tool & http & snapshot
+    api --> stream & batch
+    stream --> http & events
+    batch --> tool & events
+    api --> events & compaction & conversation & items & tool & snapshot
     snapshot --> impls
     impls --> safety
     catalog --> http
@@ -81,18 +86,23 @@ flowchart TB
 | Module | Owns |
 |---|---|
 | `main.cpp` | Argument parsing, the `login`, `logout`, `list` and `show` subcommands, and building a `CodexApiConfig` from flags, saved credentials, the model catalog and environment variables. |
-| `ui.cpp` | The interactive session: the composer, the transcript, key handling and drawing, built as a state reducer. See [terminal UI](terminal-ui.md#state-events-and-a-reducer). |
-| `slash-command.cpp` | The `SlashCommand` interface, the registry that parses and runs `/name arguments`, the effects commands return, and the built-in commands. See [slash commands](terminal-ui.md#slash-commands). |
-| `api.cpp`, `api.h` | `CodexApi`, the stateful conversation. It builds requests, parses the event stream, runs tools, decides when to compact, and saves turns. See [turn lifecycle](turn-lifecycle.md). |
+| `ui.cpp` | The interactive session: transcript, key routing, effects and drawing. See [terminal UI](terminal-ui.md#state-events-and-a-reducer). |
+| `composer.cpp` | UTF-8 editing, cursor movement, and bracketed paste. Only `Composer` edits the buffer and hidden paste contents. |
+| `slash-command.h`, `slash-command.cpp` | Public command and effect types, validation, parsing, dispatch and completions. |
+| `builtin-commands.cpp` | Built-in [slash commands](terminal-ui.md#slash-commands), their menu order and their effects. |
+| `turn-worker.h` | One background turn or manual compaction at a time for the UI and `serve`. |
+| `api.cpp`, `api.h` | `CodexApi`: request construction, conversation state, tool rounds, compaction and persistence. See [turn lifecycle](turn-lifecycle.md). |
+| `response-stream.cpp` | HTTP attempts, server-sent event parsing, retry decisions and partial responses. |
+| `tool-execution.cpp` | Batch validation, parallel execution, cancellation, timeouts and ordered tool outputs. |
 | `event-emitter.cpp` | `CodexEventEmitter`, the one-way channel from `CodexApi` to whoever displays the turn. |
 | `context-compaction.cpp` | `ContextCompactor`: the pure policy that decides what to summarize and builds the compacted context. See [context compaction](context-compaction.md). |
 | `conversation.cpp` | `ConversationFile`: append-only JSONL storage, resume, forks and history paging. See [conversation files](../reference/conversation-files.md). |
 | `workspace-snapshot.cpp` | Workspace snapshots: the git trees that record the files before each turn, and restoring them for `/rewind` and `/fork`. See [workspace snapshots](conversation-state.md#workspace-snapshots). |
 | `response-item.cpp` | Builds and inspects Responses API items (messages, function calls, function call outputs). |
 | `model-catalog.cpp` | Fetches `/models` and turns a model's context window into compaction limits. |
-| `agent.cpp` | `makeCodingTools()` and `makeCodingAgentConfig()`: the six built-in tools, including the `agent` tool that starts sub-agents, `ask_user_question` for the interactive UI, and the instructions sent with every request. |
+| `agent.cpp` | `makeCodingTools()` and `makeCodingAgentConfig()`: the seven built-in definitions, including the `agent` tool that starts sub-agents, `ask_user_question` for the interactive UI, and the instructions sent with every request. |
 | `system-prompt.cpp`, `skills.cpp` | The base instructions, the catalog of `SKILL.md` files appended to them, and the global `AGENTS.md` loader. |
-| `tool.h`, `tool.cpp` | The tool interface. See [tools](tools.md). |
+| `tool.h`, `tool.cpp` | The public tool interface. `builtin-tool.h` defines the static adapter contract for built-ins. See [tools](tools.md). |
 | `read.cpp`, `write.cpp`, `edit.cpp`, `glob.cpp`, `bash.cpp`, `bash-safety.cpp`, `ask-user-question.cpp` | The built-in tools. See [built-in tools](../reference/built-in-tools.md). |
 | `http.cpp` | `performHttpRequest()`: one synchronous HTTP/1.1 request over BearSSL TLS, with proxy support, streaming callbacks, timeouts and cancellation. |
 | `io.h` | File reads and writes, a line reader and a stdout/stderr printer on POSIX calls, in place of the C++ streams, whose locale code is the largest part of a static executable. |
@@ -135,25 +145,24 @@ sequenceDiagram
     participant Main as Main thread (UI loop)
     participant Turn as Turn worker
     participant Tools as Tool tasks
-    participant Reaper as Reaper thread
 
-    Main->>Turn: std::async(sendUserMessage)
+    Main->>Turn: TurnWorker.start(message)
     Turn->>Turn: stream model response
     Turn-->>Main: events via PendingEvents queue
-    Turn->>Tools: one std::async per tool call
-    Tools-->>Turn: results, in call order
-    Note over Tools,Reaper: a call past its timeout that<br/>ignores its stop request
-    Turn->>Reaper: hand off that call's future, drop its result
-    Main->>Turn: interrupt() on Ctrl-C
-    Turn-->>Main: future becomes ready
+    Turn->>Tools: one jthread per tool call
+    Tools-->>Turn: notify on each completion
+    opt Call exceeds timeout and grace period
+        Turn->>Turn: detach worker, report timeout
+    end
+    Turn->>Turn: append outputs in call order
+    Turn-->>Main: ready to join and collect
 ```
 
 | Thread | Started by | Touches |
 |---|---|---|
 | Main | the process | `UiState`, the terminal, and `CodexApi` only through its public methods: `initializeConversation()` and the history readers before the first turn, then `interrupt()`, `resetConversation()`, `status()`, `setReasoningEffort()` and `shutdown()`. |
-| Turn worker | `startTurn()` in `ui.cpp` | All `CodexApi` conversation state, for the whole turn. In one-shot mode the main thread does this itself. |
-| Tool tasks | `CodexApi::executeToolCalls()` | A copy of the tool list and one call. Never `CodexApi` itself. |
-| Reaper | `releaseTimedOutToolTask()` in `api.cpp` | Only the abandoned future, which it waits on and drops. |
+| Turn worker | `TurnWorker::start()` in `turn-worker.h` | Owns the turn, reports completion and is joined before reuse. In one-shot mode the main thread runs the turn itself. |
+| Tool tasks | `ToolBatch::run()` in `tool-execution.cpp` | Each worker owns a call and a shared handle to its tool. It publishes only to its completion slot. After the timeout grace period the collector detaches a stuck worker and ignores its result. |
 
 Two rules keep this safe:
 

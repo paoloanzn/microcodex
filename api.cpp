@@ -5,16 +5,12 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
-#include <exception>
 #include <expected>
 #include <filesystem>
-#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -25,7 +21,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -33,22 +28,16 @@
 #include "context-compaction.h"
 #include "conversation.h"
 #include "event-emitter.h"
-#include "http.h"
 #include "json.h"
 #include "model-catalog.h"
 #include "response-item.h"
+#include "tool-execution.h"
 #include "tool.h"
 #include "workspace-snapshot.h"
 
 namespace {
 
 using microcodex::json::appendJsonString;
-using microcodex::json::findJsonMember;
-using microcodex::json::jsonStringMember;
-using microcodex::json::requiredJsonString;
-
-constexpr std::string_view interrupted_message = "Codex turn was interrupted";
-constexpr std::string_view incomplete_response_prefix = "The Codex response was incomplete: ";
 
 // Accepted effort values mirror the official Codex client's ReasoningEffort
 // set (openai/codex codex-rs/protocol/src/openai_models.rs).
@@ -122,23 +111,8 @@ std::string currentTimestamp() {
     return timestamp.data();
 }
 
-std::string boundedToolOutput(std::string output, const std::size_t maximum_bytes) {
-    if (maximum_bytes == 0 || output.size() <= maximum_bytes) return output;
-
-    const std::string marker = "\n... [tool output truncated from " + std::to_string(output.size()) + " bytes] ...\n";
-    if (marker.size() >= maximum_bytes) {
-        return marker.substr(0, maximum_bytes);
-    }
-    const std::size_t remaining = maximum_bytes - marker.size();
-    const std::size_t head = remaining / 2;
-    const std::size_t tail = remaining - head;
-    return output.substr(0, head) + marker + output.substr(output.size() - tail);
-}
-
 bool isContextLimitError(const std::string_view error) {
-    return error.find("context window") != std::string_view::npos ||
-           error.find("context_length") != std::string_view::npos ||
-           error.find("maximum context") != std::string_view::npos;
+    return error.contains("context window") || error.contains("context_length") || error.contains("maximum context");
 }
 
 bool isTurnUsageLimitError(const std::string_view error) { return error == turn_usage_limit_error; }
@@ -156,305 +130,8 @@ bool isRemoteFailureError(const std::string_view error) {
     return isTransportFailureError(error) || error.starts_with("Codex API returned HTTP 5");
 }
 
-struct StreamState {
-    microcodex::CodexApiResponse response;
-    std::vector<std::string> output_items;
-    std::string fallback_text;
-    std::string line_buffer;
-    std::string event_data;
-    std::string turn_state;
-    std::string turn_id;
-    microcodex::CodexEventEmitter* events = nullptr;
-    bool completed = false;
-};
-
-void emitTextDelta(StreamState& state, const std::string_view text) {
-    if (state.events == nullptr || text.empty()) {
-        return;
-    }
-    state.events->emit({
-        .type = microcodex::CodexEventType::TextDelta,
-        .turn_id = state.turn_id,
-        .call_id = {},
-        .tool_name = {},
-        .text = std::string(text),
-        .edit = {},
-    });
-}
-
-// Returns object[key], or nullopt when the member is missing or the object
-// cannot be parsed. Used where a missing value only selects a fallback.
-std::optional<std::string_view> optionalMember(const std::string_view object, const std::string_view key) {
-    auto member = findJsonMember(object, key);
-    if (!member) return std::nullopt;
-    return *member;
-}
-
-// Returns the string object[key], or nullopt when it is missing or invalid.
-std::optional<std::string> optionalStringMember(const std::string_view object, const std::string_view key) {
-    auto member = jsonStringMember(object, key);
-    if (!member) return std::nullopt;
-    return std::move(*member);
-}
-
-// Names a string member of a nested object: object[outer][key].
-struct NestedMember {
-    std::string_view outer;
-    std::string_view key;
-};
-
-// Returns object[outer][key] as a string when every level is present.
-std::optional<std::string> nestedStringMember(const std::string_view object, const NestedMember& member) {
-    const std::optional<std::string_view> nested = optionalMember(object, member.outer);
-    if (!nested) return std::nullopt;
-    return optionalStringMember(*nested, member.key);
-}
-
-std::expected<void, std::string> handleOutputTextDelta(const std::string_view data, StreamState& state) {
-    auto delta = requiredJsonString(data, "delta");
-    if (!delta) {
-        return std::unexpected(delta.error());
-    }
-    state.response.text += *delta;
-    emitTextDelta(state, *delta);
-    return {};
-}
-
-std::expected<void, std::string> handleOutputItemDone(const std::string_view data, StreamState& state) {
-    auto item = findJsonMember(data, "item");
-    if (!item) {
-        return std::unexpected(item.error());
-    }
-    const std::optional<std::string_view>& item_member = *item;
-    if (!item_member) {
-        return std::unexpected("response.output_item.done has no item");
-    }
-
-    // Keep the exact response item. Since requests use store=false, the
-    // next sampling request must replay model messages, reasoning, and
-    // function calls exactly as the server returned them.
-    const std::string_view item_json = *item_member;
-    state.output_items.emplace_back(item_json);
-
-    auto item_type = requiredJsonString(item_json, "type");
-    if (!item_type) {
-        return std::unexpected(item_type.error());
-    }
-    if (*item_type == "function_call") {
-        auto call_id = requiredJsonString(item_json, "call_id");
-        auto name = requiredJsonString(item_json, "name");
-        auto arguments = requiredJsonString(item_json, "arguments");
-        if (!call_id || !name || !arguments) {
-            return std::unexpected("Invalid function_call response item");
-        }
-        state.response.tool_calls.push_back({std::move(*call_id), std::move(*name), std::move(*arguments)});
-    } else if (*item_type == "message") {
-        auto message = microcodex::responseMessage(item_json);
-        if (!message) {
-            return std::unexpected(message.error());
-        }
-        const auto& message_value = *message;
-        if (message_value) {
-            state.fallback_text += message_value->text;
-        }
-    }
-    return {};
-}
-
-std::expected<void, std::string> handleResponseCompleted(const std::string_view data, StreamState& state) {
-    auto response = findJsonMember(data, "response");
-    if (!response) {
-        return std::unexpected(response.error());
-    }
-    const std::optional<std::string_view>& response_json = *response;
-    if (!response_json) {
-        return std::unexpected("response.completed has no response");
-    }
-
-    // Some compatible endpoints omit output_text.delta and provide
-    // only the final message item. Emit that fallback exactly once.
-    if (state.response.text.empty() && !state.fallback_text.empty()) {
-        state.response.text = state.fallback_text;
-        emitTextDelta(state, state.fallback_text);
-    }
-    if (const std::optional<std::string_view> usage = optionalMember(*response_json, "usage")) {
-        if (const std::optional<std::string_view> input_tokens = optionalMember(*usage, "input_tokens")) {
-            state.response.input_tokens = microcodex::json::unsignedInteger<std::size_t>(*input_tokens).value_or(0);
-        }
-    }
-    state.completed = true;
-    return {};
-}
-
-std::string responseFailedMessage(const std::string_view data) {
-    if (const std::optional<std::string_view> response = optionalMember(data, "response")) {
-        if (std::optional<std::string> message = nestedStringMember(*response, {.outer = "error", .key = "message"})) {
-            return std::move(*message);
-        }
-    }
-    return "The Codex response failed";
-}
-
-std::string responseIncompleteMessage(const std::string_view data) {
-    std::string reason = "unknown reason";
-    if (const std::optional<std::string_view> response = optionalMember(data, "response")) {
-        if (std::optional<std::string> value =
-                nestedStringMember(*response, {.outer = "incomplete_details", .key = "reason"})) {
-            reason = std::move(*value);
-        }
-    }
-    return std::string(incomplete_response_prefix) + reason;
-}
-
-std::string errorEventMessage(const std::string_view data) {
-    if (std::optional<std::string> message = nestedStringMember(data, {.outer = "error", .key = "message"})) {
-        return std::move(*message);
-    }
-    if (std::optional<std::string> message = optionalStringMember(data, "message")) {
-        return std::move(*message);
-    }
-    return "The Codex API returned an error event";
-}
-
-std::expected<void, std::string> handleEvent(const std::string_view data, StreamState& state) {
-    if (data.empty() || data == "[DONE]") {
-        return {};
-    }
-
-    auto type = requiredJsonString(data, "type");
-    if (!type) {
-        return std::unexpected("Invalid Responses API event: " + type.error());
-    }
-
-    if (*type == "response.output_text.delta") return handleOutputTextDelta(data, state);
-    if (*type == "response.output_item.done") return handleOutputItemDone(data, state);
-    if (*type == "response.completed") return handleResponseCompleted(data, state);
-    if (*type == "response.failed") return std::unexpected(responseFailedMessage(data));
-    if (*type == "response.incomplete") return std::unexpected(responseIncompleteMessage(data));
-    if (*type == "error") return std::unexpected(errorEventMessage(data));
-
-    // Creation, progress, and metadata events do not affect this minimal
-    // turn runner. Final response items above are the durable state.
-    return {};
-}
-
-std::expected<void, std::string> finishEvent(StreamState& state) {
-    if (state.event_data.empty()) {
-        return {};
-    }
-    const std::string data = std::move(state.event_data);
-    state.event_data.clear();
-    return handleEvent(data, state);
-}
-
-std::expected<void, std::string> handleSseLine(std::string_view line, StreamState& state) {
-    if (!line.empty() && line.back() == '\r') {
-        line.remove_suffix(1);
-    }
-    if (line.empty()) {
-        return finishEvent(state);
-    }
-    if (line.starts_with("data:")) {
-        line.remove_prefix(5);
-        if (!line.empty() && line.front() == ' ') {
-            line.remove_prefix(1);
-        }
-        if (!state.event_data.empty()) {
-            state.event_data += '\n';
-        }
-        state.event_data += line;
-    }
-    return {};
-}
-
-std::expected<void, std::string> receiveResponseBody(std::string_view bytes, void* user_data) {
-    auto& state = *static_cast<StreamState*>(user_data);
-    while (!bytes.empty()) {
-        const std::size_t newline = bytes.find('\n');
-        state.line_buffer += bytes.substr(0, newline);
-        if (newline == std::string_view::npos) break;
-        auto result = handleSseLine(state.line_buffer, state);
-        state.line_buffer.clear();
-        if (!result) return result;
-        bytes.remove_prefix(newline + 1);
-    }
-    return {};
-}
-
-std::expected<void, std::string> finishSse(StreamState& state) {
-    if (!state.line_buffer.empty()) {
-        auto line = handleSseLine(state.line_buffer, state);
-        state.line_buffer.clear();
-        if (!line) {
-            return line;
-        }
-    }
-    return finishEvent(state);
-}
-
-std::string trim(std::string_view value) {
-    while (!value.empty() && (std::isspace(static_cast<unsigned char>(value.front())) != 0)) {
-        value.remove_prefix(1);
-    }
-    while (!value.empty() && (std::isspace(static_cast<unsigned char>(value.back())) != 0)) {
-        value.remove_suffix(1);
-    }
-    return std::string(value);
-}
-
-bool equalsIgnoringCase(const std::string_view left, const std::string_view right) {
-    if (left.size() != right.size()) {
-        return false;
-    }
-    for (std::size_t index = 0; index < left.size(); ++index) {
-        if (std::tolower(static_cast<unsigned char>(left[index])) !=
-            std::tolower(static_cast<unsigned char>(right[index]))) {
-            return false;
-        }
-    }
-    return true;
-}
-
-std::expected<void, std::string> receiveResponseHeader(const std::string_view line, void* user_data) {
-    auto& state = *static_cast<StreamState*>(user_data);
-    const std::size_t colon = line.find(':');
-    if (colon != std::string_view::npos && equalsIgnoringCase(line.substr(0, colon), "x-codex-turn-state")) {
-        state.turn_state = trim(line.substr(colon + 1));
-    }
-    return {};
-}
-
-std::string responseErrorMessage(const std::string_view body, const long status) {
-    std::string prefix = "Codex API returned HTTP " + std::to_string(status);
-    if (const std::optional<std::string> message = nestedStringMember(body, {.outer = "error", .key = "message"})) {
-        return prefix + ": " + *message;
-    }
-    if (const std::optional<std::string> detail = optionalStringMember(body, "detail")) {
-        return prefix + ": " + *detail;
-    }
-    return prefix;
-}
-
-std::expected<void, microcodex::HttpError> receiveModelStream(const microcodex::HttpRequest& request,
-                                                              StreamState& state) {
-    auto response = microcodex::performHttpRequest(request, receiveResponseBody, receiveResponseHeader, &state);
-    if (!response) return std::unexpected(std::move(response.error()));
-    const long status = response->status;
-    if (status < 200 || status >= 300) {
-        return std::unexpected(
-            microcodex::HttpError{.message = responseErrorMessage(response->body, status),
-                                  .retryable = status == 500 || status == 502 || status == 503 || status == 504});
-    }
-    auto final_event = finishSse(state);
-    if (!final_event) return std::unexpected(microcodex::HttpError{.message = std::move(final_event.error())});
-    if (!state.completed)
-        return std::unexpected(microcodex::HttpError{.message = "Codex stream closed before response.completed"});
-    return {};
-}
-
 // A turn or manual compaction installs one stop source for its lifetime.
-// This guard clears it on every return path, including allocation and
-// std::future exceptions.
+// This guard clears it on every return path, including exceptions.
 class RunningTurnGuard {
 public:
     RunningTurnGuard(std::mutex& mutex, bool& running, std::optional<std::stop_source>& stop_source)
@@ -508,7 +185,7 @@ std::expected<void, std::string> validateRequestConfig(const microcodex::CodexAp
 
 std::expected<void, std::string> validateRequestTools(
     const std::span<const std::shared_ptr<const microcodex::ToolBase>> tools) {
-    std::unordered_set<std::string> tool_names;
+    std::unordered_set<std::string_view> tool_names;
     for (const auto& tool : tools) {
         if (tool == nullptr) {
             return std::unexpected("Tools cannot contain null entries");
@@ -567,173 +244,6 @@ void appendUnexecutedToolOutputs(std::vector<std::string>& items,
             .call_id = call.call_id,
             .output = "Error: Tool call was not executed because Codex exceeded the maximum number of tool rounds",
         }));
-    }
-}
-
-std::expected<void, std::string> validateToolCalls(const std::span<const microcodex::CodexToolCall> calls,
-                                                   const std::size_t maximum_parallel_calls) {
-    if (calls.empty()) {
-        return std::unexpected("At least one tool call is required");
-    }
-    if (calls.size() > maximum_parallel_calls) {
-        return std::unexpected("Codex requested more than the configured maximum number of parallel tool calls");
-    }
-
-    std::unordered_set<std::string> call_ids;
-    for (const microcodex::CodexToolCall& call : calls) {
-        if (call.call_id.empty()) {
-            return std::unexpected("Tool call ID cannot be empty");
-        }
-        if (call.name.empty()) {
-            return std::unexpected("Tool name cannot be empty");
-        }
-        if (!call_ids.emplace(call.call_id).second) {
-            return std::unexpected("Duplicate tool call ID '" + call.call_id + "'");
-        }
-    }
-    return {};
-}
-
-// Lets the collector sleep until any call of a batch finishes, so each
-// ToolFinished is emitted as soon as its call ends instead of after every
-// earlier call. Shared with the tasks, because a task that times out may
-// outlive the batch on a reaper thread.
-struct ToolBatchProgress {
-    std::mutex mutex;
-    std::condition_variable changed;
-    // Entry i is set just before task i returns, so its future is ready
-    // moments later.
-    std::vector<bool> finished;
-};
-
-void markToolTaskFinished(ToolBatchProgress& progress, const std::size_t index) {
-    {
-        const std::lock_guard lock(progress.mutex);
-        progress.finished[index] = true;
-    }
-    progress.changed.notify_one();
-}
-
-// One launched tool call. Result is CodexApi's private result type; the
-// helpers below deduce it instead of naming it.
-template <typename Result>
-struct ToolTask {
-    std::future<Result> future;
-    std::stop_source stop_source;
-    // Anchors the task's timeout deadline: with several stuck tools,
-    // waiting a fresh `timeout` per task would let the turn take up to
-    // N x timeout, so each task waits only until its own deadline.
-    std::chrono::steady_clock::time_point start_time;
-    // This call's limit: the tool's own, or the session default. Zero
-    // means none.
-    std::chrono::seconds timeout{0};
-    // Set when the task is stopped for timing out. Overdue tasks are
-    // stopped together and share one grace period, so a batch of stuck
-    // tools cannot stack their grace periods either.
-    std::chrono::steady_clock::time_point grace_deadline;
-    // Set once its ToolFinished has been emitted.
-    bool reported = false;
-};
-
-// How long a stopped tool gets to observe the stop and exit.
-constexpr std::chrono::seconds tool_stop_grace_period(2);
-
-// The tool's own limit, or the session default for tools without one and for
-// unknown tools.
-std::chrono::seconds toolCallTimeout(const std::span<const std::shared_ptr<const microcodex::ToolBase>> tools,
-                                     const std::string_view name, const std::chrono::seconds session_default) {
-    const auto tool = std::ranges::find_if(
-        tools, [name](const auto& candidate) { return candidate != nullptr && candidate->name() == name; });
-    if (tool == tools.end()) return session_default;
-    return (*tool)->timeout().value_or(session_default);
-}
-
-template <typename Result>
-bool toolTaskStopped(const ToolTask<Result>& task) {
-    return task.grace_deadline != std::chrono::steady_clock::time_point{};
-}
-
-// When the collector must next act without a task finishing: the earliest
-// deadline of a running task, or the end of a stopped task's grace period.
-// Nothing when no unreported task has a limit.
-template <typename Result>
-std::optional<std::chrono::steady_clock::time_point> nextToolTaskDeadline(const std::span<ToolTask<Result>> tasks) {
-    std::optional<std::chrono::steady_clock::time_point> next;
-    for (const ToolTask<Result>& task : tasks) {
-        if (task.reported) continue;
-        std::chrono::steady_clock::time_point deadline;
-        if (toolTaskStopped(task)) {
-            deadline = task.grace_deadline;
-        } else if (task.timeout.count() > 0) {
-            deadline = task.start_time + task.timeout;
-        } else {
-            continue;
-        }
-        if (!next || deadline < *next) next = deadline;
-    }
-    return next;
-}
-
-// Asks every running task past its own deadline to stop at once, so they
-// all share one grace period. The deadline is anchored at the task's launch,
-// not at the moment the collector notices it: otherwise parallel stuck tools
-// would each consume a full timeout and the turn could take N x timeout.
-template <typename Result>
-void stopOverdueToolTasks(const std::span<ToolTask<Result>> tasks, const std::vector<bool>& finished,
-                          const std::chrono::steady_clock::time_point now) {
-    for (std::size_t index = 0; index < tasks.size(); ++index) {
-        ToolTask<Result>& task = tasks[index];
-        if (task.reported || finished[index] || toolTaskStopped(task) || task.timeout.count() == 0) continue;
-        if (task.start_time + task.timeout <= now) {
-            task.stop_source.request_stop();
-            task.grace_deadline = now + tool_stop_grace_period;
-        }
-    }
-}
-
-// Hands a task that ignored its stop for the whole grace period to a
-// detached reaper thread: futures from std::async block in their destructor
-// until the task finishes, so a still-running task must never be destroyed
-// here. Its result is discarded.
-template <typename Result>
-void releaseStuckToolTask(ToolTask<Result>& task) {
-    std::thread([future = std::move(task.future)] { future.wait(); }).detach();
-}
-
-// Sleeps until a task finishes that has not been reported yet, or until the
-// next deadline passes, then returns which tasks have finished.
-template <typename Result>
-std::vector<bool> waitForToolTasks(ToolBatchProgress& progress, const std::span<ToolTask<Result>> tasks) {
-    const auto deadline = nextToolTaskDeadline(tasks);
-    std::unique_lock lock(progress.mutex);
-    const auto unreported_finish = [&progress, tasks] {
-        for (std::size_t index = 0; index < tasks.size(); ++index) {
-            if (progress.finished[index] && !tasks[index].reported) return true;
-        }
-        return false;
-    };
-    if (deadline) {
-        progress.changed.wait_until(lock, *deadline, unreported_finish);
-    } else {
-        progress.changed.wait(lock, unreported_finish);
-    }
-    return progress.finished;
-}
-
-// Reads a task that finished before its deadline, turning a task failure
-// into an error result for that call.
-template <typename Result>
-Result finishedToolTaskResult(std::future<Result>& future, const microcodex::CodexToolCall& call) {
-    try {
-        return future.get();
-    } catch (const std::exception& error) {
-        return Result{
-            .output = {.call_id = call.call_id, .output = std::string("Error: Tool task failed: ") + error.what()},
-            .edit = {},
-            .succeeded = false};
-    } catch (...) {
-        return Result{
-            .output = {.call_id = call.call_id, .output = "Error: Tool task failed"}, .edit = {}, .succeeded = false};
     }
 }
 
@@ -1265,157 +775,6 @@ std::expected<std::string, std::string> CodexApi::buildRequestBody(const std::sp
     return body;
 }
 
-CodexApi::ToolExecutionResult CodexApi::executeToolCall(const std::span<const std::shared_ptr<const ToolBase>> tools,
-                                                        const CodexToolCall& call, const std::stop_token stop_token,
-                                                        const std::size_t maximum_output_bytes) {
-    try {
-        if (stop_token.stop_requested()) {
-            return {.output = {.call_id = call.call_id, .output = "Error: Tool execution interrupted"},
-                    .edit = {},
-                    .succeeded = false};
-        }
-
-        const auto tool = std::ranges::find_if(
-            tools, [&call](const auto& candidate) { return candidate != nullptr && candidate->name() == call.name; });
-        auto result = tool == tools.end()
-                          ? std::expected<ToolResult, std::string>(std::unexpected("Unknown tool '" + call.name + "'"))
-                          : (*tool)->executeJson(call.arguments, stop_token);
-        if (stop_token.stop_requested()) {
-            return {.output = {.call_id = call.call_id, .output = "Error: Tool execution interrupted"},
-                    .edit = {},
-                    .succeeded = false};
-        }
-        if (!result) {
-            return {.output = {.call_id = call.call_id, .output = "Error: " + result.error()},
-                    .edit = {},
-                    .succeeded = false};
-        }
-        return {.output = {.call_id = call.call_id,
-                           .output = boundedToolOutput(std::move(result->output), maximum_output_bytes)},
-                .edit = std::move(result->edit),
-                .succeeded = true};
-    } catch (const std::exception& error) {
-        return {.output = {.call_id = call.call_id,
-                           .output = std::string("Error: Tool threw an exception: ") + error.what()},
-                .edit = {},
-                .succeeded = false};
-    } catch (...) {
-        return {.output = {.call_id = call.call_id, .output = "Error: Tool threw an unknown exception"},
-                .edit = {},
-                .succeeded = false};
-    }
-}
-
-std::expected<std::vector<CodexApi::ToolExecutionResult>, std::string> CodexApi::executeToolCalls(
-    const std::span<const CodexToolCall> calls, const std::stop_token stop_token,
-    const std::string_view turn_id) const {
-    auto valid_calls = validateToolCalls(calls, config_.maximum_parallel_tool_calls);
-    if (!valid_calls) return std::unexpected(valid_calls.error());
-
-    std::vector<ToolTask<ToolExecutionResult>> tasks;
-    tasks.reserve(calls.size());
-    const auto progress = std::make_shared<ToolBatchProgress>();
-    progress->finished.assign(calls.size(), false);
-    try {
-        // Captured by value: a task that hits the execution timeout keeps
-        // running on a reaper thread after this function returns, so it
-        // must never touch CodexApi state through `this`.
-        const auto tools = config_.tools;
-        const std::size_t maximum_output_bytes = config_.maximum_tool_output_bytes;
-        const std::chrono::seconds session_timeout(config_.tool_execution_timeout_seconds);
-        for (std::size_t index = 0; index < calls.size(); ++index) {
-            const CodexToolCall& call = calls[index];
-            emitEvent({
-                .type = CodexEventType::ToolStarted,
-                .turn_id = std::string(turn_id),
-                .call_id = call.call_id,
-                .tool_name = call.name,
-                .text = call.arguments,
-                .edit = {},
-            });
-            ToolTask<ToolExecutionResult> task;
-            const std::stop_token task_token = task.stop_source.get_token();
-            task.timeout = toolCallTimeout(tools, call.name, session_timeout);
-            task.start_time = std::chrono::steady_clock::now();
-            task.future =
-                std::async(std::launch::async, [tools, call, task_token, maximum_output_bytes, progress, index] {
-                    try {
-                        auto result = executeToolCall(tools, call, task_token, maximum_output_bytes);
-                        markToolTaskFinished(*progress, index);
-                        return result;
-                    } catch (...) {
-                        markToolTaskFinished(*progress, index);
-                        throw;
-                    }
-                });
-            tasks.push_back(std::move(task));
-        }
-    } catch (const std::exception& error) {
-        return std::unexpected(std::string("Could not start parallel tool execution: ") + error.what());
-    } catch (...) {
-        return std::unexpected("Could not start parallel tool execution");
-    }
-
-    // A cancelled turn stops every in-flight tool, including ones already
-    // stopped for their timeout.
-    auto propagate_stop = [&tasks] {
-        for (auto& task : tasks) {
-            task.stop_source.request_stop();
-        }
-    };
-    const std::stop_callback<decltype(propagate_stop)> stop_propagation(stop_token, std::move(propagate_stop));
-
-    // ToolFinished is emitted as each call ends, so a slow call does not hide
-    // the calls that finished after it was made. The results are returned in
-    // the order the model made the calls.
-    std::vector<ToolExecutionResult> results(calls.size());
-    std::size_t unreported = tasks.size();
-    const auto report = [&](const std::size_t index, ToolExecutionResult result) {
-        emitEvent({
-            .type = CodexEventType::ToolFinished,
-            .turn_id = std::string(turn_id),
-            .call_id = calls[index].call_id,
-            .tool_name = calls[index].name,
-            .text = result.output.output,
-            .edit = result.edit,
-            .succeeded = result.succeeded,
-        });
-        results[index] = std::move(result);
-        tasks[index].reported = true;
-        --unreported;
-    };
-    const auto timed_out = [&calls, &tasks](const std::size_t index) {
-        return ToolExecutionResult{.output = {.call_id = calls[index].call_id,
-                                              .output = "Error: Tool execution timed out after " +
-                                                        std::to_string(tasks[index].timeout.count()) + " seconds"},
-                                   .edit = {},
-                                   .succeeded = false};
-    };
-
-    while (unreported > 0) {
-        const std::vector<bool> finished = waitForToolTasks(*progress, std::span(tasks));
-        const auto now = std::chrono::steady_clock::now();
-        for (std::size_t index = 0; index < tasks.size(); ++index) {
-            if (tasks[index].reported || !finished[index]) continue;
-            // A task stopped for its timeout counts as timed out even if it
-            // then exited cooperatively, so it is not reported as
-            // interrupted. Its future is ready moments after it finishes.
-            report(index, toolTaskStopped(tasks[index]) ? timed_out(index)
-                                                        : finishedToolTaskResult(tasks[index].future, calls[index]));
-        }
-        // Report a stuck task once its grace period ends without waiting
-        // for it: the turn must never wedge behind a hung tool call.
-        stopOverdueToolTasks(std::span(tasks), finished, now);
-        for (std::size_t index = 0; index < tasks.size(); ++index) {
-            ToolTask<ToolExecutionResult>& task = tasks[index];
-            if (task.reported || !toolTaskStopped(task) || task.grace_deadline > now) continue;
-            releaseStuckToolTask(task);
-            report(index, timed_out(index));
-        }
-    }
-    return results;
-}
-
 std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(const std::stop_token stop_token,
                                                                                 const std::string_view turn_id,
                                                                                 std::size_t& turn_start) {
@@ -1454,7 +813,11 @@ std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(
             return std::unexpected(std::string(tool_round_limit_error));
         }
 
-        auto results = executeToolCalls(response->tool_calls, stop_token, turn_id);
+        const detail::ToolBatch batch{.tools = config_.tools,
+                                      .maximum_parallel_calls = config_.maximum_parallel_tool_calls,
+                                      .maximum_output_bytes = config_.maximum_tool_output_bytes,
+                                      .timeout = std::chrono::seconds(config_.tool_execution_timeout_seconds)};
+        auto results = batch.run(response->tool_calls, stop_token, events_, turn_id);
         if (!results) {
             return std::unexpected(results.error());
         }
@@ -1462,8 +825,8 @@ std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(
         // Append the complete batch before observing cancellation. Function
         // calls must stay paired with outputs, including explicit
         // interruption outputs, so a later turn can safely continue.
-        for (const ToolExecutionResult& result : *results) {
-            input_items_.push_back(toolOutputItem(result.output));
+        for (const CodexToolOutput& result : *results) {
+            input_items_.push_back(toolOutputItem(result));
         }
         if (stop_token.stop_requested()) {
             return std::unexpected(std::string(interrupted_message));
@@ -1509,59 +872,6 @@ std::expected<CodexApiResponse, std::string> CodexApi::request(const std::stop_t
         input_items_.push_back(std::move(item));
     }
     return std::move(sampled->response);
-}
-
-std::expected<CodexApi::ModelResponse, std::string> CodexApi::performRequest(const std::string& request_body,
-                                                                             const std::stop_token stop_token,
-                                                                             const std::string_view turn_id,
-                                                                             const bool emit_events,
-                                                                             ModelResponse* partial_response) const {
-    std::vector<std::string> headers{
-        "Authorization: Bearer " + config_.access_token,
-        "Content-Type: application/json",
-        "Accept: text/event-stream",
-        "originator: codex_cli_rs",
-        "session-id: " + session_id_,
-        "thread-id: " + session_id_,
-        "x-client-request-id: " + session_id_,
-        "x-codex-window-id: " + session_id_ + ":" + std::to_string(turn_number_ - 1),
-    };
-    if (!config_.account_id.empty()) headers.push_back("ChatGPT-Account-ID: " + config_.account_id);
-    if (emit_events && !turn_state_.empty()) headers.push_back("x-codex-turn-state: " + turn_state_);
-
-    const HttpRequest request{
-        .method = HttpMethod::Post,
-        .url = config_.endpoint,
-        .headers = headers,
-        .body = request_body,
-        .idle_timeout_seconds = config_.idle_timeout_seconds,
-        .total_timeout_seconds = 0,
-        .maximum_response_bytes = std::size_t{64} * 1024,
-        .stop_token = stop_token,
-    };
-    constexpr unsigned maximum_retries = 3;
-    for (unsigned attempt = 0;; ++attempt) {
-        if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
-        StreamState state{.turn_id = std::string(turn_id), .events = emit_events ? events_ : nullptr};
-        auto received = receiveModelStream(request, state);
-        // Retry this sampling round, never the tools that produced its input.
-        // Once the stream has produced text or items we cannot replay it transparently.
-        if (!received && received.error().retryable && attempt < maximum_retries && state.response.text.empty() &&
-            state.output_items.empty() && !state.completed) {
-            std::mutex mutex;
-            std::unique_lock lock(mutex);
-            std::condition_variable_any wake;
-            wake.wait_for(lock, stop_token, std::chrono::seconds(1U << attempt), [] { return false; });
-            continue;
-        }
-        ModelResponse result{.response = std::move(state.response),
-                             .output_items = std::move(state.output_items),
-                             .turn_state = std::move(state.turn_state)};
-        if (received) return result;
-        if (partial_response != nullptr) *partial_response = std::move(result);
-        if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
-        return std::unexpected(std::move(received.error().message));
-    }
 }
 
 std::expected<std::string, std::string> CodexApi::requestSummary(const std::span<const std::string> items,

@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: 2026 Paolo Anzani
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include <termbox2.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace microcodex::ui {
+
+std::size_t previousUtf8(std::string_view text, std::size_t offset);
+
+// Only the composer edits the display buffer, byte cursor and the hidden
+// paste payloads. Rendering sees labels; submission sees the expanded text.
+class Composer {
+public:
+    [[nodiscard]] std::string_view text() const { return input_; }
+    [[nodiscard]] std::size_t cursor() const { return cursor_; }
+    [[nodiscard]] std::string message() const;
+    [[nodiscard]] bool empty() const { return input_.empty() && pending_pastes_.empty(); }
+    void setText(std::string text);
+    void clear();
+
+    // Bracketed paste takes precedence even over modal keyboard handlers.
+    bool handlePaste(const tb_event& event);
+    bool handleKey(const tb_event& event);
+
+private:
+    void keepCursorOutsidePaste();
+    void eraseRange(std::size_t first, std::size_t last);
+    void insertCodepoint(std::uint32_t codepoint);
+    void appendPastedKey(const tb_event& event);
+    void insertPaste();
+    bool moveCursor(const tb_event& event);
+
+    std::vector<std::pair<std::string, std::string>> pending_pastes_;
+    std::string input_;
+    std::string paste_;
+    std::size_t cursor_ = 0;
+    bool pasting_ = false;
+};
+
+}  // namespace microcodex::ui
