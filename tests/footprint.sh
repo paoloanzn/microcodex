@@ -143,16 +143,6 @@ measure_peak_rss() {
 # so a base measured before is not built again; CI keeps DIR between runs.
 build_base() {
     git -C "$repo" worktree add --quiet --detach "$base_tree" "$1" >&2 || return 1
-    cached=
-    if [ -n "${FOOTPRINT_BASE_CACHE:-}" ]; then
-        toolchain=$({ uname -sm; zig version; cc --version; } 2>/dev/null | cksum | cut -d' ' -f1)
-        cached=$FOOTPRINT_BASE_CACHE/$1-$toolchain/microcodex
-        if [ -x "$cached" ]; then
-            printf '%s\n' "$cached"
-            return 0
-        fi
-    fi
-    git -C "$base_tree" submodule --quiet update --init --recursive >&2 || return 1
     if [ "$(uname -s)" != Darwin ] && grep -q '^static:' "$base_tree/Makefile"; then
         goal=static
         built=$base_tree/build/static/microcodex
@@ -160,6 +150,20 @@ build_base() {
         goal=build/microcodex
         built=$base_tree/build/microcodex
     fi
+    # A cached executable is copied to where the build would put it: peak RSS
+    # depends on where the measured file lives, so both commits run from the
+    # same kind of place.
+    cached=
+    if [ -n "${FOOTPRINT_BASE_CACHE:-}" ]; then
+        toolchain=$({ uname -sm; zig version; cc --version; } 2>/dev/null | cksum | cut -d' ' -f1)
+        cached=$FOOTPRINT_BASE_CACHE/$1-$toolchain/microcodex
+        if [ -x "$cached" ]; then
+            mkdir -p "$(dirname "$built")" && cp "$cached" "$built" || return 1
+            printf '%s\n' "$built"
+            return 0
+        fi
+    fi
+    git -C "$base_tree" submodule --quiet update --init --recursive >&2 || return 1
     if ! make -C "$base_tree" "$goal" >"$work/base-build.log" 2>&1; then
         cat "$work/base-build.log" >&2
         return 1
