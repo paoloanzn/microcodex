@@ -173,8 +173,10 @@ jobs:
             build-essential \
             ca-certificates \
             ccache \
+            curl \
             git \
-            ruby
+            ruby \
+            xz-utils
 
       # ccache stands in for gcc and g++ through the links in its directory,
       # which comes first in PATH.
