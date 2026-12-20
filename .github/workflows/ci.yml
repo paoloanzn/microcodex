@@ -83,12 +83,35 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
-      - name: Check out source and dependencies
+      - name: Check out source
         uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref || github.sha }}
-          submodules: recursive
           persist-credentials: false
+
+      # vendor/ is restored from a cache keyed by the pinned submodule commits,
+      # and fetched, in parallel, only when they change.
+      - &find-dependencies
+        name: Find dependency versions
+        id: vendor
+        shell: bash
+        run: printf 'key=%s\n' "$(git ls-tree HEAD vendor | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+
+      - &restore-dependencies
+        name: Restore dependencies
+        id: vendor-cache
+        if: inputs.ref == ''
+        uses: actions/cache@v6
+        with:
+          path: |
+            vendor
+            !vendor/*/.git
+          key: vendor-${{ steps.vendor.outputs.key }}
+
+      - &fetch-dependencies
+        name: Fetch dependencies
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        run: git submodule update --init --recursive --depth 1 --jobs 4
 
       - name: Install clang-tidy
         run: |
@@ -185,12 +208,20 @@ jobs:
           printf '%s\n' /usr/lib/ccache >> "$GITHUB_PATH"
           printf 'CCACHE_DIR=%s\n' "$HOME/.cache/ccache" >> "$GITHUB_ENV"
 
-      - name: Check out source and dependencies
+      - name: Check out source
         uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref || github.sha }}
-          submodules: recursive
           persist-credentials: false
+
+      # The container runs as root, but the checkout belongs to the runner
+      # user, and git refuses to work in a repository owned by someone else.
+      - name: Allow git to use the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - *find-dependencies
+      - *restore-dependencies
+      - *fetch-dependencies
 
       # build/test-durations lets tests/run.sh start the slowest test files first.
       - name: Restore compiler cache
@@ -257,12 +288,15 @@ jobs:
             architecture: aarch64
 
     steps:
-      - name: Check out source and dependencies
+      - name: Check out source
         uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref || github.sha }}
-          submodules: recursive
           persist-credentials: false
+
+      - *find-dependencies
+      - *restore-dependencies
+      - *fetch-dependencies
 
       - name: Verify runner architecture
         run: test "$(uname -m)" = "${{ matrix.architecture }}"
@@ -271,6 +305,19 @@ jobs:
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
+
+      # The ccache download is kept with the compiler cache.
+      - name: Restore compiler cache
+        if: inputs.ref == ''
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/ccache
+            ~/.cache/ccache-download
+            ~/.cache/zig
+            build/test-durations
+          key: ccache-linux-${{ matrix.architecture }}-release-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-linux-${{ matrix.architecture }}-release-
 
       - name: Restore the zig download
         if: inputs.ref == ''
@@ -310,8 +357,11 @@ jobs:
             aarch64) checksum="${CCACHE_SHA256_LINUX_AARCH64}" ;;
           esac
           name="ccache-${CCACHE_VERSION}-linux-$(uname -m)"
-          archive="$RUNNER_TEMP/${name}.tar.xz"
-          curl -fsSL --retry 3 "https://github.com/ccache/ccache/releases/download/v${CCACHE_VERSION}/${name}.tar.xz" -o "$archive"
+          archive="$HOME/.cache/ccache-download/${name}.tar.xz"
+          if [ ! -f "$archive" ]; then
+            mkdir -p "$(dirname "$archive")"
+            curl -fsSL --retry 3 "https://github.com/ccache/ccache/releases/download/v${CCACHE_VERSION}/${name}.tar.xz" -o "$archive"
+          fi
           printf '%s  %s\n' "${checksum}" "$archive" | sha256sum --check --quiet
           directory="$RUNNER_TEMP/ccache"
           mkdir -p "$directory"
@@ -319,17 +369,6 @@ jobs:
           for compiler in zig gcc g++ cc c++; do ln -s ccache "$directory/$compiler"; done
           printf '%s\n' "$directory" >> "$GITHUB_PATH"
           printf 'CCACHE_DIR=%s\n' "$HOME/.cache/ccache" >> "$GITHUB_ENV"
-
-      - name: Restore compiler cache
-        if: inputs.ref == ''
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cache/ccache
-            ~/.cache/zig
-            build/test-durations
-          key: ccache-linux-${{ matrix.architecture }}-release-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ccache-linux-${{ matrix.architecture }}-release-
 
       - name: Verify installer
         run: |
@@ -392,6 +431,7 @@ jobs:
         with:
           path: |
             ~/.cache/ccache
+            ~/.cache/ccache-download
             ~/.cache/zig
             build/test-durations
           key: ccache-linux-${{ matrix.architecture }}-release-${{ github.run_id }}-${{ github.run_attempt }}
@@ -408,13 +448,28 @@ jobs:
     timeout-minutes: 20
     steps:
       # The full history is needed to build the pull request's base commit.
-      - name: Check out source and dependencies
+      - name: Check out source
         uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref || github.sha }}
-          submodules: recursive
           fetch-depth: 0
           persist-credentials: false
+
+      - *find-dependencies
+      - *restore-dependencies
+      - *fetch-dependencies
+
+      # The ccache download is kept with the compiler cache.
+      - name: Restore compiler cache
+        if: inputs.ref == ''
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/ccache
+            ~/.cache/ccache-download
+            ~/.cache/zig
+          key: ccache-footprint-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-footprint-
 
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
@@ -451,8 +506,11 @@ jobs:
         run: |
           set -euo pipefail
           name="ccache-${CCACHE_VERSION}-linux-x86_64"
-          archive="$RUNNER_TEMP/${name}.tar.xz"
-          curl -fsSL --retry 3 "https://github.com/ccache/ccache/releases/download/v${CCACHE_VERSION}/${name}.tar.xz" -o "$archive"
+          archive="$HOME/.cache/ccache-download/${name}.tar.xz"
+          if [ ! -f "$archive" ]; then
+            mkdir -p "$(dirname "$archive")"
+            curl -fsSL --retry 3 "https://github.com/ccache/ccache/releases/download/v${CCACHE_VERSION}/${name}.tar.xz" -o "$archive"
+          fi
           printf '%s  %s\n' "${CCACHE_SHA256_LINUX_X86_64}" "$archive" | sha256sum --check --quiet
           directory="$RUNNER_TEMP/ccache"
           mkdir -p "$directory"
@@ -460,16 +518,6 @@ jobs:
           for compiler in zig gcc g++ cc c++; do ln -s ccache "$directory/$compiler"; done
           printf '%s\n' "$directory" >> "$GITHUB_PATH"
           printf 'CCACHE_DIR=%s\n' "$HOME/.cache/ccache" >> "$GITHUB_ENV"
-
-      - name: Restore compiler cache
-        if: inputs.ref == ''
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cache/ccache
-            ~/.cache/zig
-          key: ccache-footprint-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ccache-footprint-
 
       - name: Check footprint
         env:
@@ -511,6 +559,7 @@ jobs:
         with:
           path: |
             ~/.cache/ccache
+            ~/.cache/ccache-download
             ~/.cache/zig
           key: ccache-footprint-${{ github.run_id }}-${{ github.run_attempt }}
 
@@ -530,12 +579,27 @@ jobs:
             architecture: x86_64
 
     steps:
-      - name: Check out source and dependencies
+      - name: Check out source
         uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref || github.sha }}
-          submodules: recursive
           persist-credentials: false
+
+      - *find-dependencies
+      - *restore-dependencies
+      - *fetch-dependencies
+
+      # The ccache download is kept with the compiler cache.
+      - name: Restore compiler cache
+        if: inputs.ref == ''
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/ccache
+            ~/.cache/ccache-download
+            build/test-durations
+          key: ccache-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ matrix.target }}-
 
       - name: Verify runner architecture
         shell: bash
@@ -557,8 +621,11 @@ jobs:
         run: |
           set -euo pipefail
           name="ccache-${CCACHE_VERSION}-darwin"
-          archive="$RUNNER_TEMP/${name}.tar.gz"
-          curl -fsSL --retry 3 "https://github.com/ccache/ccache/releases/download/v${CCACHE_VERSION}/${name}.tar.gz" -o "$archive"
+          archive="$HOME/.cache/ccache-download/${name}.tar.gz"
+          if [ ! -f "$archive" ]; then
+            mkdir -p "$(dirname "$archive")"
+            curl -fsSL --retry 3 "https://github.com/ccache/ccache/releases/download/v${CCACHE_VERSION}/${name}.tar.gz" -o "$archive"
+          fi
           printf '%s  %s\n' "${CCACHE_SHA256_DARWIN}" "$archive" | shasum -a 256 --check --status
           directory="$RUNNER_TEMP/ccache"
           mkdir -p "$directory"
@@ -568,16 +635,6 @@ jobs:
           printf '%s\n' "$directory" >> "$GITHUB_PATH"
           printf 'CCACHE_DIR=%s\n' "$HOME/.cache/ccache" >> "$GITHUB_ENV"
           printf 'CCACHE_COMPILERCHECK=string:%s\n' "$(clang++ --version | shasum -a 256 | cut -c1-64)" >> "$GITHUB_ENV"
-
-      - name: Restore compiler cache
-        if: inputs.ref == ''
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cache/ccache
-            build/test-durations
-          key: ccache-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ccache-${{ matrix.target }}-
 
       - name: Verify installer
         run: |
@@ -637,5 +694,6 @@ jobs:
         with:
           path: |
             ~/.cache/ccache
+            ~/.cache/ccache-download
             build/test-durations
           key: ccache-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
