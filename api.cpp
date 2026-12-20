@@ -920,7 +920,7 @@ std::expected<void, std::string> CodexApi::compactContext(const std::stop_token 
     auto summary = requestSummary(std::span<const std::string>(input_items_).first(plan->summary_end), stop_token);
     if (!summary) return std::unexpected(summary.error());
 
-    auto prepared = compactor_.prepare(view, *plan, std::move(*summary));
+    auto prepared = ContextCompactor::prepare(view, *plan, std::move(*summary));
     if (!prepared) return std::unexpected(prepared.error());
 
     if (conversation_file_) {

@@ -61,9 +61,9 @@ public:
     [[nodiscard]] std::expected<CompactionPlan, std::string> plan(const ContextView& context,
                                                                   bool retain_recent_turns = true) const;
 
-    [[nodiscard]] std::expected<PreparedCompaction, std::string> prepare(const ContextView& context,
-                                                                         const CompactionPlan& plan,
-                                                                         std::string summary) const;
+    [[nodiscard]] static std::expected<PreparedCompaction, std::string> prepare(const ContextView& context,
+                                                                                const CompactionPlan& plan,
+                                                                                std::string summary);
 
     [[nodiscard]] static std::string_view summaryInstructions();
 

@@ -121,7 +121,7 @@ std::expected<CompactionPlan, std::string> ContextCompactor::plan(const ContextV
 
 std::expected<PreparedCompaction, std::string> ContextCompactor::prepare(const ContextView& context,
                                                                          const CompactionPlan& plan,
-                                                                         std::string summary) const {
+                                                                         std::string summary) {
     if (summary.empty()) {
         return std::unexpected("Compaction produced an empty summary");
     }
