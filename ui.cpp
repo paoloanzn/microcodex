@@ -2025,7 +2025,9 @@ void handleKey(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
         const std::size_t cursor = state.composer.cursor();
         if (state.composer.handleKey(event)) state.dirty = true;
         const bool older = event.key == TB_KEY_ARROW_UP;
-        if ((older || event.key == TB_KEY_ARROW_DOWN) && event.mod == 0 && state.composer.cursor() == cursor) {
+        // termbox reports a plain arrow as Shift when the terminal ignores application cursor keys.
+        if ((older || event.key == TB_KEY_ARROW_DOWN) && (event.mod & TB_MOD_ALT) == 0 &&
+            state.composer.cursor() == cursor) {
             recallMessage(state, older);
         }
     }
