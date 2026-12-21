@@ -238,13 +238,11 @@ std::vector<CodexToolOutput> collectOutputs(const std::span<ToolTask> tasks, Too
     // occupy a normal result slot so call IDs always stay paired.
     for (std::size_t index = 0; index < calls.size(); ++index) {
         auto& call = calls[index];
-        auto decision = hooks.run(turn, {.name = "PreToolUse", .tool = &call});
-        if (!decision.block.empty()) {
+        auto reason = hooks.run(turn, {.name = HookKind::PreToolUse, .tool = &call}, &call.arguments);
+        if (!reason.empty()) {
             auto& slot = slots[index];
-            slot.result = std::unexpected(std::move(decision.block));
+            slot.result = std::unexpected(std::move(reason));
             slot.finished = true;
-        } else if (!decision.updated_input.empty()) {
-            call.arguments = std::move(decision.updated_input);
         }
     }
 }
@@ -256,8 +254,8 @@ std::vector<CodexToolOutput> collectOutputs(const std::span<ToolTask> tasks, Too
     for (std::size_t index = 0; index < calls.size(); ++index) {
         if (!tasks[index].succeeded) continue;
         auto& result = outputs[index].output;
-        auto decision = hooks.run(turn, {.name = "PostToolUse", .tool = &calls[index], .output = result});
-        if (!decision.block.empty()) result = std::move(decision.block);
+        auto reason = hooks.run(turn, {.name = HookKind::PostToolUse, .tool = &calls[index], .output = result});
+        if (!reason.empty()) result = std::move(reason);
     }
 }
 

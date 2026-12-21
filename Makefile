@@ -107,15 +107,15 @@ CPP_OBJECTS := $(patsubst %.cpp,$(BUILD_DIR)/%.cpp.o,$(CPP_SOURCES))
 C_OBJECTS   := $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(C_SOURCES))
 # BearSSL seeds its random generator with getentropy(), which strict C17 hides.
 $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(BEARSSL_SOURCES)): CFLAGS += -D_DEFAULT_SOURCE
-# Group optional hook code after the core for better locality in sessions
-# without hooks. Preserve the existing ordering of all other objects.
+# Keep the order and compilation flags of all existing objects. With
+# Zig 0.14.1 LTO the first definition of shared inline helpers wins.
+# Linking hooks first selects smaller no-unwind string helpers.
 HOOK_OBJECT := $(BUILD_DIR)/hooks.cpp.o
 ifeq ($(STATIC),1)
-# Hook config and output parsing use explicit errors. Omit exception
-# cleanup code only for that translation unit.
-$(HOOK_OBJECT): CXXFLAGS += -fno-exceptions -fno-asynchronous-unwind-tables -fno-unwind-tables
+# Hook config and output parsing use explicit errors.
+$(HOOK_OBJECT): CXXFLAGS += -Oz -fno-exceptions -fno-asynchronous-unwind-tables -fno-unwind-tables
 endif
-OBJECTS     := $(filter-out $(HOOK_OBJECT),$(CPP_OBJECTS)) $(C_OBJECTS) $(HOOK_OBJECT)
+OBJECTS     := $(HOOK_OBJECT) $(filter-out $(HOOK_OBJECT),$(CPP_OBJECTS)) $(C_OBJECTS)
 DEPENDENCIES := $(OBJECTS:.o=.d)
 
 # clang-tidy needs version 19 or newer to parse libstdc++'s <expected>; CI

@@ -24,21 +24,19 @@ struct HookTurn {
     std::string_view transcript;
     CodexEventEmitter* events;
     const std::stop_token& token;
+    static void addItem(std::vector<std::string>& items, std::string&& item);
+    static void cancel(std::stop_source& source);
 };
 
+enum class HookKind { SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop };
+
 struct HookEvent {
-    std::string_view name;
+    HookKind name;
     // The session source, submitted prompt or final assistant message.
     std::string_view text;
     const CodexToolCall* tool = nullptr;
     std::string_view output;
     bool stop_active = false;
-};
-
-struct HookDecision {
-    std::string block;
-    std::string updated_input;
-    bool stop = false;
 };
 
 // Only the turn coordinator dispatches hooks. Tool workers may outlive
@@ -59,7 +57,8 @@ public:
                            std::vector<std::string>& items);
 
     std::expected<std::string, std::string> review(std::string_view arguments);
-    HookDecision run(const HookTurn& turn, const HookEvent& event);
+    // Returns the blocking reason. Only an allowed PreToolUse can change the input.
+    std::string run(const HookTurn& turn, const HookEvent& event, std::string* input = nullptr);
     void appendContext(const HookTurn& turn, std::vector<std::string>& items);
     void reset();
 

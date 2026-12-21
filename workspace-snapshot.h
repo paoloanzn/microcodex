@@ -20,15 +20,18 @@ namespace microcodex {
 // Relative paths avoid mapping a cwd buffer on every turn.
 inline std::optional<std::size_t> gitRootDepth() {
     std::string up;
-    while (::access((up + ".git").c_str(), F_OK) != 0) {
-        struct stat here {};
-        struct stat parent {};
-        if (::stat((up + ".").c_str(), &here) != 0 || ::stat((up + "..").c_str(), &parent) != 0 ||
-            (here.st_dev == parent.st_dev && here.st_ino == parent.st_ino))
-            return std::nullopt;
+    struct stat here {};
+    if (::stat(".", &here) != 0) return std::nullopt;
+    for (std::size_t depth = 0;; ++depth) {
+        up += ".git";
+        if (::access(up.c_str(), F_OK) == 0) return depth;
+        up.resize(up.size() - 4);
         up += "../";
+        struct stat parent {};
+        if (::stat(up.c_str(), &parent) != 0 || (here.st_dev == parent.st_dev && here.st_ino == parent.st_ino))
+            return std::nullopt;
+        here = parent;
     }
-    return up.size() / 3;
 }
 
 // A workspace snapshot is a git tree object holding every file of the git

@@ -465,18 +465,11 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
     const std::string previous_turn_state = turn_state_;
     const std::string turn_id = makeUuid();
 
-    const auto turn = hookTurn(turn_id, *stop);
-    std::string reason;
-    if (hooks_.configured()) reason = hooks_.checkSubmission(turn, session_source_, message);
-    session_source_ = {};
-    if (stop->stop_requested()) reason = interrupted_message;
-    if (!reason.empty()) {
-        emitEvent({.type = stop->stop_requested() ? CodexEventType::TurnInterrupted : CodexEventType::Error,
-                   .turn_id = turn_id,
-                   .text = reason,
-                   .succeeded = false});
-        return std::unexpected(std::move(reason));
+    if (hooks_.configured() || stop->stop_requested()) {
+        auto error = hooks_.checkSubmission(hookTurn(turn_id, *stop), session_source_, message);
+        if (!error.empty()) return std::unexpected(std::move(error));
     }
+    session_source_ = {};
 
     std::size_t turn_start = input_items_.size();
     auto compacted = compactContext(*stop, turn_start, false);
@@ -801,6 +794,12 @@ std::expected<std::string, std::string> CodexApi::buildRequestBody(const std::sp
     return body;
 }
 
+// Keep interaction with the conversation vector and stop state here, with
+// the other API operations that own them.
+void HookTurn::addItem(std::vector<std::string>& items, std::string&& item) { items.push_back(std::move(item)); }
+
+void HookTurn::cancel(std::stop_source& source) { source.request_stop(); }
+
 namespace {
 
 std::expected<void, std::string> executeBatch(const CodexApiConfig& config, Hooks& hooks, const HookTurn& turn,
@@ -981,8 +980,8 @@ std::expected<void, std::string> CodexApi::compactContext(const std::stop_token 
     reported_input_tokens_ = 0;
     turn_state_.clear();
     if (!hooks_.configured()) return {};
-    const auto decision = hooks_.run(hookTurn({}, stop_token), {.name = "SessionStart", .text = "compact"});
-    if (!decision.block.empty()) return std::unexpected(decision.block);
+    auto reason = hooks_.run(hookTurn({}, stop_token), {.name = HookKind::SessionStart, .text = "compact"});
+    if (!reason.empty()) return std::unexpected(std::move(reason));
     return {};
 }
 
