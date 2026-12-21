@@ -17,6 +17,7 @@
 #include <cwctype>
 #include <expected>
 #include <filesystem>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -143,6 +144,9 @@ struct Command {
     bool fail_closed = false;
 };
 
+// Values are the record prefixes in the trust log.
+enum class Approval : char { Pending = 0, Trusted = '+', Disabled = '-' };
+
 struct Handler {
     Command action;
     std::string path;
@@ -150,8 +154,7 @@ struct Handler {
     std::string status;
     std::string id;
     bool roots = false;
-    bool trusted = false;
-    bool disabled = false;
+    Approval approval = Approval::Pending;
 };
 
 // An expression transforms a set of possible offsets in a tool name or
@@ -335,13 +338,13 @@ struct Matcher {
 }
 
 struct Declaration : Decoder {
-    Handler parseHandler(View data, View event, const std::string& path, const std::string& matcher, View index) {
+    void parseHandler(Handler& handler, View data, View event, const std::string& path, const std::string& matcher,
+                      View index) {
         require(field(data, "type") == "command", "Expected a command hook");
         const auto policy = field(data, "onFailure");
         require(policy.empty() || policy == "block" || policy == "continue", "Invalid onFailure");
         const auto seconds = number(data, "timeout", 600);
         require(seconds <= 31'536'000, "Timeout exceeds one year");
-        Handler handler;
         auto& action = handler.action;
         action.event = event;
         action.command = field(data, "command");
@@ -356,20 +359,14 @@ struct Declaration : Decoder {
         handler.status = field(data, "statusMessage");
         handler.id = fingerprint(concat({quote(path), event, index, quote(matcher), data}));
         handler.roots = flag(data, "includeWorkspaceRoots");
-        return handler;
     }
 };
 
 struct Registry {
-    std::vector<Handler> handlers;
+    std::list<Handler> handlers;
     std::string warning;
     std::string trust_path;
     std::string cwd;
-
-    void load(const std::string& path) {
-        const io::File file(path, O_RDONLY | O_NONBLOCK);
-        if (file) read(file, path);
-    }
 
     void loadGroup(Decoder& fields, View group, View event, const std::string& path, std::size_t group_index) {
         const auto matcher = event == prompt || event == stop ? std::string{} : fields.field(group, "matcher");
@@ -381,11 +378,11 @@ struct Registry {
         for (const auto data : fields.array(group, "hooks")) {
             const auto key = std::to_string(group_index) + ":" + std::to_string(index++);
             Declaration declaration;
-            auto handler = declaration.parseHandler(data, event, path, matcher, key);
-            if (declaration.error)
+            declaration.parseHandler(handlers.emplace_back(), data, event, path, matcher, key);
+            if (declaration.error) {
+                handlers.pop_back();
                 warning += concat({quote(path), " ", event, ": ", declaration.error, "\n"});
-            else
-                handlers.push_back(std::move(handler));
+            }
         }
     }
 
@@ -412,29 +409,6 @@ struct Registry {
         }
     }
 
-    void discover() {
-        std::error_code error;
-        cwd = std::filesystem::current_path(error).string();
-        const auto home = codexHomeDirectory().string();
-        if (error || home.empty()) return;
-        trust_path = home + "/microcodex-hook-trust";
-        load(home + "/hooks.json");
-
-        // A project layer at each level, starting at the same root as
-        // workspace snapshots. Outside a repository only cwd has a layer.
-        const View path = cwd == "/" ? View{} : View(cwd);
-        auto root = path.size();
-        for (auto levels = gitRootDepth().value_or(0); levels > 0 && root > 0; --levels)
-            root = path.rfind('/', root - 1);
-        for (auto end = root;;) {
-            const auto layer = concat({path.substr(0, end), "/.codex"});
-            if (layer != home) load(layer + "/hooks.json");
-            if (end == path.size()) break;
-            end = std::min(path.find('/', end + 1), path.size());
-        }
-        if (!handlers.empty()) readTrust();
-    }
-
     [[gnu::noinline]] void readTrust() {
         io::LineReader trust(trust_path);
         std::string line;
@@ -442,8 +416,7 @@ struct Registry {
             if (line.size() != 65 || (line.front() != '+' && line.front() != '-')) continue;
             for (auto& handler : handlers) {
                 if (line.ends_with(handler.id)) {
-                    handler.trusted = line.front() == '+';
-                    handler.disabled = !handler.trusted;
+                    handler.approval = static_cast<Approval>(line.front());
                 }
             }
         }
@@ -452,8 +425,8 @@ struct Registry {
     [[nodiscard]] [[gnu::noinline]] std::string list() const {
         std::string result = warning;
         for (const auto& handler : handlers) {
-            View status = handler.disabled ? "disabled" : "review";
-            if (handler.trusted) status = "trusted";
+            View status = handler.approval == Approval::Disabled ? "disabled" : "review";
+            if (handler.approval == Approval::Trusted) status = "trusted";
             result += handler.action.event;
             result += ' ';
             json::appendJsonString(result, handler.matcher);
@@ -461,11 +434,10 @@ struct Registry {
             json::appendJsonString(result, handler.path);
             result += '\n';
             json::appendJsonString(result, handler.action.command);
-            result += handler.trusted ? "\n/hooks disable " : "\n/hooks trust ";
+            result += handler.approval == Approval::Trusted ? "\n/hooks disable " : "\n/hooks trust ";
             result += View(handler.id).substr(0, 12);
             result += '\n';
         }
-        if (result.empty()) return "No command hooks found.";
         return result;
     }
 };
@@ -484,14 +456,16 @@ View toolName(View name) {
 }
 
 bool selects(const Handler& handler, const HookEvent& event) {
-    if (!handler.trusted || handler.action.event != event.name) return false;
+    if (handler.approval != Approval::Trusted || handler.action.event != event.name) return false;
     if (!event.tool) return handler.matcher.empty() || matches(handler.matcher, event.text);
     const auto& name = event.tool->name;
-    if (matches(handler.matcher, name) || matches(handler.matcher, toolName(name))) return true;
+    if (matches(handler.matcher, name)) return true;
+    const auto canonical = toolName(name);
+    if (canonical != name && matches(handler.matcher, canonical)) return true;
     if ((name == "edit" || name == "write") && matches(handler.matcher, "apply_patch")) return true;
     std::string alias = name;
     if (!alias.empty() && alias.front() >= 'a' && alias.front() <= 'z') alias.front() -= 'a' - 'A';
-    return matches(handler.matcher, alias);
+    return alias != name && alias != canonical && matches(handler.matcher, alias);
 }
 
 [[gnu::noinline]] void property(std::string& text, const char* key, View value) {
@@ -671,6 +645,7 @@ struct Job {
     std::atomic<bool> done = false;
     std::jthread worker;
 
+    Job() = default;
     Job(const Command& handler, std::string input, const std::stop_token token)
         : worker([this, handler, input = std::move(input), token](const std::stop_token cancel) {
               execute(output, handler, input, handler.async ? cancel : token);
@@ -682,21 +657,58 @@ struct Job {
 
 struct Hooks::State {
     Registry registry;
-    std::vector<std::unique_ptr<Job>> background;
+    std::list<Job> background;
     std::vector<std::string> pending;
     bool warned = false;
+
+    // Keep sessions that never open a hooks file free of registry and job
+    // storage. A review reload replaces only declarations, not live jobs.
+    static void discover(std::unique_ptr<State>& state) {
+        if (state) {
+            state->registry.handlers.clear();
+            state->registry.warning.clear();
+        }
+        const auto home = codexHomeDirectory().string();
+        if (home.empty()) return;
+        std::error_code error;
+        const auto cwd = std::filesystem::current_path(error).string();
+        if (error) return;
+        auto load = [&](const std::string& path) {
+            const io::File file(path, O_RDONLY | O_NONBLOCK);
+            if (!file) return;
+            if (!state) state = std::make_unique<State>();
+            state->registry.read(file, path);
+        };
+        load(home + "/hooks.json");
+        // Project layers run from the Git root down to cwd.
+        const View path = cwd == "/" ? View{} : View(cwd);
+        auto root = path.size();
+        for (auto levels = gitRootDepth().value_or(0); levels > 0 && root > 0; --levels)
+            root = path.rfind('/', root - 1);
+        for (auto end = root;;) {
+            const auto layer = concat({path.substr(0, end), "/.codex"});
+            if (layer != home) load(layer + "/hooks.json");
+            if (end == path.size()) break;
+            end = std::min(path.find('/', end + 1), path.size());
+        }
+        if (!state || state->registry.handlers.empty()) return;
+        state->registry.cwd = cwd;
+        state->registry.trust_path = home + "/microcodex-hook-trust";
+        state->registry.readTrust();
+    }
 
     [[gnu::noinline]] void accept(const HookTurn& turn, Outcome& outcome) {
         notice(turn, outcome.message);
         if (!outcome.context.empty()) pending.push_back(std::move(outcome.context));
     }
 
+    void launch(const HookTurn& turn, const HookEvent& event, std::list<Job>& jobs);
     [[gnu::noinline]] HookDecision dispatch(const HookTurn& turn, const HookEvent& event);
 
     [[gnu::noinline]] void collect(const HookTurn& turn) {
         std::erase_if(background, [&](auto& job) {
-            if (!job->done) return false;
-            accept(turn, job->output);
+            if (!job.done) return false;
+            accept(turn, job.output);
             return true;
         });
     }
@@ -743,29 +755,27 @@ struct Hooks::State {
     return UpdateApi{ReviewHooks{.arguments = std::string(arguments)}};
 }
 
-Hooks::Hooks() : state_(std::make_unique<State>()) { state_->registry.discover(); }
-bool Hooks::configured() const {
-    return !state_->registry.handlers.empty() || !state_->registry.warning.empty() || !state_->pending.empty() ||
-           !state_->background.empty();
-}
+Hooks::Hooks() { State::discover(state_); }
+bool Hooks::configured() const { return state_ != nullptr; }
 Hooks::~Hooks() { reset(); }
 
 void Hooks::reset() {
-    for (auto& job : state_->background) job->worker.request_stop();
+    if (!state_) return;
+    for (auto& job : state_->background) job.worker.request_stop();
     state_->background.clear();
     state_->pending.clear();
 }
 
 [[gnu::noinline]] std::expected<std::string, std::string> Hooks::review(View arguments) {
-    auto& registry = state_->registry;
     if (arguments.empty()) {
-        registry.handlers.clear();
-        registry.warning.clear();
-        registry.discover();
-        return registry.list();
+        State::discover(state_);
+        if (!state_ || (state_->registry.handlers.empty() && state_->registry.warning.empty()))
+            return "No command hooks found.";
+        return state_->registry.list();
     }
     const bool trust = arguments.starts_with("trust ");
-    if (trust || arguments.starts_with("disable ")) {
+    if (state_ && (trust || arguments.starts_with("disable "))) {
+        auto& registry = state_->registry;
         const auto id = arguments.substr(trust ? 6 : 8);
         for (auto& handler : registry.handlers) {
             if (id.size() != 12 || !handler.id.starts_with(id)) continue;
@@ -773,8 +783,7 @@ void Hooks::reset() {
             if (!file || !io::writeAll(file.get(), concat({trust ? "+" : "-", handler.id, "\n"}))) {
                 return std::unexpected("Cannot save hook trust");
             }
-            handler.trusted = trust;
-            handler.disabled = !trust;
+            handler.approval = trust ? Approval::Trusted : Approval::Disabled;
             return concat({handler.action.event, trust ? " hook trusted" : " hook disabled"});
         }
     }
@@ -782,22 +791,15 @@ void Hooks::reset() {
 }
 
 [[gnu::noinline]] HookDecision Hooks::run(const HookTurn& turn, const HookEvent& event) {
-    if (turn.token.stop_requested() || (state_->registry.handlers.empty() && state_->registry.warning.empty()))
-        return {};
+    if (!state_ || turn.token.stop_requested()) return {};
     return state_->dispatch(turn, event);
 }
 
-HookDecision Hooks::State::dispatch(const HookTurn& turn, const HookEvent& event) {
-    HookDecision decision;
-    if (!warned) {
-        warned = true;
-        notice(turn, registry.warning);
-        if (std::ranges::any_of(registry.handlers, [](const auto& h) { return !h.trusted && !h.disabled; })) {
-            notice(turn, "Untrusted hooks skipped. Review with /hooks.");
-        }
-    }
-    collect(turn);
-    std::vector<std::unique_ptr<Job>> jobs;
+void Hooks::State::launch(const HookTurn& turn, const HookEvent& event, std::list<Job>& jobs) {
+    // Execute one synchronous command on the turn worker. Launch the
+    // others first so they still run concurrently. List nodes keep the
+    // addresses captured by running workers stable.
+    const Handler* first = nullptr;
     for (const auto& handler : registry.handlers) {
         if (!selects(handler, event)) continue;
         notice(turn, handler.status);
@@ -805,17 +807,37 @@ HookDecision Hooks::State::dispatch(const HookTurn& turn, const HookEvent& event
             notice(turn, "Async hook limit reached");
             continue;
         }
+        if (!handler.action.async && !first) {
+            first = &handler;
+            jobs.emplace_back();
+            continue;
+        }
         auto& queue = handler.action.async ? background : jobs;
-        queue.push_back(
-            std::make_unique<Job>(handler.action, payload(turn, event, registry.cwd, handler.roots), turn.token));
+        queue.emplace_back(handler.action, payload(turn, event, registry.cwd, handler.roots), turn.token);
     }
+    if (first)
+        execute(jobs.front().output, first->action, payload(turn, event, registry.cwd, first->roots), turn.token);
+}
+
+HookDecision Hooks::State::dispatch(const HookTurn& turn, const HookEvent& event) {
+    HookDecision decision;
+    if (!warned) {
+        warned = true;
+        notice(turn, registry.warning);
+        if (std::ranges::any_of(registry.handlers, [](const auto& h) { return h.approval == Approval::Pending; })) {
+            notice(turn, "Untrusted hooks skipped. Review with /hooks.");
+        }
+    }
+    collect(turn);
+    std::list<Job> jobs;
+    launch(turn, event, jobs);
 
     // Present results in declaration order. A denial wins over all
     // rewrites, otherwise the last rewrite to finish wins.
     std::chrono::steady_clock::time_point latest;
     for (auto& job : jobs) {
-        job->worker.join();
-        auto& outcome = job->output;
+        if (job.worker.joinable()) job.worker.join();
+        auto& outcome = job.output;
         accept(turn, outcome);
         auto& effect = outcome.decision;
         decision.stop |= effect.stop;

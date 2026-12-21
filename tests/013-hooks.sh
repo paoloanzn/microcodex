@@ -213,3 +213,24 @@ Hello from the default model!
 STDOUT
 STDERR
 [ -s "$case_cwd/stop.json" ] || exit 1
+
+# Each handler waits for the other. Serial execution must fail the test,
+# and the notices must be presented in declaration order either way.
+cat > "$hook_home/hooks.json" <<'JSON'
+{"hooks":{"UserPromptSubmit":[{"hooks":[
+  {"type":"command","timeout":5,"command":"touch first; until test -f second; do sleep 0.02; done; echo '{\"systemMessage\":\"first ready\"}'"},
+  {"type":"command","timeout":5,"command":"touch second; until test -f first; do sleep 0.02; done; echo '{\"systemMessage\":\"second ready\"}'"}
+]}]}}
+JSON
+expect_process "T13.17: approve two handlers for one event" 0 \
+    hook_run hooks-models-only "$RUBY" -e "$review" trust 2 <<'STDOUT' 3<<'STDERR'
+STDOUT
+STDERR
+
+expect_process "T13.18: concurrent hooks report in declaration order" 0 \
+    hook_run default-model microcodex Say hello with the default model <<'STDOUT' 3<<'STDERR'
+Hello from the default model!
+STDOUT
+[hook] first ready
+[hook] second ready
+STDERR
