@@ -4,6 +4,7 @@
 #include "conversation.h"
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -22,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "agent.h"
 #include "concat.h"
 #include "io.h"
 #include "json.h"
@@ -34,6 +36,8 @@ namespace microcodex {
 
 namespace {
 
+// Ends the metadata of a sub-agent's conversation, which the user did not start.
+constexpr std::string_view sub_agent_member = R"(,"sub_agent":true)";
 constexpr std::size_t maximum_record_bytes = std::size_t{16} * 1024 * 1024;
 
 std::string systemError(const std::string_view operation) {
@@ -164,6 +168,7 @@ std::string metadataRecord(const ConversationMetadata& metadata) {
     json::appendJsonString(record, metadata.working_directory);
     record += ",\"model\":";
     json::appendJsonString(record, metadata.model);
+    if (isSubAgent()) record += sub_agent_member;
     record += '}';
     return record;
 }
@@ -346,13 +351,20 @@ std::expected<std::filesystem::path, std::string> conversationDirectory() {
     return std::unexpected("Neither CODEX_HOME nor HOME is set");
 }
 
-std::expected<ConversationMetadata, std::string> readConversationMetadata(const std::filesystem::path& path) {
-    io::LineReader input(path.string());
-    std::string first_line;
-    if (!input || !input.getline(first_line)) {
-        return std::unexpected(concat({"Could not read conversation metadata from '", path.native(), "'"}));
+std::expected<std::filesystem::path, std::string> conversationPath(const std::string_view id) {
+    if (id.empty() || id.find('/') != std::string_view::npos || id == "." || id == "..") {
+        return std::unexpected("Invalid conversation ID");
     }
-    return parseMetadata(first_line);
+    auto directory = conversationDirectory();
+    if (!directory) return std::unexpected(directory.error());
+    std::filesystem::path filename(id);
+    if (filename.extension() != ".jsonl") filename += ".jsonl";
+    std::filesystem::path path = *directory / filename;
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error)) {
+        return std::unexpected(concat({"Conversation '", id, "' was not found"}));
+    }
+    return path;
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): private constructor; every call site is in this file.
@@ -664,34 +676,65 @@ std::expected<std::vector<SavedTurn>, std::string> ConversationFile::readTurnsBe
     return turns;
 }
 
-std::expected<std::vector<ConversationSummary>, std::string> listConversations(const std::filesystem::path& directory) {
+namespace {
+
+// The message that starts the first turn, from the records after the metadata,
+// or nothing when there is no turn.
+std::string firstMessage(io::LineReader& records) {
+    // A turn begins with the user's message, so its text is the first "text"
+    // member. Quotes inside JSON strings are escaped, so nothing else matches.
+    constexpr std::string_view text_member = R"("text":)";
+    for (std::string line; records.getline(line);) {
+        std::size_t position = line.find(text_member);
+        if (position == std::string::npos) continue;
+        position += text_member.size();
+        return json::parseJsonString(line, position).value_or("");
+    }
+    return {};
+}
+
+}  // namespace
+
+std::expected<ConversationList, std::string> listConversations(const bool recent) {
+    auto directory = conversationDirectory();
+    if (!directory) return std::unexpected(directory.error());
+    ConversationList conversations;
     std::error_code error;
-    if (!std::filesystem::exists(directory, error)) {
+    if (!std::filesystem::exists(*directory, error)) {
         if (error) {
             return std::unexpected("Could not inspect conversation directory: " + error.message());
         }
-        return std::vector<ConversationSummary>{};
+        return conversations;
     }
 
-    std::vector<ConversationSummary> conversations;
-    for (std::filesystem::directory_iterator entries(directory, error), end; !error && entries != end;
+    const std::filesystem::path working_directory = std::filesystem::current_path(error);
+    for (std::filesystem::directory_iterator entries(*directory, error), end; !error && entries != end;
          entries.increment(error)) {
         if (!entries->is_regular_file() || entries->path().extension() != ".jsonl") {
             continue;
         }
-        auto metadata = readConversationMetadata(entries->path());
+        io::LineReader records(entries->path().string());
+        std::string line;
+        records.getline(line);
+        auto metadata = parseMetadata(line);
         if (!metadata) continue;
-        conversations.push_back({
-            .metadata = std::move(*metadata),
-            .path = entries->path(),
-        });
+        std::string key = metadata->created_at;
+        std::string message;
+        struct stat info {};
+        if (recent) {
+            if (metadata->working_directory != working_directory || line.contains(sub_agent_member)) continue;
+            message = firstMessage(records);
+            if (message.empty() || ::stat(entries->path().c_str(), &info) != 0) continue;
+            // Every time from 2001 to 2286 has 10 digits, so the text sorts like the number.
+            key = std::to_string(info.st_mtime);
+        }
+        conversations.emplace(std::move(key), ConversationSummary{.metadata = std::move(*metadata),
+                                                                  .last_used = info.st_mtime,
+                                                                  .message = std::move(message)});
     }
     if (error) {
         return std::unexpected("Could not list conversations: " + error.message());
     }
-    std::ranges::sort(conversations, [](const ConversationSummary& left, const ConversationSummary& right) {
-        return left.metadata.created_at > right.metadata.created_at;
-    });
     return conversations;
 }
 

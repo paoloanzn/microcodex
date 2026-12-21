@@ -131,6 +131,10 @@ CommandEffect forkCommand(const std::string_view arguments, const CommandSnapsho
     return rewindOrFork(arguments, true);
 }
 
+CommandEffect resumeCommand(const std::string_view arguments, const CommandSnapshot& /*snapshot*/) {
+    return ResumeConversation{std::string(arguments)};
+}
+
 CommandEffect statusCommand(std::string_view /*arguments*/, const CommandSnapshot& snapshot) {
     if (!snapshot.agent) return ShowError{"The agent status is not available"};
     const CodexApiStatus& agent = *snapshot.agent;
@@ -182,6 +186,10 @@ constexpr auto commands = std::to_array<CommandDefinition>({
      .description = "Start a new conversation from an earlier message",
      .hint = "[turn] [files|chat]",
      .run = forkCommand},
+    {.name = "resume",
+     .description = "Continue an earlier conversation of this directory",
+     .hint = "[id]",
+     .run = resumeCommand},
     {.name = "new", .description = "Start a new conversation", .hint = {}, .run = simpleCommand<ResetConversation>},
     {.name = "status", .description = "Show the model, effort and context usage", .hint = {}, .run = statusCommand},
     {.name = "hooks",

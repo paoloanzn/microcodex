@@ -360,7 +360,7 @@ flowchart LR
     run --> effects["effects"]
     error --> effects
     effects --> apply["applyCommandEffect()"] --> state[("UiState")]
-    apply -. "UpdateApi, ResetConversation, CompactConversation, RewindConversation" .-> api["CodexApi"]
+    apply -. "UpdateApi, ResetConversation, CompactConversation, RewindConversation, ResumeConversation" .-> api["CodexApi"]
 ```
 
 `SlashCommandRegistry::dispatch()` reads the name up to the first whitespace.
@@ -368,8 +368,9 @@ Text that does not name a registered command goes to `startTurn()` as a
 normal message. For a known command, the registry first checks
 `availableDuringTurn()` and whether arguments were given to a command that
 takes none, and returns an error effect if either check fails. The UI then
-clears the composer, applies the effects in order, and reads the model and
-effort back from `CodexApi::status()` for the footer.
+clears the composer and applies the effects in order. The footer needs no
+update: the main loop reads the model, the effort and
+`CodexApi::contextPercent()` before every frame.
 
 ### The menu and the picker
 

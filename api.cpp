@@ -322,22 +322,7 @@ std::expected<void, std::string> CodexApi::initializeConversation() {
         return {};
     }
 
-    if (config_.resume_conversation) {
-        auto file = ConversationFile::open(*config_.resume_conversation);
-        if (!file) return std::unexpected(file.error());
-        auto resumed = file->resume();
-        if (!resumed) return std::unexpected(resumed.error());
-        // Resuming with another model, through --model, is a model change too.
-        if (resumed->metadata.model != config_.model) {
-            auto saved = file->appendModel(config_.model);
-            if (!saved) return std::unexpected(saved.error());
-        }
-
-        installResumed(std::move(*resumed), std::move(*file));
-        session_source_ = "resume";
-        conversation_initialized_ = true;
-        return {};
-    }
+    if (config_.resume_conversation) return openConversation(*config_.resume_conversation, true);
 
     auto file = newConversationFile(session_id_, config_.model, nullptr);
     if (!file) return std::unexpected(file.error());
@@ -390,6 +375,38 @@ void CodexApi::installResumed(ResumedConversation resumed, ConversationFile file
     reported_input_tokens_ = 0;
     turn_state_.clear();
     conversation_file_.emplace(std::move(file));
+}
+
+std::expected<void, std::string> CodexApi::openConversation(const std::filesystem::path& path, const bool keep_model) {
+    auto file = ConversationFile::open(path);
+    if (!file) return std::unexpected(file.error());
+    auto resumed = file->resume();
+    if (!resumed) return std::unexpected(resumed.error());
+    const ConversationMetadata& metadata = resumed->metadata;
+    std::error_code error;
+    if (!keep_model && std::filesystem::current_path(error) != metadata.working_directory) {
+        return std::unexpected(concat({"Conversation '", metadata.id, "' belongs to ", metadata.working_directory,
+                                       ". Quit and run: microcodex resume ", metadata.id}));
+    }
+    // Resuming with another model, through --model or because the catalog no
+    // longer has the saved one, is a model change too.
+    if (metadata.model != config_.model && (keep_model || !useModel(metadata.model))) {
+        auto saved = file->appendModel(config_.model);
+        if (!saved) return saved;
+    }
+    installResumed(std::move(*resumed), std::move(*file));
+    hooks_.reset();
+    session_source_ = "resume";
+    conversation_initialized_ = true;
+    return {};
+}
+
+std::expected<void, std::string> CodexApi::resumeConversation(const std::string_view id) {
+    auto path = conversationPath(id);
+    if (!path) return std::unexpected(path.error());
+    const std::lock_guard lock(turn_mutex_);
+    if (turn_running_) return std::unexpected("Cannot resume while a turn is running");
+    return openConversation(*path, false);
 }
 
 std::expected<std::stop_token, std::string> CodexApi::beginOperation() {
@@ -629,6 +646,12 @@ void CodexApi::shutdown() noexcept {
     }
 }
 
+std::size_t CodexApi::contextPercent() {
+    const std::lock_guard lock(turn_mutex_);
+    if (!turn_running_) context_tokens_ = std::max(reported_input_tokens_, estimatedContextTokens());
+    return context_tokens_ * 100 / std::max<std::size_t>(config_.compaction.context_limit_tokens, 1);
+}
+
 std::expected<CodexApiStatus, std::string> CodexApi::status() const {
     const std::lock_guard lock(turn_mutex_);
     if (turn_running_) {
@@ -664,7 +687,7 @@ std::expected<void, std::string> CodexApi::setReasoningEffort(std::string effort
     return {};
 }
 
-std::expected<void, std::string> CodexApi::setModel(std::string model) {
+std::expected<void, std::string> CodexApi::setModel(const std::string_view model) {
     const std::lock_guard lock(turn_mutex_);
     if (turn_running_) {
         return std::unexpected("Cannot change the model while a turn is running");
@@ -672,8 +695,7 @@ std::expected<void, std::string> CodexApi::setModel(std::string model) {
     if (config_.models.empty()) {
         return std::unexpected("Cannot change the model without the models catalog");
     }
-    const ModelContextLimits* limits = findModelContextLimits(config_.models, model);
-    if (limits == nullptr) {
+    if (findModelContextLimits(config_.models, model) == nullptr) {
         return std::unexpected(concat({"Model '", model, "' is not in the models catalog"}));
     }
     // Save first, so a failed write leaves the model unchanged. Before the
@@ -682,12 +704,19 @@ std::expected<void, std::string> CodexApi::setModel(std::string model) {
         auto saved = conversation_file_->appendModel(model);
         if (!saved) return saved;
     }
+    useModel(model);
+    return {};
+}
+
+bool CodexApi::useModel(const std::string_view model) {
+    const ModelContextLimits* limits = findModelContextLimits(config_.models, model);
+    if (limits == nullptr) return false;
     CompactionConfig compaction = compactionConfigForModel(*limits, config_.compaction.retained_context_tokens);
     if (config_.compact_at_tokens_override) compaction.compact_at_tokens = *config_.compact_at_tokens_override;
     config_.compaction = compaction;
     compactor_ = ContextCompactor(compaction);
-    config_.model = std::move(model);
-    return {};
+    config_.model = model;
+    return true;
 }
 
 bool CodexApi::turnInProgress() const noexcept {
@@ -932,6 +961,7 @@ std::expected<void, std::string> CodexApi::compactContext(const std::stop_token 
         .reported_input_tokens = reported_input_tokens_,
         .estimated_tokens = estimatedContextTokens(),
     };
+    context_tokens_ = std::max(usage.reported_input_tokens, usage.estimated_tokens);
     if (!force && !compactor_.needed(usage)) return {};
 
     const ContextView view{

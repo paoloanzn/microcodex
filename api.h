@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -147,6 +148,11 @@ public:
     // Rejected while a turn is running.
     std::expected<std::string, std::string> rewindConversation(std::uint64_t turn, bool restore_files, bool fork);
 
+    // Switches to a saved conversation of the working directory and to its
+    // model. An error leaves the current conversation in place. Rejected
+    // while a turn is running.
+    std::expected<void, std::string> resumeConversation(std::string_view id);
+
     [[nodiscard]] bool hasHooks() const { return hooks_.configured(); }
     std::expected<std::string, std::string> reviewHooks(std::string_view arguments);
 
@@ -165,6 +171,9 @@ public:
     // always owned and modified by a single thread.
     std::expected<void, std::string> resetConversation();
 
+    // How full the context window is: now, or during a turn as of its last request.
+    [[nodiscard]] std::size_t contextPercent();
+
     // These are rejected while a turn is running, because the worker thread
     // reads the configuration and the context during a turn.
     std::expected<CodexApiStatus, std::string> status() const;
@@ -172,7 +181,7 @@ public:
     // Switches the following turns to a catalog model and applies its context
     // limits. The change is saved in the conversation file, so a resumed
     // conversation continues with it.
-    std::expected<void, std::string> setModel(std::string model);
+    std::expected<void, std::string> setModel(std::string_view model);
 
     // Prevents future turns and interrupts one that is currently active.
     // CodexApi owns no worker thread, so the caller remains responsible for
@@ -201,6 +210,9 @@ private:
 
     std::expected<std::stop_token, std::string> beginOperation();
     void installResumed(ResumedConversation resumed, ConversationFile file);
+    std::expected<void, std::string> openConversation(const std::filesystem::path& path, bool keep_model);
+    // Applies a catalog model and its context limits. Returns false when the catalog lacks it.
+    bool useModel(std::string_view model);
     std::expected<CodexApiResponse, std::string> requestWithToolExecution(std::stop_token stop_token,
                                                                           std::string_view turn_id,
                                                                           std::size_t& turn_start);
@@ -243,6 +255,8 @@ private:
     std::string session_id_;
     std::string turn_state_;
     std::size_t turn_number_ = 0;
+    // For contextPercent(), which the UI thread calls during a turn.
+    std::atomic<std::size_t> context_tokens_ = 0;
 
     mutable std::mutex turn_mutex_;
     bool turn_running_ = false;

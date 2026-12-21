@@ -39,7 +39,7 @@ not matter. Members not listed below are ignored.
 ### `conversation`
 
 The metadata record, written when the file is created. `list` reads only
-this line.
+this line. `--continue` and `/resume` also read the first message.
 
 | Field | Type | Notes |
 |---|---|---|
@@ -49,6 +49,7 @@ this line.
 | `created_at` | string | UTC time in the form `2026-11-19T13:35:23Z`. `list` sorts by this field. |
 | `working_directory` | string | Absolute path of the directory MicroCodex was started in. `resume` changes to it. |
 | `model` | string | Model the conversation started with. `resume` uses it unless a [`model`](#model) record or `--model` says otherwise. |
+| `sub_agent` | boolean | `true` in the conversation of a sub-agent, and absent otherwise. `--continue` and `/resume` leave these out. |
 
 ### `turn`
 

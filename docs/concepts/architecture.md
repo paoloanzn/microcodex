@@ -115,8 +115,8 @@ flowchart TB
 `main()` first tries the subcommands that do not start an agent (`runCommand()`
 in `main.cpp`). Otherwise `runAgent()` builds a session in this order:
 
-1. Parse `--model`, `--effort`, `resume ID` and the prompt words.
-2. For `resume`, read the conversation's metadata, take its model unless
+1. Parse `--model`, `--effort`, `--continue`, `resume ID` and the prompt words.
+2. For `resume` and `--continue`, read the conversation's metadata, take its model unless
    `--model` was given, and change to its saved working directory.
 3. Load `auth.json`. Without credentials the command stops with
    `Not logged in. Run 'EXECUTABLE login' first.`, where `EXECUTABLE` is the
