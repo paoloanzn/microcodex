@@ -168,3 +168,35 @@ Hello from the default model!
 STDOUT
 STDERR
 [ ! -e "$TEST_PROJECT/changed-command" ] || exit 1
+
+# Keep exact alternatives distinct from regex searches. Only the first
+# matcher can fire on startup, even though the last one is a substring.
+cat > "$hook_home/hooks.json" <<'JSON'
+{"hooks":{"SessionStart":[
+  {"matcher":"^(start|res)[[:alpha:]]{2}$","hooks":[{"type":"command","command":"echo '{\"systemMessage\":\"matched source\"}'"}]},
+  {"matcher":"^(clea?r|f[ao]rk)$","hooks":[{"type":"command","command":"exit 1"}]},
+  {"matcher":"star|up","hooks":[{"type":"command","command":"exit 1"}]}
+]}}
+JSON
+expect_process "T13.13: review grouped, anchored and exact matchers" 0 \
+    hook_run hooks-models-only "$RUBY" -e "$review" trust 3 <<'STDOUT' 3<<'STDERR'
+STDOUT
+STDERR
+
+expect_process "T13.14: only the matching source command runs" 0 \
+    hook_run default-model microcodex Say hello with the default model <<'STDOUT' 3<<'STDERR'
+Hello from the default model!
+STDOUT
+[hook] matched source
+STDERR
+
+cat > "$hook_home/hooks.json" <<'JSON'
+{"hooks":{"SessionStart":[{"matcher":"[z-a]","hooks":[{"type":"command","command":"exit 1"}]}]}}
+JSON
+expect_process "T13.15: reject reversed character ranges before review" 0 \
+    hook_run default-model microcodex Say hello with the default model <<'STDOUT' 3<<STDERR
+Hello from the default model!
+STDOUT
+[hook] "$hook_home/hooks.json": Invalid matcher
+
+STDERR

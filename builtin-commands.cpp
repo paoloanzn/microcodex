@@ -17,6 +17,7 @@
 #include "api.h"
 #include "builtin-registry.h"
 #include "concat.h"
+#include "hooks.h"
 #include "json.h"
 #include "size-policy.h"
 #include "slash-command.h"
@@ -149,7 +150,7 @@ CommandEffect statusCommand(std::string_view /*arguments*/, const CommandSnapsho
 }
 
 CommandEffect hooksCommand(const std::string_view arguments, const CommandSnapshot& /*snapshot*/) {
-    return UpdateApi{[args = std::string(arguments)](CodexApi& api) { return api.reviewHooks(args); }};
+    return Hooks::command(arguments);
 }
 
 struct CommandDefinition {

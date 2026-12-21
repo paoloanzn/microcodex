@@ -4,7 +4,6 @@
 #include "hooks.h"
 
 #include <bearssl_hash.h>
-#include <regex.h>
 
 #include <fcntl.h>
 #include <stdlib.h>  // NOLINT(modernize-deprecated-headers): POSIX declares mkstemp here.
@@ -15,11 +14,12 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
-#include <exception>
+#include <cwctype>
 #include <expected>
 #include <filesystem>
 #include <memory>
-#include <stdexcept>
+#include <mutex>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -28,13 +28,17 @@
 #include <utility>
 #include <vector>
 
+#include "api.h"
 #include "bash.h"
 #include "concat.h"
+#include "conversation.h"
 #include "event-emitter.h"
 #include "io.h"
 #include "json.h"
+#include "response-item.h"
 #include "size-policy.h"
 #include "skills.h"
+#include "slash-command.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -48,59 +52,64 @@ constexpr View pre = "PreToolUse";
 constexpr View post = "PostToolUse";
 constexpr View stop = "Stop";
 
-View trim(View text) {
+[[gnu::noinline]] View trim(View text) {
     constexpr View space = " \t\r\n";
     text = text.substr(0, text.find_last_not_of(space) + 1);
     return text.empty() ? text : text.substr(text.find_first_not_of(space));
 }
 
-void require(bool valid, const char* message) {
-    if (!valid) throw std::runtime_error(message);
-}
-
-bool object(View text) {
+[[gnu::noinline]] bool object(View text) {
     std::size_t position = 0;
     return text.starts_with('{') && json::skipJsonValue(text, position) && position == text.size();
 }
 
-View member(View data, View key) {
-    const auto value = json::findJsonMember(data, key);
-    require(value.has_value(), "Expected an object");
-    return value->value_or(View{});
-}
+// Keep the first field error and discard the whole declaration or result
+// at its boundary. Absent optional fields still take their defaults.
+struct Decoder {
+    const char* error = nullptr;
+    [[gnu::noinline]] void require(bool valid, const char* message) {
+        if (!valid && !error) error = message;
+    }
 
-std::string field(View data, View key) {
-    const auto value = member(data, key);
-    if (value.empty() || value == "null") return {};
-    auto result = json::string(value);
-    require(result && !result->contains('\0'), "Expected a string");
-    return std::move(*result);
-}
+    [[gnu::noinline]] View member(View data, View key) {
+        const auto value = json::findJsonMember(data, key);
+        require(value.has_value(), "Expected an object");
+        return value ? value->value_or(View{}) : View{};
+    }
 
-bool flag(View data, View key, bool fallback = false) {
-    const auto value = member(data, key);
-    if (value.empty()) return fallback;
-    require(value == "true" || value == "false", "Expected a boolean");
-    return value == "true";
-}
+    [[gnu::noinline]] std::string field(View data, View key) {
+        const auto value = member(data, key);
+        if (value.empty() || value == "null") return {};
+        auto result = json::string(value);
+        require(result && !result->contains('\0'), "Expected a string");
+        return result ? std::move(*result) : std::string{};
+    }
 
-std::size_t number(View data, View key, std::size_t fallback) {
-    const auto value = member(data, key);
-    if (value.empty()) return fallback;
-    const auto parsed = json::unsignedInteger<std::size_t>(value);
-    if (!parsed) throw std::runtime_error("Expected a non-negative integer");
-    return *parsed;
-}
+    [[gnu::noinline]] bool flag(View data, View key, bool fallback = false) {
+        const auto value = member(data, key);
+        if (value.empty()) return fallback;
+        require(value == "true" || value == "false", "Expected a boolean");
+        return value == "true";
+    }
 
-std::vector<View> array(View data, View key) {
-    const auto value = member(data, key);
-    if (value.empty()) return {};
-    auto elements = json::jsonArrayElements(value);
-    require(elements.has_value(), "Expected a list of hooks");
-    return std::move(*elements);
-}
+    [[gnu::noinline]] std::size_t number(View data, View key, std::size_t fallback) {
+        const auto value = member(data, key);
+        if (value.empty()) return fallback;
+        const auto parsed = json::unsignedInteger<std::size_t>(value);
+        require(parsed.has_value(), "Expected unsigned integer");
+        return parsed.value_or(fallback);
+    }
 
-std::string quote(View value) {
+    [[gnu::noinline]] std::vector<View> array(View data, View key) {
+        const auto value = member(data, key);
+        if (value.empty()) return {};
+        auto elements = json::jsonArrayElements(value);
+        require(elements.has_value(), "Expected an array");
+        return elements ? std::move(*elements) : std::vector<View>{};
+    }
+};
+
+[[gnu::noinline]] std::string quote(View value) {
     std::string text;
     json::appendJsonString(text, value);
     return text;
@@ -123,57 +132,232 @@ std::string fingerprint(View identity) {
     return result;
 }
 
-struct Handler {
+// Only this part of a declaration has to outlive a registry reload.
+struct Command {
     View event;
+    std::string command;
+    std::size_t timeout_seconds = 0;
+    std::size_t limit = 0;
+    bool async = false;
+    bool fail_closed = false;
+};
+
+struct Handler {
+    Command action;
     std::string path;
     std::string matcher;
-    std::string command;
     std::string status;
     std::string id;
-    std::size_t timeout_seconds;
-    std::size_t limit;
-    bool roots;
-    bool async;
-    bool fail_closed;
+    bool roots = false;
     bool trusted = false;
     bool disabled = false;
 };
 
-bool matches(const std::string& pattern, const std::string& name) {
-    if (pattern.empty() || pattern == "*") return true;
-    if (pattern.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_|") == View::npos) {
-        return ("|" + pattern + "|").contains("|" + name + "|");
+// An expression transforms a set of possible offsets in a tool name or
+// session source. Start at every offset for an unanchored search. Alternation
+// unions the results and repetition stops when no new offsets are reachable.
+// Keeping one byte per offset avoids enumerating backtracking paths.
+struct Matcher {
+    using Offsets = std::string;
+    View rest;
+    View name;
+    bool valid = true;
+
+    bool take(char token) {
+        if (!rest.starts_with(token)) return false;
+        rest.remove_prefix(1);
+        return true;
     }
-    regex_t compiled{};
-    require(regcomp(&compiled, pattern.c_str(), REG_EXTENDED | REG_NOSUB) == 0, "Invalid matcher");
-    const bool match = regexec(&compiled, name.c_str(), 0, nullptr, 0) == 0;
-    regfree(&compiled);
-    return match;
+
+    static void merge(Offsets& into, const Offsets& from) {
+        for (std::size_t i = 0; i < into.size(); ++i)
+            if (from[i] != 0) into[i] = 1;
+    }
+
+    void check(bool ok) { valid &= ok; }
+
+    unsigned literal() {
+        take('\\');
+        if (rest.empty()) {
+            valid = false;
+            return 0;
+        }
+        const auto ch = static_cast<unsigned char>(rest.front());
+        rest.remove_prefix(1);
+        return ch;
+    }
+
+    // Hook targets are tool identifiers and session sources. Use the same
+    // character set for literal, wildcard and bracket atoms.
+    using Characters = std::array<bool, 256>;
+    void namedClass(std::span<bool> chars) {
+        const auto end = rest.find(":]");
+        if (end == View::npos) {
+            valid = false;
+            return;
+        }
+        const auto tag = std::wctype(std::string(rest.substr(0, end)).c_str());
+        if (tag == 0) {
+            valid = false;
+            return;
+        }
+        rest.remove_prefix(end + 2);
+        for (unsigned i = 0; i < chars.size(); ++i)
+            if (std::iswctype(static_cast<std::wint_t>(i), tag) != 0) chars[i] = true;
+    }
+
+    void bracket(std::span<bool> chars) {
+        const bool negate = take('^');
+        for (;;) {
+            if (rest.starts_with("[:")) {
+                rest.remove_prefix(2);
+                namedClass(chars);
+            } else {
+                const auto first = literal();
+                auto last = first;
+                if (!rest.starts_with("-]") && take('-')) last = literal();
+                check(last >= first);
+                for (auto i = first; i <= last; ++i) chars[i] = true;
+            }
+            if (!valid || take(']')) break;
+        }
+        if (negate)
+            for (auto& ch : chars) ch = !ch;
+    }
+
+    [[gnu::noinline]] void atom(Offsets& offsets, unsigned depth) {
+        check(!rest.empty() && !View("*+?{").contains(rest.front()));
+        if (take('(')) {
+            offsets = expression(offsets, depth + 1);
+            check(take(')'));
+            return;
+        }
+        if (take('^')) {
+            std::fill(offsets.begin() + 1, offsets.end(), 0);
+            return;
+        }
+        if (take('$')) {
+            std::fill(offsets.begin(), offsets.end() - 1, 0);
+            return;
+        }
+        Characters storage{};
+        const std::span chars(storage);
+        if (take('['))
+            bracket(chars);
+        else if (take('.'))
+            std::ranges::fill(chars, true);
+        else
+            chars[literal()] = true;
+        for (auto i = name.size(); i > 0; --i) {
+            offsets[i] = chars[static_cast<unsigned char>(name[i - 1])] ? offsets[i - 1] : char{0};
+        }
+        offsets[0] = 0;
+    }
+
+    std::size_t count() {
+        const auto digits = rest.substr(0, rest.find_first_not_of("0123456789"));
+        const auto n = json::unsignedInteger<std::size_t>(digits);
+        check(n.has_value());
+        rest.remove_prefix(digits.size());
+        return n.value_or(0);
+    }
+
+    void term(Offsets& offsets, unsigned depth) {
+        const auto begin = rest;
+        auto next = offsets;
+        atom(next, depth);
+        std::size_t low = 1;
+        auto high = View::npos;
+        if (take('{')) {
+            low = count();
+            high = low;
+            if (take(',')) high = rest.starts_with('}') ? View::npos : count();
+            check(take('}') && high >= low);
+        } else if (take('*'))
+            low = 0;
+        else if (take('?')) {
+            low = 0;
+            high = 1;
+        } else if (!take('+')) {
+            offsets.swap(next);
+            return;
+        }
+
+        const auto after = rest;
+        for (std::size_t i = 0; valid && i < high && offsets != next; ++i) {
+            if (i >= low) merge(next, offsets);
+            if (offsets == next) break;
+            offsets = next;
+            if (i + 1 == high) break;
+            rest = begin;
+            atom(next, depth);
+        }
+        rest = after;
+    }
+
+    [[gnu::noinline]] Offsets expression(const Offsets& initial, unsigned depth) {
+        if (depth >= 64) {
+            valid = false;
+            return initial;
+        }
+        Offsets result(initial.size(), 0);
+        for (;;) {
+            auto offsets = initial;
+            while (valid && !rest.empty() && !View(")|").contains(rest.front())) term(offsets, depth);
+            merge(result, offsets);
+            if (!valid || !take('|')) break;
+        }
+        return result;
+    }
+
+    bool search() {
+        const auto result = expression(Offsets(name.size() + 1, 1), 0);
+        check(rest.empty());
+        return result.contains(char{1});
+    }
+};
+
+[[gnu::noinline]] bool matches(View pattern, View name, bool* valid = nullptr) {
+    if (pattern.empty() || pattern == "*") return true;
+    if (pattern.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_|") != View::npos) {
+        Matcher matcher{.rest = pattern, .name = name};
+        const bool found = matcher.search();
+        if (valid) *valid = matcher.valid;
+        return matcher.valid && found;
+    }
+    for (;;) {
+        const auto bar = pattern.find('|');
+        if (pattern.substr(0, bar) == name) return true;
+        if (bar == View::npos) return false;
+        pattern.remove_prefix(bar + 1);
+    }
 }
 
-Handler parseHandler(View data, View event, const std::string& path, const std::string& matcher, View index) {
-    require(field(data, "type") == "command", "Only command hooks are supported");
-    const auto policy = field(data, "onFailure");
-    require(policy.empty() || policy == "block" || policy == "continue", "Invalid onFailure");
-    const auto seconds = number(data, "timeout", 600);
-    require(seconds <= 31'536'000, "Timeout exceeds one year");
-    Handler handler{
-        .event = event,
-        .path = path,
-        .matcher = matcher,
-        .command = field(data, "command"),
-        .status = field(data, "statusMessage"),
-        .id = fingerprint(concat({quote(path), event, index, quote(matcher), data})),
-        .timeout_seconds = std::max(seconds, std::size_t{1}),
-        .limit = number(data, "additionalContextLimit", 2500),
-        .roots = flag(data, "includeWorkspaceRoots"),
-        .async = flag(data, "async"),
-        .fail_closed = policy == "block",
-    };
-    require(!trim(handler.command).empty(), "Empty hook command");
-    require(!handler.async || !handler.fail_closed, "Async hooks cannot block on failure");
-    return handler;
-}
+struct Declaration : Decoder {
+    Handler parseHandler(View data, View event, const std::string& path, const std::string& matcher, View index) {
+        require(field(data, "type") == "command", "Expected a command hook");
+        const auto policy = field(data, "onFailure");
+        require(policy.empty() || policy == "block" || policy == "continue", "Invalid onFailure");
+        const auto seconds = number(data, "timeout", 600);
+        require(seconds <= 31'536'000, "Timeout exceeds one year");
+        Handler handler;
+        auto& action = handler.action;
+        action.event = event;
+        action.command = field(data, "command");
+        action.timeout_seconds = std::max(seconds, std::size_t{1});
+        action.limit = number(data, "additionalContextLimit", 2500);
+        action.async = flag(data, "async");
+        action.fail_closed = policy == "block";
+        require(!trim(action.command).empty(), "Empty hook command");
+        require(!action.async || !action.fail_closed, "Async hooks cannot block on failure");
+        handler.path = path;
+        handler.matcher = matcher;
+        handler.status = field(data, "statusMessage");
+        handler.id = fingerprint(concat({quote(path), event, index, quote(matcher), data}));
+        handler.roots = flag(data, "includeWorkspaceRoots");
+        return handler;
+    }
+};
 
 struct Registry {
     std::vector<Handler> handlers;
@@ -183,61 +367,79 @@ struct Registry {
 
     void load(const std::string& path) {
         const io::File file(path, O_RDONLY | O_NONBLOCK);
-        if (!file) return;
-        try {
-            constexpr auto max_bytes = std::size_t{1024} * 1024;
-            const auto size = file.size().value_or(0);
-            if (size > max_bytes) throw std::runtime_error("Oversized hooks.json");
-            const auto contents = file.readAt(0, static_cast<std::size_t>(size));
-            if (!contents) throw std::runtime_error("Cannot read hooks.json");
-            require(object(trim(*contents)), "Invalid or oversized hooks.json");
-            const auto hooks = member(*contents, "hooks");
-            if (hooks.empty()) return;
-            for (const auto event : {start, prompt, pre, post, stop}) {
-                std::size_t group_index = 0;
-                for (const auto group : array(hooks, event)) {
-                    const auto matcher = event == prompt || event == stop ? std::string{} : field(group, "matcher");
-                    static_cast<void>(matches(matcher, ""));
-                    std::size_t index = 0;
-                    for (const auto data : array(group, "hooks")) {
-                        const auto key = std::to_string(group_index) + ":" + std::to_string(index++);
-                        try {
-                            handlers.push_back(parseHandler(data, event, path, matcher, key));
-                        } catch (const std::exception& error) {
-                            warning += concat({quote(path), " ", event, ": ", error.what(), "\n"});
-                        }
-                    }
-                    ++group_index;
-                }
+        if (file) read(file, path);
+    }
+
+    void loadGroup(Decoder& fields, View group, View event, const std::string& path, std::size_t group_index) {
+        const auto matcher = event == prompt || event == stop ? std::string{} : fields.field(group, "matcher");
+        bool valid = true;
+        static_cast<void>(matches(matcher, "", &valid));
+        fields.require(valid, "Invalid matcher");
+        if (fields.error) return;
+        std::size_t index = 0;
+        for (const auto data : fields.array(group, "hooks")) {
+            const auto key = std::to_string(group_index) + ":" + std::to_string(index++);
+            Declaration declaration;
+            auto handler = declaration.parseHandler(data, event, path, matcher, key);
+            if (declaration.error)
+                warning += concat({quote(path), " ", event, ": ", declaration.error, "\n"});
+            else
+                handlers.push_back(std::move(handler));
+        }
+    }
+
+    [[gnu::noinline]] void read(const io::File& file, const std::string& path) {
+        constexpr auto max_bytes = std::size_t{1024} * 1024;
+        const auto contents = file.readAt(0, std::min<std::size_t>(max_bytes + 1, file.size().value_or(0)));
+        if (!contents || contents->size() > max_bytes || !object(trim(*contents))) {
+            warning += quote(path) + ": Invalid hooks.json or over 1 MiB\n";
+            return;
+        }
+        Decoder fields;
+        const auto hooks = fields.member(*contents, "hooks");
+        if (hooks.empty()) return;
+        for (const auto event : {start, prompt, pre, post, stop}) {
+            std::size_t group_index = 0;
+            for (const auto group : fields.array(hooks, event)) {
+                loadGroup(fields, group, event, path, group_index++);
+                if (fields.error) break;
             }
-        } catch (const std::exception& error) {
-            warning += concat({quote(path), ": ", error.what(), "\n"});
+            if (fields.error) {
+                warning += concat({quote(path), ": ", fields.error, "\n"});
+                break;
+            }
         }
     }
 
     void discover() {
         std::error_code error;
-        auto dir = std::filesystem::current_path(error);
-        const auto home = codexHomeDirectory();
+        cwd = std::filesystem::current_path(error).string();
+        const auto home = codexHomeDirectory().string();
         if (error || home.empty()) return;
-        cwd = dir.string();
-        trust_path = (home / "microcodex-hook-trust").string();
-        load((home / "hooks.json").string());
-        std::vector<std::filesystem::path> layers;
-        while (true) {
-            layers.push_back(dir / ".codex");
-            if (std::filesystem::exists(dir / ".git", error)) break;
-            if (dir == dir.root_path()) {
-                layers.resize(1);
+        trust_path = home + "/microcodex-hook-trust";
+        load(home + "/hooks.json");
+
+        // Walk prefixes of cwd twice to avoid allocating a vector of
+        // ancestor paths. Outside a repository only cwd has a layer.
+        const View path = cwd == "/" ? View{} : View(cwd);
+        auto root = path.size();
+        while (access(concat({path.substr(0, root), "/.git"}).c_str(), F_OK) != 0) {
+            if (root == 0) {
+                root = path.size();
                 break;
             }
-            dir = dir.parent_path();
+            root = path.rfind('/', root - 1);
         }
-        std::ranges::reverse(layers);
-        for (const auto& layer : layers) {
-            if (layer != home) load((layer / "hooks.json").string());
+        for (auto end = root;;) {
+            const auto layer = concat({path.substr(0, end), "/.codex"});
+            if (layer != home) load(layer + "/hooks.json");
+            if (end == path.size()) break;
+            end = std::min(path.find('/', end + 1), path.size());
         }
-        if (handlers.empty()) return;
+        if (!handlers.empty()) readTrust();
+    }
+
+    [[gnu::noinline]] void readTrust() {
         io::LineReader trust(trust_path);
         std::string line;
         while (trust.getline(line)) {
@@ -251,14 +453,21 @@ struct Registry {
         }
     }
 
-    [[nodiscard]] std::string list() const {
+    [[nodiscard]] [[gnu::noinline]] std::string list() const {
         std::string result = warning;
         for (const auto& handler : handlers) {
             View status = handler.disabled ? "disabled" : "review";
             if (handler.trusted) status = "trusted";
-            result += concat({handler.event, " ", quote(handler.matcher), " [", status, "] ", quote(handler.path), "\n",
-                              quote(handler.command), "\n/hooks ", handler.trusted ? "disable " : "trust ",
-                              View(handler.id).substr(0, 12), "\n"});
+            result += handler.action.event;
+            result += ' ';
+            json::appendJsonString(result, handler.matcher);
+            result += concat({" [", status, "] "});
+            json::appendJsonString(result, handler.path);
+            result += '\n';
+            json::appendJsonString(result, handler.action.command);
+            result += handler.trusted ? "\n/hooks disable " : "\n/hooks trust ";
+            result += View(handler.id).substr(0, 12);
+            result += '\n';
         }
         if (result.empty()) return "No command hooks found.";
         return result;
@@ -272,15 +481,15 @@ void notice(const HookTurn& turn, View text) {
     }
 }
 
-std::string toolName(const std::string& name) {
+View toolName(View name) {
     if (name == "bash") return "Bash";
     if (name == "agent") return "spawn_agent";
     return name;
 }
 
 bool selects(const Handler& handler, const HookEvent& event) {
-    if (!handler.trusted || handler.event != event.name) return false;
-    if (!event.tool) return handler.matcher.empty() || matches(handler.matcher, std::string(event.text));
+    if (!handler.trusted || handler.action.event != event.name) return false;
+    if (!event.tool) return handler.matcher.empty() || matches(handler.matcher, event.text);
     const auto& name = event.tool->name;
     if (matches(handler.matcher, name) || matches(handler.matcher, toolName(name))) return true;
     if ((name == "edit" || name == "write") && matches(handler.matcher, "apply_patch")) return true;
@@ -289,43 +498,69 @@ bool selects(const Handler& handler, const HookEvent& event) {
     return matches(handler.matcher, alias);
 }
 
-std::string toolResponse(const HookEvent& event) {
+[[gnu::noinline]] void property(std::string& text, const char* key, View value) {
+    if (text.size() > 1) text += ',';
+    json::appendJsonString(text, key);
+    text += ':';
+    json::appendJsonString(text, value);
+}
+
+void toolResponse(std::string& text, const HookEvent& event) {
     if (event.tool->name == "bash" && object(event.output)) {
         const auto out = json::requiredJsonString(event.output, "stdout");
         const auto err = json::requiredJsonString(event.output, "stderr");
-        if (out && err) return quote(*out + *err);
+        if (out && err) {
+            property(text, "tool_response", *out + *err);
+            return;
+        }
     }
-    return quote(event.output);
+    property(text, "tool_response", event.output);
 }
 
 std::string payload(const HookTurn& turn, const HookEvent& event, View cwd, bool roots) {
-    std::string text =
-        concat({R"({"hook_event_name":)", quote(event.name), R"(,"session_id":)", quote(turn.session),
-                R"(,"transcript_path":)", turn.transcript.empty() ? "null" : quote(turn.transcript), R"(,"cwd":)",
-                quote(cwd), R"(,"model":)", quote(turn.model), R"(,"permission_mode":"bypassPermissions")"});
-    if (event.name == start) {
-        text += R"(,"source":)" + quote(event.text);
-    } else {
-        text += R"(,"turn_id":)" + quote(turn.turn);
-    }
-    if (event.name == prompt) text += R"(,"prompt":)" + quote(event.text);
+    std::string text = "{";
+    property(text, "hook_event_name", event.name);
+    property(text, "session_id", turn.session);
+    if (turn.transcript.empty())
+        text += R"(,"transcript_path":null)";
+    else
+        property(text, "transcript_path", turn.transcript);
+    property(text, "cwd", cwd);
+    property(text, "model", turn.model);
+    property(text, "permission_mode", "bypassPermissions");
+    if (event.name == start)
+        property(text, "source", event.text);
+    else
+        property(text, "turn_id", turn.turn);
+    if (event.name == prompt) property(text, "prompt", event.text);
     if (event.tool) {
         const auto& call = *event.tool;
         const auto args = trim(call.arguments);
-        text += concat({R"(,"tool_name":)", quote(toolName(call.name)), R"(,"tool_use_id":)", quote(call.call_id),
-                        R"(,"tool_input":)", object(args) ? args : "null"});
-        if (event.name == post) text += R"(,"tool_response":)" + toolResponse(event);
+        property(text, "tool_name", toolName(call.name));
+        property(text, "tool_use_id", call.call_id);
+        text += R"(,"tool_input":)";
+        text += object(args) ? args : "null";
+        if (event.name == post) toolResponse(text, event);
     }
     if (event.name == stop) {
-        text += concat({R"(,"stop_hook_active":)", event.stop_active ? "true" : "false",
-                        R"(,"last_assistant_message":)", event.text.empty() ? "null" : quote(event.text)});
+        text += R"(,"stop_hook_active":)";
+        text += event.stop_active ? "true" : "false";
+        if (event.text.empty())
+            text += R"(,"last_assistant_message":null)";
+        else
+            property(text, "last_assistant_message", event.text);
     }
-    if (roots && (event.tool || event.name == stop)) text += R"(,"workspace_roots":[)" + quote(cwd) + "]";
-    return text + "}";
+    if (roots && (event.tool || event.name == stop)) {
+        text += R"(,"workspace_roots":[)";
+        json::appendJsonString(text, cwd);
+        text += ']';
+    }
+    text += '}';
+    return text;
 }
 
-std::string spill(std::string text, std::size_t limit) {
-    if (limit == 0 || (text.size() + 3) / 4 <= limit) return text;
+void spill(std::string& text, std::size_t limit) {
+    if (limit == 0 || (text.size() + 3) / 4 <= limit) return;
     std::error_code error;
     auto path = (std::filesystem::temp_directory_path(error) / "microcodex-hook.XXXXXX").string();
     const int fd = error ? -1 : mkstemp(path.data());
@@ -337,7 +572,6 @@ std::string spill(std::string text, std::size_t limit) {
     while (left != 0 && (static_cast<unsigned char>(text[left]) & 0xc0) == 0x80) --left;
     while (right < text.size() && (static_cast<unsigned char>(text[right]) & 0xc0) == 0x80) ++right;
     text.replace(left, right - left, saved ? "\n[Full hook output: " + path + "]\n" : "\n[Hook output truncated]\n");
-    return text;
 }
 
 struct Outcome {
@@ -347,94 +581,103 @@ struct Outcome {
     std::chrono::steady_clock::time_point finished;
 };
 
-void parsePre(View data, HookDecision& decision, View specific) {
-    const auto permission = field(specific, "permissionDecision");
-    const auto reason = field(specific, "permissionDecisionReason");
-    const auto updated = member(specific, "updatedInput");
-    if (permission.empty() && reason.empty() && updated.empty()) {
-        const auto legacy = field(data, "decision");
-        const auto feedback = field(data, "reason");
-        if (legacy.empty() && feedback.empty()) return;
-        require(legacy == "block" && !trim(feedback).empty(), "Invalid PreToolUse decision");
-        decision.block = trim(feedback);
-    } else if (permission == "deny" && updated.empty() && !trim(reason).empty()) {
-        decision.block = trim(reason);
-    } else {
-        require(permission == "allow" && object(updated), "Expected deny with a reason or allow with updatedInput");
-        decision.updated_input = updated;
-    }
-}
-
-void parseOutput(Outcome& result, const Handler& handler, View data) {
-    const auto event = handler.event;
-    if (data.empty()) return;
-    if (!data.starts_with('{') && !data.starts_with('[')) {
-        require(event != stop, "Invalid stop hook JSON");
-        if (event == start || event == prompt) result.context = data;
-        return;
-    }
-    require(object(data), "Invalid hook JSON");
-    result.message = field(data, "systemMessage");
-    auto specific = member(data, "hookSpecificOutput");
-    if (specific.empty() || specific == "null")
-        specific = "{}";
-    else
-        require(event != stop && field(specific, "hookEventName") == event, "Incorrect hookEventName");
-    const auto keep_going = flag(data, "continue", true);
-    const auto suppress = flag(data, "suppressOutput");
-    const auto stop_reason = field(data, "stopReason");
-    const auto decision = field(data, "decision");
-    const auto reason = field(data, "reason");
-    auto& effect = result.decision;
-    if (event == pre) {
-        require(keep_going && !suppress && stop_reason.empty(), "Unsupported PreToolUse control");
-        parsePre(data, effect, specific);
-    } else if (!keep_going) {
-        effect.stop = true;
-        effect.block = stop_reason.empty() ? std::string(event) + " hook stopped execution" : stop_reason;
-        if (event == post && !trim(reason).empty()) effect.block = reason;
-    } else if (!decision.empty()) {
-        require(event != start && decision == "block" && !trim(reason).empty(), "Expected block with a reason");
-        effect.block = trim(reason);
-    }
-    if (event == post) {
-        require(!suppress && member(specific, "updatedMCPToolOutput").empty() &&
-                    (!keep_going || !decision.empty() || reason.empty()),
-                "Unsupported PostToolUse control");
-    }
-    result.context = field(specific, "additionalContext");
-}
-
-Outcome execute(const Handler& handler, View input, const std::stop_token token) {
-    Outcome result;
-    try {
-        const auto command = runHookCommand(handler.command, input, handler.timeout_seconds, token);
-        result.finished = std::chrono::steady_clock::now();
-        if (!command) throw std::runtime_error(command.error());
-        if (command->error_code == 0) {
-            parseOutput(result, handler, trim(command->output));
-        } else if (command->error_code == 2 && handler.event != start && !trim(command->errors).empty()) {
-            result.decision.block = trim(command->errors);
+struct Output : Decoder {
+    void parsePre(View data, HookDecision& decision, View specific) {
+        const auto permission = field(specific, "permissionDecision");
+        const auto reason = field(specific, "permissionDecisionReason");
+        const auto updated = member(specific, "updatedInput");
+        if (permission.empty() && reason.empty() && updated.empty()) {
+            const auto legacy = field(data, "decision");
+            const auto feedback = field(data, "reason");
+            if (legacy.empty() && feedback.empty()) return;
+            require(legacy == "block" && !trim(feedback).empty(), "Invalid PreToolUse decision");
+            decision.block = trim(feedback);
+        } else if (permission == "deny" && updated.empty() && !trim(reason).empty()) {
+            decision.block = trim(reason);
         } else {
-            throw std::runtime_error("exit code " + std::to_string(command->error_code));
+            require(permission == "allow" && object(updated), "Expected deny + reason or allow + updatedInput");
+            decision.updated_input = updated;
         }
-    } catch (const std::exception& error) {
-        result = {.message = concat({handler.event, " hook failed: ", error.what()})};
+    }
+
+    void parseOutput(Outcome& result, const Command& handler, View data) {
+        const auto event = handler.event;
+        if (data.empty()) return;
+        if (!data.starts_with('{') && !data.starts_with('[')) {
+            require(event != stop, "Invalid hook JSON");
+            if (event == start || event == prompt) result.context = data;
+            return;
+        }
+        require(object(data), "Invalid hook JSON");
+        result.message = field(data, "systemMessage");
+        auto specific = member(data, "hookSpecificOutput");
+        if (specific.empty() || specific == "null")
+            specific = "{}";
+        else
+            require(event != stop && field(specific, "hookEventName") == event, "Incorrect hookEventName");
+        const auto keep_going = flag(data, "continue", true);
+        const auto suppress = flag(data, "suppressOutput");
+        const auto stop_reason = field(data, "stopReason");
+        const auto decision = field(data, "decision");
+        const auto reason = field(data, "reason");
+        auto& effect = result.decision;
+        if (event == pre) {
+            require(keep_going && !suppress && stop_reason.empty(), "Unsupported hook control");
+            parsePre(data, effect, specific);
+        } else if (!keep_going) {
+            effect.stop = true;
+            effect.block = stop_reason.empty() ? std::string(event) + " hook stopped execution" : stop_reason;
+            if (event == post && !trim(reason).empty()) effect.block = reason;
+        } else if (!decision.empty()) {
+            require(event != start && decision == "block" && !trim(reason).empty(), "Expected block + reason");
+            effect.block = trim(reason);
+        }
+        if (event == post) {
+            require(!suppress && member(specific, "updatedMCPToolOutput").empty() &&
+                        (!keep_going || !decision.empty() || reason.empty()),
+                    "Unsupported hook control");
+        }
+        result.context = field(specific, "additionalContext");
+    }
+};
+
+[[gnu::noinline]] void execute(Outcome& result, const Command& handler, View input, const std::stop_token token) {
+    const auto command = runHookCommand(handler.command, input, handler.timeout_seconds, token);
+    result.finished = std::chrono::steady_clock::now();
+    std::string failure;
+    if (!command)
+        failure = command.error();
+    else if (command->error_code == 0) {
+        Output fields;
+        fields.parseOutput(result, handler, trim(command->output));
+        if (fields.error) failure = fields.error;
+    } else if (command->error_code == 2 && handler.event != start && !trim(command->errors).empty()) {
+        result.decision.block = trim(command->errors);
+    } else {
+        failure = "exit code " + std::to_string(command->error_code);
+    }
+    if (!failure.empty()) {
+        result.message = concat({handler.event, " hook failed: ", failure});
+        result.decision = {};
+        result.context.clear();
         if (handler.fail_closed) result.decision.block = result.message;
     }
-    if (handler.async) result.decision = {};
-    if (!result.context.empty()) result.context = spill(std::move(result.context), handler.limit);
-    return result;
+    spill(result.context, handler.limit);
 }
+
+struct ReviewHooks {
+    std::string arguments;
+    std::expected<std::string, std::string> operator()(CodexApi& api) const { return api.reviewHooks(arguments); }
+};
 
 struct Job {
     Outcome output;
     std::atomic<bool> done = false;
     std::jthread worker;
 
-    Job(const Handler& handler, std::string input, const std::stop_token token)
+    Job(const Command& handler, std::string input, const std::stop_token token)
         : worker([this, handler, input = std::move(input), token](const std::stop_token cancel) {
-              output = execute(handler, input, handler.async ? cancel : token);
+              execute(output, handler, input, handler.async ? cancel : token);
               done = true;
           }) {}
 };
@@ -447,12 +690,14 @@ struct Hooks::State {
     std::vector<std::string> pending;
     bool warned = false;
 
-    void accept(const HookTurn& turn, Outcome& outcome) {
+    [[gnu::noinline]] void accept(const HookTurn& turn, Outcome& outcome) {
         notice(turn, outcome.message);
         if (!outcome.context.empty()) pending.push_back(std::move(outcome.context));
     }
 
-    void collect(const HookTurn& turn) {
+    [[gnu::noinline]] HookDecision dispatch(const HookTurn& turn, const HookEvent& event);
+
+    [[gnu::noinline]] void collect(const HookTurn& turn) {
         std::erase_if(background, [&](auto& job) {
             if (!job->done) return false;
             accept(turn, job->output);
@@ -461,7 +706,52 @@ struct Hooks::State {
     }
 };
 
+[[gnu::noinline]] HookTurn CodexApi::hookTurn(const std::string_view id, const std::stop_token& token) const {
+    return {
+        .session = session_id_,
+        .turn = id,
+        .model = config_.model,
+        .transcript = conversation_file_ ? std::string_view(conversation_file_->path().native()) : std::string_view{},
+        .events = events_,
+        .token = token};
+}
+
+[[gnu::noinline]] std::expected<std::string, std::string> CodexApi::reviewHooks(const std::string_view arguments) {
+    const std::lock_guard lock(turn_mutex_);
+    if (turn_running_) return std::unexpected("Cannot review hooks during a turn");
+    return hooks_.review(arguments);
+}
+
+[[gnu::noinline]] std::string Hooks::checkSubmission(const HookTurn& turn, std::string_view& source,
+                                                     const std::string_view message) {
+    // Defer SessionStart until the worker has a cancellation token. Never
+    // invoke user commands or emit callbacks under the conversation lock.
+    HookDecision decision;
+    if (!source.empty()) {
+        decision = run(turn, {.name = "SessionStart", .text = std::exchange(source, {})});
+    }
+    if (decision.block.empty()) decision = run(turn, {.name = "UserPromptSubmit", .text = message});
+    return std::move(decision.block);
+}
+
+[[gnu::noinline]] bool Hooks::continueAfterStop(const HookTurn& turn, const std::string_view message, const bool active,
+                                                std::vector<std::string>& items) {
+    auto decision = run(turn, {.name = "Stop", .text = message, .stop_active = active});
+    if (turn.token.stop_requested() || decision.stop || decision.block.empty()) return false;
+    notice(turn, decision.block);
+    items.push_back(userMessageItem(decision.block));
+    return true;
+}
+
+[[gnu::noinline]] UpdateApi Hooks::command(const std::string_view arguments) {
+    return UpdateApi{ReviewHooks{.arguments = std::string(arguments)}};
+}
+
 Hooks::Hooks() : state_(std::make_unique<State>()) { state_->registry.discover(); }
+bool Hooks::configured() const {
+    return !state_->registry.handlers.empty() || !state_->registry.warning.empty() || !state_->pending.empty() ||
+           !state_->background.empty();
+}
 Hooks::~Hooks() { reset(); }
 
 void Hooks::reset() {
@@ -470,10 +760,11 @@ void Hooks::reset() {
     state_->pending.clear();
 }
 
-std::expected<std::string, std::string> Hooks::review(View arguments) {
+[[gnu::noinline]] std::expected<std::string, std::string> Hooks::review(View arguments) {
     auto& registry = state_->registry;
     if (arguments.empty()) {
-        registry = {};
+        registry.handlers.clear();
+        registry.warning.clear();
         registry.discover();
         return registry.list();
     }
@@ -488,34 +779,39 @@ std::expected<std::string, std::string> Hooks::review(View arguments) {
             }
             handler.trusted = trust;
             handler.disabled = !trust;
-            return concat({handler.event, trust ? " hook trusted" : " hook disabled"});
+            return concat({handler.action.event, trust ? " hook trusted" : " hook disabled"});
         }
     }
-    return std::unexpected("Run /hooks to review commands, then /hooks trust <id> or /hooks disable <id>");
+    return std::unexpected("Use /hooks [trust|disable ID]");
 }
 
-HookDecision Hooks::run(const HookTurn& turn, const HookEvent& event) {
-    auto& registry = state_->registry;
+[[gnu::noinline]] HookDecision Hooks::run(const HookTurn& turn, const HookEvent& event) {
+    if (turn.token.stop_requested() || (state_->registry.handlers.empty() && state_->registry.warning.empty()))
+        return {};
+    return state_->dispatch(turn, event);
+}
+
+HookDecision Hooks::State::dispatch(const HookTurn& turn, const HookEvent& event) {
     HookDecision decision;
-    if (turn.token.stop_requested() || (registry.handlers.empty() && registry.warning.empty())) return decision;
-    if (!state_->warned) {
-        state_->warned = true;
+    if (!warned) {
+        warned = true;
         notice(turn, registry.warning);
         if (std::ranges::any_of(registry.handlers, [](const auto& h) { return !h.trusted && !h.disabled; })) {
             notice(turn, "Untrusted hooks skipped. Review with /hooks.");
         }
     }
-    state_->collect(turn);
+    collect(turn);
     std::vector<std::unique_ptr<Job>> jobs;
     for (const auto& handler : registry.handlers) {
         if (!selects(handler, event)) continue;
         notice(turn, handler.status);
-        if (handler.async && state_->background.size() >= 8) {
+        if (handler.action.async && background.size() >= 8) {
             notice(turn, "Async hook limit reached");
             continue;
         }
-        auto& queue = handler.async ? state_->background : jobs;
-        queue.push_back(std::make_unique<Job>(handler, payload(turn, event, registry.cwd, handler.roots), turn.token));
+        auto& queue = handler.action.async ? background : jobs;
+        queue.push_back(
+            std::make_unique<Job>(handler.action, payload(turn, event, registry.cwd, handler.roots), turn.token));
     }
 
     // Present results in declaration order. A denial wins over all
@@ -524,7 +820,7 @@ HookDecision Hooks::run(const HookTurn& turn, const HookEvent& event) {
     for (auto& job : jobs) {
         job->worker.join();
         auto& outcome = job->output;
-        state_->accept(turn, outcome);
+        accept(turn, outcome);
         auto& effect = outcome.decision;
         decision.stop |= effect.stop;
         if (!effect.block.empty()) {
@@ -540,7 +836,7 @@ HookDecision Hooks::run(const HookTurn& turn, const HookEvent& event) {
     return decision;
 }
 
-void Hooks::appendContext(const HookTurn& turn, std::vector<std::string>& items) {
+[[gnu::noinline]] void Hooks::appendContext(const HookTurn& turn, std::vector<std::string>& items) {
     state_->collect(turn);
     for (const auto& context : state_->pending) {
         items.push_back(concat({R"({"type":"message","role":"developer","content":[{"type":"input_text","text":)",

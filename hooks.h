@@ -15,13 +15,15 @@
 
 namespace microcodex {
 
+struct UpdateApi;
+
 struct HookTurn {
     std::string_view session;
     std::string_view turn;
     std::string_view model;
-    std::string transcript;
+    std::string_view transcript;
     CodexEventEmitter* events;
-    std::stop_token token;
+    const std::stop_token& token;
 };
 
 struct HookEvent {
@@ -49,6 +51,12 @@ public:
     Hooks& operator=(const Hooks&) = delete;
     Hooks(Hooks&&) = delete;
     Hooks& operator=(Hooks&&) = delete;
+
+    [[nodiscard]] bool configured() const;
+    static UpdateApi command(std::string_view arguments);
+    std::string checkSubmission(const HookTurn& turn, std::string_view& source, std::string_view message);
+    bool continueAfterStop(const HookTurn& turn, std::string_view message, bool active,
+                           std::vector<std::string>& items);
 
     std::expected<std::string, std::string> review(std::string_view arguments);
     HookDecision run(const HookTurn& turn, const HookEvent& event);

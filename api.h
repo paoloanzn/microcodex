@@ -211,7 +211,7 @@ private:
                                                              std::string_view final_item = {}) const;
     // The history's size estimate, including the user instructions message.
     [[nodiscard]] std::size_t estimatedContextTokens() const;
-    HookTurn hookTurn(std::string_view id, std::stop_token token) const;
+    HookTurn hookTurn(std::string_view id, const std::stop_token& token) const;
     void emitEvent(const CodexEvent& event) const noexcept;
 
     CodexApiConfig config_;

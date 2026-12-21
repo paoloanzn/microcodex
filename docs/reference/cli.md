@@ -426,7 +426,8 @@ also have `turn_id`.
 
 An omitted matcher, an empty string or `*` matches everything. Simple names
 and alternatives such as `Write|Edit` match exactly. Other patterns use
-POSIX extended regular expressions. The tool names are MicroCodex's own,
+extended regular expression syntax on ASCII names, with up to 63 nested
+groups. The tool names are MicroCodex's own,
 except `bash` appears as `Bash` and `agent` as `spawn_agent`. Matchers also
 accept native names, capitalized aliases and `apply_patch` for writes and
 edits. Prompt and stop hooks ignore matchers.

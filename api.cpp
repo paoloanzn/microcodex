@@ -453,37 +453,6 @@ std::expected<void, std::string> CodexApi::compactConversation() {
     return result;
 }
 
-HookTurn CodexApi::hookTurn(const std::string_view id, const std::stop_token token) const {
-    return {.session = session_id_,
-            .turn = id,
-            .model = config_.model,
-            .transcript = conversation_file_ ? conversation_file_->path().string() : std::string{},
-            .events = events_,
-            .token = token};
-}
-
-std::expected<std::string, std::string> CodexApi::reviewHooks(const std::string_view arguments) {
-    const std::lock_guard lock(turn_mutex_);
-    if (turn_running_) return std::unexpected("Cannot review hooks during a turn");
-    return hooks_.review(arguments);
-}
-
-namespace {
-
-std::string checkSubmission(Hooks& hooks, const HookTurn& turn, std::string_view& source,
-                            const std::string_view message) {
-    // Defer SessionStart until the worker has a cancellation token. Never
-    // invoke user commands or emit callbacks under the conversation lock.
-    HookDecision decision;
-    if (!source.empty()) {
-        decision = hooks.run(turn, {.name = "SessionStart", .text = std::exchange(source, {})});
-    }
-    if (decision.block.empty()) decision = hooks.run(turn, {.name = "UserPromptSubmit", .text = message});
-    return std::move(decision.block);
-}
-
-}  // namespace
-
 std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std::string_view message) {
     if (message.empty()) {
         return std::unexpected("User message cannot be empty");
@@ -497,7 +466,9 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
     const std::string turn_id = makeUuid();
 
     const auto turn = hookTurn(turn_id, *stop);
-    auto reason = checkSubmission(hooks_, turn, session_source_, message);
+    std::string reason;
+    if (hooks_.configured()) reason = hooks_.checkSubmission(turn, session_source_, message);
+    session_source_ = {};
     if (stop->stop_requested()) reason = interrupted_message;
     if (!reason.empty()) {
         emitEvent({.type = stop->stop_requested() ? CodexEventType::TurnInterrupted : CodexEventType::Error,
@@ -852,18 +823,6 @@ std::expected<void, std::string> executeBatch(const CodexApiConfig& config, Hook
     return {};
 }
 
-bool continueAfterStop(Hooks& hooks, const HookTurn& turn, const std::string_view message, const bool active,
-                       std::vector<std::string>& items) {
-    auto decision = hooks.run(turn, {.name = "Stop", .text = message, .stop_active = active});
-    if (turn.token.stop_requested() || decision.stop || decision.block.empty()) return false;
-    if (turn.events) {
-        turn.events->emit(
-            {.type = CodexEventType::HookMessage, .turn_id = std::string(turn.turn), .text = decision.block});
-    }
-    items.push_back(userMessageItem(decision.block));
-    return true;
-}
-
 // A blocked Stop and a batch of tool calls both need another model
 // request. Count them together so a hook cannot create an unbounded turn.
 struct TurnRounds {
@@ -873,7 +832,7 @@ struct TurnRounds {
     std::expected<bool, std::string> advance(const CodexApiConfig& config, Hooks& hooks, const HookTurn& turn,
                                              CodexApiResponse& response, std::vector<std::string>& items) {
         if (response.tool_calls.empty()) {
-            if (!continueAfterStop(hooks, turn, response.text, stop_active, items)) return false;
+            if (!hooks.configured() || !hooks.continueAfterStop(turn, response.text, stop_active, items)) return false;
             stop_active = true;
         }
         if (++used > config.maximum_tool_rounds) {
@@ -903,7 +862,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(
             return std::unexpected(std::string(interrupted_message));
         }
 
-        hooks_.appendContext(turn, input_items_);
+        if (hooks_.configured()) hooks_.appendContext(turn, input_items_);
         auto response = request(stop_token, turn_id);
         if (!response && !retried_context_limit && isContextLimitError(response.error())) {
             auto compacted = compactContext(stop_token, turn_start, true);
@@ -1021,6 +980,7 @@ std::expected<void, std::string> CodexApi::compactContext(const std::stop_token 
     compaction_generation_ = prepared->checkpoint.generation;
     reported_input_tokens_ = 0;
     turn_state_.clear();
+    if (!hooks_.configured()) return {};
     const auto decision = hooks_.run(hookTurn({}, stop_token), {.name = "SessionStart", .text = "compact"});
     if (!decision.block.empty()) return std::unexpected(decision.block);
     return {};

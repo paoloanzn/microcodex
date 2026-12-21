@@ -231,8 +231,9 @@ std::vector<CodexToolOutput> collectOutputs(const std::span<ToolTask> tasks, Too
     return outputs;
 }
 
-void prepareCalls(const std::span<CodexToolCall> calls, Hooks& hooks, const HookTurn& turn,
-                  const std::span<Completion> slots) {
+// Keep the optional policy checks together, outside the tool worker loop.
+[[gnu::noinline]] void prepareCalls(const std::span<CodexToolCall> calls, Hooks& hooks, const HookTurn& turn,
+                                    const std::span<Completion> slots) {
     // Resolve each policy before starting any tool deadlines. Denials
     // occupy a normal result slot so call IDs always stay paired.
     for (std::size_t index = 0; index < calls.size(); ++index) {
@@ -248,20 +249,32 @@ void prepareCalls(const std::span<CodexToolCall> calls, Hooks& hooks, const Hook
     }
 }
 
+[[gnu::noinline]] void finishCalls(const std::span<const CodexToolCall> calls, Hooks& hooks, const HookTurn& turn,
+                                   const std::span<const ToolTask> tasks, const std::span<CodexToolOutput> outputs) {
+    // ToolFinished reports what happened on disk. PostToolUse can
+    // independently withhold that result from the next model request.
+    for (std::size_t index = 0; index < calls.size(); ++index) {
+        if (!tasks[index].succeeded) continue;
+        auto& result = outputs[index].output;
+        auto decision = hooks.run(turn, {.name = "PostToolUse", .tool = &calls[index], .output = result});
+        if (!decision.block.empty()) result = std::move(decision.block);
+    }
+}
+
 }  // namespace
 
 std::expected<std::vector<CodexToolOutput>, std::string> ToolBatch::run(const std::span<CodexToolCall> calls,
                                                                         Hooks& hooks, const HookTurn& turn) const {
     auto* events = turn.events;
     const auto turn_id = turn.turn;
-    const auto stop_token = turn.token;
+    const auto& stop_token = turn.token;
     auto valid = validateToolCalls(calls, maximum_parallel_calls);
     if (!valid) return std::unexpected(valid.error());
 
     const auto progress = std::make_shared<ToolBatchProgress>();
     progress->slots.resize(calls.size());
     std::vector<ToolTask> tasks(calls.size());
-    prepareCalls(calls, hooks, turn, progress->slots);
+    if (hooks.configured()) prepareCalls(calls, hooks, turn, progress->slots);
     try {
         for (std::size_t index = 0; index < calls.size(); ++index) {
             const CodexToolCall& call = calls[index];
@@ -293,14 +306,7 @@ std::expected<std::vector<CodexToolOutput>, std::string> ToolBatch::run(const st
         for (auto& task : tasks) task.stop.request_stop();
     });
     auto outputs = collectOutputs(tasks, *progress, calls, events, turn_id);
-    // ToolFinished reports what happened on disk. PostToolUse can
-    // independently withhold that result from the next model request.
-    for (std::size_t index = 0; index < calls.size(); ++index) {
-        if (!tasks[index].succeeded) continue;
-        auto& result = outputs[index].output;
-        auto decision = hooks.run(turn, {.name = "PostToolUse", .tool = &calls[index], .output = result});
-        if (!decision.block.empty()) result = std::move(decision.block);
-    }
+    if (hooks.configured()) finishCalls(calls, hooks, turn, tasks, outputs);
     return outputs;
 }
 
