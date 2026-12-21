@@ -52,15 +52,14 @@ PTY.spawn("microcodex") do |reader, writer, pid|
   end
   wait.call { output.include?("\e[?2004h") }
   writer.write("/hooks\r")
-  if ARGV.first == "prompt"
-    wait.call { output.include?("Received") }
-    writer.write("/quit\r")
-    _, status = Timeout.timeout(5) { Process.wait2(pid) }
-    exit(status.exitstatus || 1)
-  end
   ids = -> { output.scan(%r{/hooks trust ([a-f0-9]{12})}).flatten.uniq }
   action, expected = ARGV
-  wait.call { ids.call.size == Integer(expected) }
+  if action == "prompt"
+    wait.call { output.include?("Received") }
+    abort unless ids.call.empty?
+  else
+    wait.call { ids.call.size == Integer(expected) }
+  end
   # Termbox redraws earlier notices as the transcript scrolls. Synchronize
   # on each saved decision, while continuously draining the terminal.
   drain = Thread.new do

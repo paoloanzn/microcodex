@@ -100,12 +100,12 @@ bool outputPipe(PipeDescriptors& descriptors, bool hook) {
 #endif
 }
 
-template <bool hook = false>
+template <bool Hook = false>
 void createPipes(PipeDescriptors& stdout_pipe, PipeDescriptors& stderr_pipe) {
-    if (!outputPipe(stdout_pipe, hook)) {
+    if (!outputPipe(stdout_pipe, Hook)) {
         throw std::runtime_error(systemError("pipe failed", errno));
     }
-    if (!outputPipe(stderr_pipe, hook)) {
+    if (!outputPipe(stderr_pipe, Hook)) {
         const int error_number = errno;
         closeDescriptor(stdout_pipe[0]);
         closeDescriptor(stdout_pipe[1]);

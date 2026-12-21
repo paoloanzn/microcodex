@@ -767,6 +767,27 @@ struct Hooks::State {
         }
         const auto home = codexHomeDirectory().string();
         if (home.empty()) return;
+        const auto home_file = concat({home, "/hooks.json"});
+        const auto depth = gitRootDepth().value_or(0);
+        // The common case needs only existence checks. Avoid opening files
+        // or materializing an absolute working directory until a layer exists.
+        if (!state && !hasFiles(home_file, depth)) return;
+        loadLayers(state, home, depth, home_file);
+    }
+
+    static bool hasFiles(const std::string& home_file, std::size_t depth) {
+        if (::access(home_file.c_str(), F_OK) == 0) return true;
+        std::string path = ".codex/hooks.json";
+        for (;;) {
+            if (::access(path.c_str(), F_OK) == 0) return true;
+            if (depth == 0) return false;
+            --depth;
+            path.insert(0, "../");
+        }
+    }
+
+    [[gnu::cold]] static void loadLayers(std::unique_ptr<State>& state, View home, std::size_t depth,
+                                         const std::string& home_file) {
         std::error_code error;
         const auto cwd = std::filesystem::current_path(error).string();
         if (error) return;
@@ -776,15 +797,14 @@ struct Hooks::State {
             if (!state) state = std::make_unique<State>();
             state->registry.read(file, path);
         };
-        load(concat({home, "/hooks.json"}));
+        load(home_file);
         // Project layers run from the Git root down to cwd.
         const View path = View(cwd) == "/" ? View{} : View(cwd);
         auto root = path.size();
-        for (auto levels = gitRootDepth().value_or(0); levels > 0 && root > 0; --levels)
-            root = path.rfind('/', root - 1);
+        for (auto levels = depth; levels > 0 && root > 0; --levels) root = path.rfind('/', root - 1);
         for (auto end = root;;) {
             const auto layer = concat({path.substr(0, end), "/.codex"});
-            if (View(layer) != View(home)) load(concat({layer, "/hooks.json"}));
+            if (View(layer) != home) load(concat({layer, "/hooks.json"}));
             if (end == path.size()) break;
             end = std::min(path.find('/', end + 1), path.size());
         }
