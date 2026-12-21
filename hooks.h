@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <expected>
 #include <memory>
 #include <stop_token>
@@ -28,7 +29,7 @@ struct HookTurn {
     static void cancel(std::stop_source& source);
 };
 
-enum class HookKind { SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop };
+enum class HookKind : std::uint8_t { SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop };
 
 struct HookEvent {
     HookKind name;

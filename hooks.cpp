@@ -59,7 +59,7 @@ constexpr auto stop = HookKind::Stop;
 [[gnu::noinline]] const char* label(HookKind event) {
     static constexpr auto names =
         std::to_array<const char*>({"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"});
-    return names[static_cast<std::size_t>(event)];
+    return std::span(names)[static_cast<std::size_t>(event)];
 }
 
 [[gnu::noinline]] View trim(View text) {
@@ -103,13 +103,17 @@ struct Decoder {
         return target.c_str();
     }
 
-    // Decode one of a small number of known control words.
-    [[gnu::noinline]] int choice(View data, const char* key, const char* yes, const char* no = "") {
+    // Map the two possible control words to +1 and -1. Zero means absent.
+    struct Choices {
+        const char* positive;
+        const char* negative = "";
+    };
+    [[gnu::noinline]] int choice(View data, const char* key, Choices words) {
         std::string storage;
         const char* word = field(storage, data, key);
         if (*word == '\0') return 0;
-        if (std::strcmp(word, yes) == 0) return 1;
-        if (std::strcmp(word, no) == 0) return -1;
+        if (std::strcmp(word, words.positive) == 0) return 1;
+        if (std::strcmp(word, words.negative) == 0) return -1;
         error = key;
         return 0;
     }
@@ -155,7 +159,7 @@ struct Decoder {
 
 // Only this part of a declaration has to outlive a registry reload.
 struct Command {
-    HookKind event;
+    HookKind event{};
     std::string command;
     std::size_t timeout_seconds = 0;
     std::size_t limit = 0;
@@ -381,8 +385,8 @@ struct Registry {
         action.limit = fields.number(data, "additionalContextLimit", 2500);
         action.async = fields.flag(data, "async");
         handler.roots = fields.flag(data, "includeWorkspaceRoots");
-        action.fail_closed = fields.choice(data, "onFailure", "block", "continue") == 1;
-        fields.require(fields.choice(data, "type", "command") == 1, "Expected a command hook");
+        action.fail_closed = fields.choice(data, "onFailure", {.positive = "block", .negative = "continue"}) == 1;
+        fields.require(fields.choice(data, "type", {.positive = "command"}) == 1, "Expected a command hook");
         fields.require(action.timeout_seconds <= 31'536'000, "Timeout exceeds one year");
         fields.require(!trim(action.command).empty(), "Empty hook command");
         fields.require(!action.async || !action.fail_closed, "Async hooks cannot block on failure");
@@ -573,7 +577,7 @@ std::string payload(const HookTurn& turn, const HookEvent& event, View cwd, bool
 void spill(std::string& text, std::size_t limit) {
     if (limit == 0 || (text.size() + 3) / 4 <= limit) return;
     const char* dir = std::getenv("TMPDIR");
-    auto path = concat({dir && *dir ? dir : "/tmp", "/microcodex-hook.XXXXXX"});
+    auto path = concat({dir && *dir != '\0' ? dir : "/tmp", "/microcodex-hook.XXXXXX"});
     const int fd = mkstemp(path.data());
     const bool saved = fd != -1 && io::writeAll(fd, text);
     if (fd != -1) close(fd);
@@ -602,7 +606,7 @@ struct Outcome {
 
 struct Output : Decoder {
     void parsePre(HookDecision& effect, View specific) {
-        const auto permission = choice(specific, "permissionDecision", "deny", "allow");
+        const auto permission = choice(specific, "permissionDecision", {.positive = "deny", .negative = "allow"});
         std::string explanation;
         field(explanation, specific, "permissionDecisionReason");
         const auto updated = member(specific, "updatedInput");
@@ -639,7 +643,8 @@ struct Output : Decoder {
         if (specific.empty() || specific == "null")
             specific = "{}";
         else
-            require(event != stop && choice(specific, "hookEventName", label(event)) == 1, "Incorrect hookEventName");
+            require(event != stop && choice(specific, "hookEventName", {.positive = label(event)}) == 1,
+                    "Incorrect hookEventName");
         const auto keep = flag(data, "continue", true);
         const auto suppress = flag(data, "suppressOutput");
         std::string stop_reason;
@@ -657,7 +662,7 @@ struct Output : Decoder {
         }
         if (!keep) {
             stopExecution(effect, event, reason, stop_reason);
-        } else if (choice(data, "decision", "block") == 1) {
+        } else if (choice(data, "decision", {.positive = "block"}) == 1) {
             require(event != start && !trim(reason).empty(), "Expected block + reason");
             assign(effect.block, trim(reason));
         } else if (event == post || event == pre)
