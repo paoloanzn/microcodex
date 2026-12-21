@@ -105,7 +105,7 @@ struct Decoder {
 
     // Map the two possible control words to +1 and -1. Zero means absent.
     struct Choices {
-        const char* positive;
+        const char* positive = "";
         const char* negative = "";
     };
     [[gnu::noinline]] int choice(View data, const char* key, Choices words) {
