@@ -90,13 +90,13 @@ flowchart TB
 | `composer.cpp` | UTF-8 editing, cursor movement, and bracketed paste. Only `Composer` edits the buffer and hidden paste contents. |
 | `slash-command.h`, `slash-command.cpp` | Public command and effect types, validation, parsing, dispatch and completions. |
 | `builtin-commands.cpp` | Built-in [slash commands](terminal-ui.md#slash-commands), their menu order and their effects. |
-| `turn-worker.h` | One background turn or manual compaction at a time for the UI and `serve`. |
+| `turn-worker.h` | One background turn, manual compaction or list of saved conversations at a time for the UI and `serve`. |
 | `api.cpp`, `api.h` | `CodexApi`: request construction, conversation state, tool rounds, compaction and persistence. See [turn lifecycle](turn-lifecycle.md). |
 | `response-stream.cpp` | HTTP attempts, server-sent event parsing, retry decisions and partial responses. |
 | `tool-execution.cpp` | Batch validation, parallel execution, cancellation, timeouts and ordered tool outputs. |
 | `event-emitter.cpp` | `CodexEventEmitter`, the one-way channel from `CodexApi` to whoever displays the turn. |
 | `context-compaction.cpp` | `ContextCompactor`: the pure policy that decides what to summarize and builds the compacted context. See [context compaction](context-compaction.md). |
-| `conversation.cpp` | `ConversationFile`: append-only JSONL storage, resume, forks and history paging. See [conversation files](../reference/conversation-files.md). |
+| `conversation.cpp` | `ConversationFile`: append-only JSONL storage, resume, forks and history paging. Also the list of saved conversations. See [conversation files](../reference/conversation-files.md). |
 | `workspace-snapshot.cpp` | Workspace snapshots: the git trees that record the files before each turn, and restoring them for `/rewind` and `/fork`. See [workspace snapshots](conversation-state.md#workspace-snapshots). |
 | `response-item.cpp` | Builds and inspects Responses API items (messages, function calls, function call outputs). |
 | `model-catalog.cpp` | Fetches `/models` and turns a model's context window into compaction limits. |
@@ -115,8 +115,8 @@ flowchart TB
 `main()` first tries the subcommands that do not start an agent (`runCommand()`
 in `main.cpp`). Otherwise `runAgent()` builds a session in this order:
 
-1. Parse `--model`, `--effort`, `resume ID` and the prompt words.
-2. For `resume`, read the conversation's metadata, take its model unless
+1. Parse `--model`, `--effort`, `--continue`, `resume ID` and the prompt words.
+2. For `resume` and `--continue`, read the conversation's metadata, take its model unless
    `--model` was given, and change to its saved working directory.
 3. Load `auth.json`. Without credentials the command stops with
    `Not logged in. Run 'EXECUTABLE login' first.`, where `EXECUTABLE` is the
@@ -160,7 +160,7 @@ sequenceDiagram
 
 | Thread | Started by | Touches |
 |---|---|---|
-| Main | the process | `UiState`, the terminal, and `CodexApi` only through its public methods: `initializeConversation()` and the history readers before the first turn, then `steer()`, `interrupt()`, `resetConversation()`, `status()`, `setReasoningEffort()` and `shutdown()`. |
+| Main | the process | `UiState`, the terminal, and `CodexApi` only through its public methods: `initializeConversation()` and the history readers before the first turn, then `steer()`, `interrupt()`, `contextPercent()`, `resetConversation()`, `resumeConversation()`, `status()`, `setReasoningEffort()` and `shutdown()`. |
 | Turn worker | `TurnWorker::start()` in `turn-worker.h` | Owns the turn, starts another with a [steering message](turn-lifecycle.md#steering) left unread, reports completion and is joined before reuse. In one-shot mode the main thread runs the turn itself. |
 | Tool tasks | `ToolBatch::run()` in `tool-execution.cpp` | Each worker owns a call and a shared handle to its tool. It publishes only to its completion slot. After the timeout grace period the collector detaches a stuck worker and ignores its result. |
 

@@ -67,6 +67,7 @@ PTY.spawn(app) do |reader, writer, pid|
     end
   end
 
+  wait_for_text.call("46% context") # The footer follows the reported usage.
   sleep 0.5
   type.call("/status\r")
   wait_for_text.call("120,000 of 258,400 tokens (46.4%)")
@@ -121,6 +122,25 @@ PTY.spawn(app) do |reader, writer, pid|
   # Only changed cells are redrawn, so a letter already on screen can be
   # missing from the output: match a word the earlier frames never showed.
   wait_for_text.call("dismissed")
+
+  # /resume lists the two earlier conversations, last used first. Down selects
+  # the first conversation, which also brings its model back.
+  type.call("/model gpt-6.3-astra\r")
+  type.call("/resume nope\r")
+  wait_for_text.call("Conversation 'nope' was not found")
+  type.call("/resume\r")
+  wait_for_text.call("m ago")
+  type.call("\x1b[B\x1b") # Cancelling keeps the open conversation.
+  sleep 0.5 # Let the lone Escape time out.
+  type.call("kept\r")
+  Timeout.timeout(10) { sleep 0.02 until File.exist?(request_file(mock_dir, 12)) }
+  sleep 0.5
+  type.call("/resume\r")
+  sleep 0.5 # The worker lists the conversations before the picker opens.
+  type.call("\x1b[B\r")
+  type.call("fourth\r")
+  Timeout.timeout(10) { sleep 0.02 until File.exist?(request_file(mock_dir, 13)) }
+  sleep 0.5
 
   type.call("/quit\r")
   _, status = Timeout.timeout(5) { Process.wait2(pid) }

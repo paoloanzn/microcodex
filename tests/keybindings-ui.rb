@@ -4,7 +4,8 @@
 # Exercises both common Option+Arrow encodings through the real terminal UI.
 # The mock server verifies the final prompt, which makes cursor movement
 # observable without depending on rendered screen escape sequences. Then a
-# mouse drag over the transcript must copy its text through OSC 52.
+# mouse drag over the transcript must copy its text through OSC 52. Last, Up
+# and Down recall the messages; the server verifies the two sent that way.
 
 require "base64"
 require "io/console"
@@ -67,6 +68,20 @@ PTY.spawn(ARGV.fetch(0)) do |reader, writer, pid|
     warn "the copied selection lacks #{text.inspect}: #{copied.inspect}" if copied && !copied.include?(text)
   end
   warn "the copied selection keeps trailing spaces" if copied&.match?(/ $/)
+
+  writer.write("dra")
+  writer.write("\x1b[A")       # Up must not replace typed text.
+  writer.write("ft\r")
+  writer.flush
+  sleep 0.5
+  writer.write("\x1b[A")       # Up recalls "draft".
+  writer.write("\x1b[A")       # Up recalls the older message, of three lines.
+  writer.write("\x1b[B\x1b[B") # Down returns to "draft", then to nothing.
+  writer.write("\x1b[A\x1b[A!") # Edit the older message.
+  writer.write("\x1b[A\x1b[A\x1b[A\x05?") # Edited, so Up only moves to its first line.
+  writer.write("\r")
+  writer.flush
+  sleep 0.5
 
   writer.write("\x11")
   writer.flush

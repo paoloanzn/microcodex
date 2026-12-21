@@ -70,6 +70,7 @@ void printUsage(const std::string_view executable) {
                           << "  " << executable << " list\n"
                           << "  " << executable << " show ID\n"
                           << "  " << executable << " [--model MODEL] [--effort EFFORT] resume ID [PROMPT]\n"
+                          << "  " << executable << " [--model MODEL] [--effort EFFORT] --continue [PROMPT]\n"
                           << "  " << executable << " [--model MODEL] [--effort EFFORT] serve [resume ID]\n"
                           << "  " << executable << " [--model MODEL] [--effort EFFORT]\n"
                           << "  " << executable << " [--model MODEL] [--effort EFFORT] PROMPT\n"
@@ -90,6 +91,7 @@ struct AgentRequest {
     std::string reasoning_effort{default_reasoning_effort};
     bool reasoning_effort_explicit = false;
     bool serve = false;
+    // Empty for --continue, until prepareResume() finds the conversation.
     std::optional<std::string> resume_id;
     std::optional<std::string> prompt;
 };
@@ -124,6 +126,9 @@ std::expected<void, std::string> parseAgentOptions(const std::span<char* const> 
             request.reasoning_effort = arguments[argument];
             ++argument;
             request.reasoning_effort_explicit = true;
+        } else if (flag == "--continue") {
+            ++argument;
+            request.resume_id.emplace();
         } else {
             break;
         }
@@ -160,30 +165,12 @@ std::expected<AgentRequest, std::string> parseAgentRequest(const std::span<char*
     return request;
 }
 
-std::expected<std::filesystem::path, std::string> conversationPath(const std::string_view id) {
-    if (id.empty() || id.find('/') != std::string_view::npos || id == "." || id == "..") {
-        return std::unexpected("Invalid conversation ID");
-    }
-    auto directory = microcodex::conversationDirectory();
-    if (!directory) return std::unexpected(directory.error());
-    std::filesystem::path filename(id);
-    if (filename.extension() != ".jsonl") filename += ".jsonl";
-    std::filesystem::path path = *directory / filename;
-    std::error_code error;
-    if (!std::filesystem::is_regular_file(path, error)) {
-        return std::unexpected(concat({"Conversation '", id, "' was not found"}));
-    }
-    return path;
-}
-
 int listSavedConversations() {
-    auto directory = microcodex::conversationDirectory();
-    if (!directory) return fail(directory.error());
-    auto conversations = microcodex::listConversations(*directory);
+    auto conversations = microcodex::listConversations(false);
     if (!conversations) return fail(conversations.error());
-    for (const microcodex::ConversationSummary& conversation : *conversations) {
-        microcodex::io::out() << conversation.metadata.id << '\t' << conversation.metadata.created_at << '\t'
-                              << conversation.metadata.model << '\t' << conversation.metadata.working_directory << '\n';
+    for (const auto& [created_at, conversation] : *conversations) {
+        microcodex::io::out() << conversation.metadata.id << '\t' << created_at << '\t' << conversation.metadata.model
+                              << '\t' << conversation.metadata.working_directory << '\n';
     }
     return 0;
 }
@@ -212,7 +199,7 @@ std::expected<void, std::string> printSavedTurn(const microcodex::SavedTurn& tur
 }
 
 int showSavedConversation(const std::string_view id) {
-    auto path = conversationPath(id);
+    auto path = microcodex::conversationPath(id);
     if (!path) return fail(path.error());
     auto file = microcodex::ConversationFile::openReadOnly(*path);
     if (!file) return fail(file.error());
@@ -516,8 +503,8 @@ std::expected<void, std::string> applyConversationEnvironment(microcodex::CodexA
     // A sub-agent works on its parent's files, which the parent's turn
     // snapshot already holds.
     const char* snapshots = std::getenv("MICROCODEX_WORKSPACE_SNAPSHOTS");
-    config.workspace_snapshots =
-        !microcodex::isSubAgent() && (snapshots == nullptr || std::string_view(snapshots) != "0");
+    config.sub_agent = microcodex::isSubAgent();
+    config.workspace_snapshots = !config.sub_agent && (snapshots == nullptr || std::string_view(snapshots) != "0");
     return applyToolTimeoutEnvironment(config);
 }
 
@@ -577,10 +564,16 @@ std::optional<int> runCommand(const std::span<char* const> arguments, const std:
 // For a resumed conversation, restore its newest model (unless --model was
 // given) and its working directory, and return the path of its file.
 std::expected<std::optional<std::filesystem::path>, std::string> prepareResume(AgentRequest& request) {
-    const std::optional<std::string>& resume_id = request.resume_id;
+    std::optional<std::string>& resume_id = request.resume_id;
     if (!resume_id) return std::optional<std::filesystem::path>{};
+    if (resume_id->empty()) {
+        auto recent = microcodex::listConversations(true);
+        if (!recent) return std::unexpected(recent.error());
+        if (recent->empty()) return std::unexpected("There is no conversation to continue in this directory");
+        resume_id = std::move(recent->begin()->second.metadata.id);
+    }
 
-    auto path = conversationPath(*resume_id);
+    auto path = microcodex::conversationPath(*resume_id);
     if (!path) return std::unexpected(path.error());
     // resume() checks every record and reports the newest model record as
     // the metadata's model.

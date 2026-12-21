@@ -310,8 +310,9 @@ def validate_scenario!(scenario, request_number, payload)
            "edited paste label left a partial marker in the prompt")
   when "keybindings"
     validate_coding_tools!(payload)
-    assert(input_text(payload) == "alpha t1op\nmiddle2D\nbottom3",
-           "composer keybindings did not preserve the edited multiline prompt")
+    expected = ["alpha t1op\nmiddle2D\nbottom3", "draft", "alpha t1op?\nmiddle2D\nbottom3!"].fetch(request_number)
+    assert(last_user_text(payload) == expected,
+           "composer keybindings sent #{last_user_text(payload).inspect}, not #{expected.inspect}")
   when "slash-commands"
     validate_coding_tools!(payload) unless [3, 4].include?(request_number)
     input = payload.fetch("input")
@@ -357,6 +358,13 @@ def validate_scenario!(scenario, request_number, payload)
     when 9
       assert(last_user_text(payload) == QUESTION_ANSWERS,
              "the answers were not sent as the next user message")
+    when 11
+      assert(payload["model"] == "gpt-6.3-astra" && input_text(payload) == "Ask me" && last_user_text(payload) == "kept",
+             "cancelling the /resume picker did not keep the conversation")
+    when 12
+      assert(payload["model"] == "gpt-6.2-sol", "/resume did not bring back the conversation's model")
+      assert(input.values_at(0, 2, 4).map { |item| item.dig("content", 0, "text") } ==
+               ["/etc/hosts is fine", "second", "fourth"], "/resume did not continue the chosen conversation")
     end
   when "workspace-snapshots"
     validate_coding_tools!(payload)
@@ -1055,14 +1063,14 @@ end
 abort "usage: mock-server.rb SCENARIO PORT_FILE REQUEST_DIR" unless ARGV.length == 3
 
 scenario, port_file, request_directory = ARGV
-expected_requests = if %w[context-error-retry hooks steer].include?(scenario)
+expected_requests = if %w[context-error-retry hooks keybindings steer].include?(scenario)
                       3
                     elsif %w[remote-503 tool-write-retry].include?(scenario)
                       4
                     elsif %w[interrupt-retry hook-deny hook-steer hook-timeout hook-safety hook-free-read].include?(scenario)
                       2
                     elsif scenario == "slash-commands"
-                      11
+                      13
                     elsif scenario == "workspace-snapshots"
                       6
                     elsif scenario == "sub-agent"

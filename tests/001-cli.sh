@@ -12,6 +12,7 @@ Usage:
   microcodex list
   microcodex show ID
   microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
   microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
   microcodex [--model MODEL] [--effort EFFORT]
   microcodex [--model MODEL] [--effort EFFORT] PROMPT
@@ -29,6 +30,7 @@ Usage:
   microcodex list
   microcodex show ID
   microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
   microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
   microcodex [--model MODEL] [--effort EFFORT]
   microcodex [--model MODEL] [--effort EFFORT] PROMPT
@@ -47,6 +49,7 @@ Usage:
   microcodex list
   microcodex show ID
   microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
   microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
   microcodex [--model MODEL] [--effort EFFORT]
   microcodex [--model MODEL] [--effort EFFORT] PROMPT
@@ -84,6 +87,7 @@ Usage:
   microcodex list
   microcodex show ID
   microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
   microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
   microcodex [--model MODEL] [--effort EFFORT]
   microcodex [--model MODEL] [--effort EFFORT] PROMPT
@@ -102,6 +106,7 @@ Usage:
   microcodex list
   microcodex show ID
   microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
   microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
   microcodex [--model MODEL] [--effort EFFORT]
   microcodex [--model MODEL] [--effort EFFORT] PROMPT
@@ -120,6 +125,7 @@ Usage:
   microcodex list
   microcodex show ID
   microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
   microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
   microcodex [--model MODEL] [--effort EFFORT]
   microcodex [--model MODEL] [--effort EFFORT] PROMPT

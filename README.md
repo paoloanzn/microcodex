@@ -53,7 +53,11 @@ You can then start an interactive session or pass a one-shot prompt:
 ```shell
 microcodex
 microcodex "Find the failing test, fix it, and run the relevant test suite"
+microcodex --continue
 ```
+
+`--continue` picks up the last conversation of the current directory. In a
+session, `/resume` lists the earlier ones.
 
 To choose how hard the model thinks, pass `--effort` or set `MICROCODEX_EFFORT`
 (the flag wins when both are given):
@@ -118,7 +122,6 @@ The executable is written to `build/microcodex`. Run the test suite with `make t
 
 - [View all issues](https://github.com/paoloanzn/microcodex/issues)
 - MCP support is not implemented yet.
-- Text cannot currently be copied from the terminal while using MicroCodex.
 - The bash safety gate is a lexical denylist, not a complete safe-command policy or sandbox; indirect or unrecognized destructive commands may not be blocked.
 
 ## Docs

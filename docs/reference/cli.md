@@ -15,6 +15,7 @@ Usage:
   microcodex list
   microcodex show ID
   microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
   microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
   microcodex [--model MODEL] [--effort EFFORT]
   microcodex [--model MODEL] [--effort EFFORT] PROMPT
@@ -44,7 +45,8 @@ ends it at once. A signal that was ignored when MicroCodex started, as
 are joined with spaces into one prompt, so quoting is optional.
 
 Without `PROMPT`, it starts the interactive UI. Both forms start a new saved
-conversation and record the current directory as its working directory.
+conversation and record the current directory as its working directory. With
+[`--continue`](#--continue) they go on with the last one instead.
 
 The options must come before the prompt:
 
@@ -94,6 +96,16 @@ the interactive UI with the recent history shown.
 A damaged last line, left by a crash during a write, is removed before the
 new turn is saved. See
 [conversation files](conversation-files.md#damaged-files).
+
+### `--continue`
+
+```shell
+microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
+```
+
+Like `resume`, for the conversation last used in the current directory.
+Conversations without a message and those of sub-agents are passed over. When
+none is left, it prints `There is no conversation to continue in this directory`.
 
 ### `serve`
 
@@ -259,7 +271,7 @@ The footer shows the most common keys. All of them:
 | Ctrl-L | Redraw the screen. |
 | Left, Right | Move by one character. With Alt or Ctrl, move by one word. |
 | Alt-B, Alt-F | Move one word back or forward. |
-| Up, Down | Move between composer lines. With Alt, go to the start or end of the line. |
+| Up, Down | Move between composer lines. With Alt, go to the start or end of the line. Up in an empty composer brings back the last message you sent, and further presses older ones; Down goes back to newer ones. Text you typed or edited is never replaced. |
 | Ctrl-A, Ctrl-E | Go to the start or end of the line. |
 | Home, End | Go to the start or end of the whole message. |
 | Backspace, Delete | Delete the character before or under the cursor. Alt-Backspace deletes the word before it. |
@@ -290,13 +302,16 @@ command, so `/st` followed by Enter runs `/status`.
 | `/rewind TURN files` | refused | The same, and first restore the files to how they were before turn `TURN`. |
 | `/rewind TURN chat` | refused | The same, and leave the files as they are. |
 | `/fork`, `/fork TURN [files\|chat]` | refused | Like `/rewind`, but in a new conversation that starts as a copy of this one. This conversation is left as it is and can still be resumed. |
+| `/resume` | refused | Open a picker of this directory's other conversations, last used first. It leaves out the ones `--continue` passes over. |
+| `/resume ID` | refused | Continue the conversation `ID` with its saved model. One of another directory is refused; use [`microcodex resume`](#resume) for it. |
 | `/new` | refused | Start a new conversation, like Ctrl-R. |
 | `/status` | refused | Show the model, effort, saved turns and context usage in tokens and as a percentage of the usable window. |
 | `/hooks` | refused | Reload and [review command hooks](#command-hooks). |
 | `/hooks trust ID`, `/hooks disable ID` | refused | Save a decision for one command shown by `/hooks`. |
 | `/quit` | allowed | Quit, like Ctrl-Q. |
 
-The footer shows the current model and effort. The command text is never sent
+The footer shows the current model and effort, and how full the context window
+is; during a turn, as of its last request. The command text is never sent
 to the model. Text that starts with `/` but does not name a command, such as
 `/etc/hosts is wrong`, is sent as a normal message. A command that is refused
 or given unexpected arguments shows an error:

@@ -5,8 +5,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <expected>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -25,6 +28,8 @@ struct ConversationMetadata {
     std::string created_at;
     std::string working_directory;
     std::string model;
+    // The conversation of a sub-agent, which the user did not start.
+    bool sub_agent = false;
 };
 
 struct SavedTurn {
@@ -47,8 +52,14 @@ struct ResumedConversation {
 
 struct ConversationSummary {
     ConversationMetadata metadata;
-    std::filesystem::path path;
+    std::time_t last_used;
+    // The start of the first message. Only read for a recent list.
+    std::string message;
 };
+
+// Ordered by the time each key holds. An ordered container takes far less code
+// than sorting: the executable has no other sort.
+using ConversationList = std::multimap<std::string, ConversationSummary, std::greater<>>;
 
 struct CompactionCheckpoint {
     std::uint64_t generation;
@@ -58,8 +69,11 @@ struct CompactionCheckpoint {
 };
 
 std::expected<std::filesystem::path, std::string> conversationDirectory();
-std::expected<ConversationMetadata, std::string> readConversationMetadata(const std::filesystem::path& path);
-std::expected<std::vector<ConversationSummary>, std::string> listConversations(const std::filesystem::path& directory);
+// The file of the saved conversation `id`, with or without ".jsonl".
+std::expected<std::filesystem::path, std::string> conversationPath(std::string_view id);
+// Every saved conversation, newest first. With `recent`, only those the user
+// started in the working directory and sent a message in, last used first.
+std::expected<ConversationList, std::string> listConversations(bool recent);
 
 // ConversationFile is the sole durable representation of a conversation.
 // It stores terminal turns (completed or explicitly interrupted), compaction

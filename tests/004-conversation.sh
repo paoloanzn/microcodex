@@ -109,3 +109,41 @@ expect_process "T4.10: a provider context error compacts and retries once" 0 \
 Recovered after retry
 STDOUT
 STDERR
+
+# --continue must pass over the conversations below, although all of them were
+# used later: one of a sub-agent, one without a message, one of another
+# directory. The last one is of this directory, but older.
+expect_process "T4.11: a sub-agent's conversation is saved" 0 \
+    run_with_mock conversation-first env CODEX_HOME="$conversation_home" MICROCODEX_SUB_AGENT=1 \
+        PATH="$TEST_BIN_DIR:$PATH" sh -c 'microcodex Remember alpha 2>/dev/null' <<'STDOUT' 3<<'STDERR'
+Alpha stored
+STDOUT
+STDERR
+
+saved=$conversation_home/conversations
+sub_agent_file=$(grep -l '"sub_agent":true}$' "$saved"/*.jsonl)
+[ -f "$sub_agent_file" ] || exit 1
+head -n 1 "$saved/$conversation_id.jsonl" | sed "s/$conversation_id/empty/" > "$saved/empty.jsonl" || exit 1
+sed "s/$conversation_id/elsewhere/; s/\"working_directory\":\"/&\/elsewhere/" \
+    "$saved/$conversation_id.jsonl" > "$saved/elsewhere.jsonl" || exit 1
+sed "s/$conversation_id/older/; s/Remember alpha/Older/" \
+    "$saved/$conversation_id.jsonl" > "$saved/older.jsonl" || exit 1
+touch -t 203001010000 "$sub_agent_file" "$saved/empty.jsonl" "$saved/elsewhere.jsonl" || exit 1
+touch -t 202001010000 "$saved/older.jsonl" || exit 1
+
+expect_process "T4.12: --continue resumes the directory's last used conversation" 0 \
+    run_with_mock conversation-resume env CODEX_HOME="$conversation_home" \
+        PATH="$TEST_BIN_DIR:$PATH" microcodex --continue Recall beta <<'STDOUT' 3<<'STDERR'
+Alpha and beta recalled
+STDOUT
+STDERR
+
+mkdir -p "$TEST_WORKDIR/unused-directory" || exit 1
+previous_case_cwd=$case_cwd
+case_cwd=$TEST_WORKDIR/unused-directory
+expect_process "T4.13: --continue needs a conversation of the directory" 1 \
+    env CODEX_HOME="$conversation_home" PATH="$TEST_BIN_DIR:$PATH" microcodex --continue <<'STDOUT' 3<<'STDERR'
+STDOUT
+There is no conversation to continue in this directory
+STDERR
+case_cwd=$previous_case_cwd

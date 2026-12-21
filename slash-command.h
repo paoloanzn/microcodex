@@ -52,6 +52,12 @@ struct RewindConversation {
     bool fork = false;
 };
 
+// Continue the saved conversation `id`. Without one the UI opens a picker of
+// this directory's conversations.
+struct ResumeConversation {
+    std::string id;
+};
+
 struct Quit {};
 
 // One choice in a picker. Choosing it runs `command` exactly as if the user
@@ -78,7 +84,7 @@ struct UpdateApi {
 };
 
 using CommandEffect = std::variant<ShowNotice, ShowError, ResetConversation, CompactConversation, RewindConversation,
-                                   Quit, OpenPicker, UpdateApi, SetComposerText>;
+                                   ResumeConversation, Quit, OpenPicker, UpdateApi, SetComposerText>;
 
 // The facts a command may read. The agent state belongs to the worker
 // thread during a turn, so `agent` is empty while one is running.
