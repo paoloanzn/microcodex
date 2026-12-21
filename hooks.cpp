@@ -39,6 +39,7 @@
 #include "size-policy.h"
 #include "skills.h"
 #include "slash-command.h"
+#include "workspace-snapshot.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -202,7 +203,7 @@ struct Matcher {
             return;
         }
         rest.remove_prefix(end + 2);
-        for (unsigned i = 0; i < chars.size(); ++i)
+        for (std::size_t i = 0; i < chars.size(); ++i)
             if (std::iswctype(static_cast<std::wint_t>(i), tag) != 0) chars[i] = true;
     }
 
@@ -419,17 +420,12 @@ struct Registry {
         trust_path = home + "/microcodex-hook-trust";
         load(home + "/hooks.json");
 
-        // Walk prefixes of cwd twice to avoid allocating a vector of
-        // ancestor paths. Outside a repository only cwd has a layer.
+        // A project layer at each level, starting at the same root as
+        // workspace snapshots. Outside a repository only cwd has a layer.
         const View path = cwd == "/" ? View{} : View(cwd);
         auto root = path.size();
-        while (access(concat({path.substr(0, root), "/.git"}).c_str(), F_OK) != 0) {
-            if (root == 0) {
-                root = path.size();
-                break;
-            }
+        for (auto levels = gitRootDepth().value_or(0); levels > 0 && root > 0; --levels)
             root = path.rfind('/', root - 1);
-        }
         for (auto end = root;;) {
             const auto layer = concat({path.substr(0, end), "/.codex"});
             if (layer != home) load(layer + "/hooks.json");

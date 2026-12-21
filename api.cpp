@@ -502,7 +502,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
                .edit = {}});
     // The files as they are before the turn, so /rewind and /fork can bring
     // them back. A failed snapshot only leaves the turn without one.
-    const std::string snapshot = config_.workspace_snapshots && conversation_file_
+    const std::string snapshot = config_.workspace_snapshots && conversation_file_ && gitRootDepth()
                                      ? captureWorkspaceSnapshot(concat({session_id_, "/", turn_id}), *stop)
                                      : std::string{};
 

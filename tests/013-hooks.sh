@@ -200,3 +200,16 @@ STDOUT
 [hook] "$hook_home/hooks.json": Invalid matcher
 
 STDERR
+
+# The existing project trust follows the declaration at the Git root.
+# Each command still runs in the directory where the user launched us.
+git -C "$TEST_PROJECT" init -q || exit 1
+case_cwd=$TEST_PROJECT/a/b
+mkdir -p "$case_cwd" || exit 1
+printf '%s\n' '{"hooks":{}}' > "$hook_home/hooks.json"
+expect_process "T13.16: apply trusted root hooks in a nested working directory" 0 \
+    hook_run default-model microcodex Say hello with the default model <<'STDOUT' 3<<'STDERR'
+Hello from the default model!
+STDOUT
+STDERR
+[ -s "$case_cwd/stop.json" ] || exit 1
