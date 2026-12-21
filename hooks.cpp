@@ -422,6 +422,14 @@ struct Registry {
         }
     }
 
+    bool saveTrust(Handler& handler, Approval approval) const {
+        const io::File file(trust_path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, 0600);
+        const char prefix = static_cast<char>(approval);
+        if (!file || !io::writeAll(file.get(), concat({View(&prefix, 1), handler.id, "\n"}))) return false;
+        handler.approval = approval;
+        return true;
+    }
+
     [[nodiscard]] [[gnu::noinline]] std::string list() const {
         std::string result = warning;
         for (const auto& handler : handlers) {
@@ -779,11 +787,8 @@ void Hooks::reset() {
         const auto id = arguments.substr(trust ? 6 : 8);
         for (auto& handler : registry.handlers) {
             if (id.size() != 12 || !handler.id.starts_with(id)) continue;
-            const io::File file(registry.trust_path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, 0600);
-            if (!file || !io::writeAll(file.get(), concat({trust ? "+" : "-", handler.id, "\n"}))) {
+            if (!registry.saveTrust(handler, trust ? Approval::Trusted : Approval::Disabled))
                 return std::unexpected("Cannot save hook trust");
-            }
-            handler.approval = trust ? Approval::Trusted : Approval::Disabled;
             return concat({handler.action.event, trust ? " hook trusted" : " hook disabled"});
         }
     }
