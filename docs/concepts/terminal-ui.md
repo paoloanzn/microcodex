@@ -59,8 +59,8 @@ The implementation is pragmatic rather than strict, in three ways:
   modifies it. It does not return a new copy, which would mean copying up to
   512 KiB of transcript per keystroke.
 - **Terminal reducers can issue commands.** Enter starts a turn
-  (`startTurn()` launches the worker thread), Esc and Ctrl-C call
-  `CodexApi::interrupt()`, Ctrl-R calls `resetConversation()`, and Ctrl-L asks
+  (`startTurn()` launches the worker thread) or steers the running one, Esc and
+  Ctrl-C call `CodexApi::interrupt()`, Ctrl-R calls `resetConversation()`, and Ctrl-L asks
   termbox to repaint everything. `applyEvent()` has no such side effects: agent
   events only ever change `UiState`.
 - **`render()` writes back derived values.** It clamps `scroll` to the
@@ -94,7 +94,7 @@ flowchart LR
     end
     emitter -- "push()" --> queue
     queue -- "take()" --> loop
-    loop -- "interrupt(), resetConversation()" --> api
+    loop -- "steer(), interrupt(), resetConversation()" --> api
 ```
 
 `PendingEvents::push()` runs on the worker thread, inside the network
@@ -109,8 +109,8 @@ keep the main thread's work small:
 `push()` must not throw into the agent. If copying fails (out of memory), it
 sets a flag instead, and the UI shows "A display update was dropped".
 
-Commands travel the other way through direct `CodexApi` calls. `interrupt()`
-is designed to be called from another thread. `resetConversation()` and
+Commands travel the other way through direct `CodexApi` calls. `steer()` and
+`interrupt()` are designed to be called from another thread. `resetConversation()` and
 `readHistoryBefore()` are only called when no turn is running.
 
 ## The main loop
@@ -141,7 +141,7 @@ block on screen:
 
 | `EntryKind` | Created by | Shows |
 |---|---|---|
-| `User` | sending a message | The message on a shaded background. |
+| `User` | sending a message, `Steered` | The message on a shaded background. |
 | `Assistant` | `TextDelta` | Streamed text, rendered as Markdown. |
 | `Tool` | `ToolStarted`, completed by `ToolFinished` (matched by `call_id`) | The call, then its output or diff. |
 | `Error`, `Notice` | `Error`, `TurnInterrupted`, local failures | One message line. |

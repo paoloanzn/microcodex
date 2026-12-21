@@ -58,12 +58,11 @@ expect_process "T12.2: serve interrupts a turn from stdin and continues the conv
     run_with_mock interrupt-output env CODEX_HOME="$serve_home" PATH="$TEST_BIN_DIR:$PATH" \
         sh -c "$serve_session" serve-session "$log" \
         '{"op":"send","text":"Start interrupt test"}' "$mock_dir/interrupt-ready ready" \
-        '{"op":"send","id":7,"text":"too early"}' '{"op":"interrupt"}' "$log turn_interrupted" \
+        '{"op":"interrupt"}' "$log turn_interrupted" \
         '{"op":"send","text":"continue"}' "$log turn_completed" <<'STDOUT' 3<<'STDERR'
 {"event":"conversation","id":"ID"}
 {"event":"turn_started","turn":"ID"}
 {"event":"text_delta","turn":"ID","text":"Partial answer"}
-{"event":"error","id":7,"message":"A turn is already running"}
 {"event":"turn_interrupted","turn":"ID","reason":"Codex turn was interrupted"}
 {"event":"turn_started","turn":"ID"}
 {"event":"text_delta","turn":"ID","text":"Continued partial answer"}
@@ -81,5 +80,49 @@ expect_process "T12.3: interrupt during retry backoff ends the same turn" 0 \
 {"event":"conversation","id":"ID"}
 {"event":"turn_started","turn":"ID"}
 {"event":"turn_interrupted","turn":"ID","reason":"Codex turn was interrupted"}
+STDOUT
+STDERR
+
+mock_dir=$TEST_WORKDIR/mock-$((tests_run + 2))
+log=$TEST_WORKDIR/serve-steer-interrupt.log
+expect_process "T12.4: an interrupt sends an unread steering message as the next turn" 0 \
+    run_with_mock interrupt-output env CODEX_HOME="$serve_home" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -c "$serve_session" serve-session "$log" \
+        '{"op":"send","text":"Start interrupt test"}' "$mock_dir/interrupt-ready ready" \
+        '{"op":"send","text":"continue"}' '{"op":"interrupt"}' "$log turn_completed" <<'STDOUT' 3<<'STDERR'
+{"event":"conversation","id":"ID"}
+{"event":"turn_started","turn":"ID"}
+{"event":"text_delta","turn":"ID","text":"Partial answer"}
+{"event":"turn_interrupted","turn":"ID","reason":"Codex turn was interrupted"}
+{"event":"steered","text":"continue"}
+{"event":"turn_started","turn":"ID"}
+{"event":"text_delta","turn":"ID","text":"Continued partial answer"}
+{"event":"turn_completed","turn":"ID","text":"Continued partial answer"}
+STDOUT
+STDERR
+
+# The error a bad command gets shows that the messages before it were read.
+# The first turn's tool call waits for one, and its final answer for another.
+log=$TEST_WORKDIR/serve-steer.log
+expect_process "T12.5: the model reads joined steering messages after a tool call, and a later one as the next turn" 0 \
+    run_with_mock steer env CODEX_HOME="$serve_home" STEER_LOG="$log" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -c "$serve_session" serve-session "$log" \
+        '{"op":"send","text":"Start steering test"}' "$log tool_started" \
+        '{"op":"send","text":"first"}' '{"op":"send","text":"second"}' '{"op":"tool may end"}' "$log steered" \
+        '{"op":"send","text":"third"}' '{"op":"answer may end"}' "$log completed.*Third" \
+        <<'STDOUT' 3<<'STDERR'
+{"event":"conversation","id":"ID"}
+{"event":"turn_started","turn":"ID"}
+{"event":"tool_started","turn":"ID","call":"call_wait","tool":"bash","args":"{\"command\":\"until grep -q Expec[t]ed \\\"$STEER_LOG\\\"; do sleep 0.01; done\"}"}
+{"event":"error","message":"Expected {\"op\":\"send\",\"text\":\"...\"} or {\"op\":\"interrupt\"}"}
+{"event":"tool_finished","turn":"ID","call":"call_wait","tool":"bash","output":"{\"stdout\":\"\",\"stderr\":\"\",\"exit_code\":0}","ok":true}
+{"event":"steered","turn":"ID","text":"first\n\nsecond"}
+{"event":"error","message":"Expected {\"op\":\"send\",\"text\":\"...\"} or {\"op\":\"interrupt\"}"}
+{"event":"text_delta","turn":"ID","text":"First answer"}
+{"event":"turn_completed","turn":"ID","text":"First answer"}
+{"event":"steered","text":"third"}
+{"event":"turn_started","turn":"ID"}
+{"event":"text_delta","turn":"ID","text":"Third answer"}
+{"event":"turn_completed","turn":"ID","text":"Third answer"}
 STDOUT
 STDERR

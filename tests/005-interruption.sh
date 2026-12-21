@@ -102,3 +102,13 @@ STDOUT
 [tool agent failed] Error: Tool execution interrupted
 Agent failed: Codex turn was interrupted
 STDERR
+
+steer_home=$TEST_WORKDIR/steer-home
+write_test_credentials "$steer_home" || exit 1
+mock_dir=$TEST_WORKDIR/mock-$((tests_run + 2))
+expect_process "T5.8: Esc sends the message typed during a turn right away" 0 \
+    run_with_mock interrupt-output env CODEX_HOME="$steer_home" PATH="$TEST_BIN_DIR:$PATH" \
+        "$RUBY" "$TEST_DIR/interrupt-ui.rb" microcodex "Start interrupt test" \
+        "$mock_dir/interrupt-ready" "$mock_dir/continued" steer <<'STDOUT' 3<<'STDERR'
+STDOUT
+STDERR

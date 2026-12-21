@@ -32,9 +32,14 @@ public:
         wait();
         done_ = false;
         failure_ = nullptr;
-        worker_ = std::jthread([this, message = std::move(message)] {
+        worker_ = std::jthread([this, message = std::move(message)]() mutable {
+            // A steering message the turn ended without reading starts the next one.
             try {
-                result_ = run(message);
+                while (true) {
+                    result_ = run(message);
+                    message = api_.takeSteer();
+                    if (message->empty()) break;
+                }
             } catch (...) {
                 failure_ = std::current_exception();
             }

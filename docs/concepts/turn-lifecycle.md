@@ -205,6 +205,8 @@ TextDelta …
 TurnCompleted          (text = the full answer)
 ```
 
+`Steered` reports a [steering message](#steering) when it is read.
+
 With [command hooks](../reference/cli.md#command-hooks), a `HookMessage`
 event reports hook status or feedback. Session and prompt hooks can reject
 the input before `TurnStarted`. Pre-tool hooks run before the batch starts,
@@ -235,6 +237,22 @@ The two `[tool …]` lines, and the blank line before them, are stderr. The
 last line is the model's answer on stdout, so `microcodex … > answer.txt`
 captures only the answer.
 
+## Steering
+
+A message sent while a turn runs steers it: `steer()` queues the message, and
+the turn adds it to the history after the outputs of its current batch of tool
+calls. Messages queued before then are joined
+into one, separated by a blank line. The `UserPromptSubmit` hooks check the
+message, and one that they block is dropped while the turn goes on.
+
+A turn can end before it reads the message, with a final answer, an interrupt
+or an error. `TurnWorker` then sends the message as the next turn. This is how
+Esc delivers a waiting message right away.
+
+`Steered` carries the message once it is read. Its `turn_id` is empty when the
+message starts the next turn, and `TurnStarted` follows. Quitting drops a
+message that was not read. One-shot mode and manual compaction take none.
+
 ## Controlling a running turn
 
 These `CodexApi` methods are safe to call from another thread while a turn
@@ -242,6 +260,7 @@ runs:
 
 | Method | Effect |
 |---|---|
+| `steer()` | Queues a [steering message](#steering). Returns `false` when no turn is left to read it. |
 | `interrupt()` | Requests a stop. The turn ends as **interrupted** once the HTTP transfer or the running tools notice it. |
 | `shutdown()` | Like `interrupt()`, and rejects every later turn. The caller still joins its own worker thread. |
 | `turnInProgress()` | Reports whether a turn is running. |

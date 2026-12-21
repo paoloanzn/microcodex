@@ -180,6 +180,8 @@ struct UiState {
     std::chrono::steady_clock::time_point turn_started_at;
     int working_row = -1;
     bool compacting = false;
+    // A steering message is waiting for the running turn to read it.
+    bool steering = false;
     bool tool_output_expanded = false;
     bool dirty = true;
     bool quitting = false;
@@ -426,6 +428,8 @@ void applyEvent(UiState& state, const microcodex::CodexEvent& event) {
     switch (event.type) {
         case CodexEventType::TurnStarted:
             state.status = "Thinking...";
+            // An interrupted turn's questions must not open after the next one.
+            state.asked_questions.clear();
             state.turn_started_at = std::chrono::steady_clock::now();
             break;
 
@@ -509,7 +513,10 @@ void applyEvent(UiState& state, const microcodex::CodexEvent& event) {
             state.status = "Turn interrupted";
             break;
 
-        case CodexEventType::HookMessage: addMessage(state, EntryKind::Notice, event.text); break;
+        case CodexEventType::Steered: state.steering = false; [[fallthrough]];
+        case CodexEventType::HookMessage:
+            addMessage(state, event.type == CodexEventType::Steered ? EntryKind::User : EntryKind::Notice, event.text);
+            break;
 
         case CodexEventType::Error:
             finishAssistantEntries(state, event.turn_id);
@@ -960,8 +967,11 @@ StyledLine workingLine(const UiState& state) {
     }
 
     const auto seconds = std::max<std::int64_t>(0, elapsed_milliseconds / 1000);
-    appendSpan(line, concat({" (", std::to_string(seconds), "s • esc / ctrl + c to interrupt)"}),
-               muted_foreground | TB_DIM);
+    appendSpan(
+        line,
+        concat({" (", std::to_string(seconds),
+                state.steering ? "s • message waiting, esc to send it now)" : "s • esc / ctrl + c to interrupt)"}),
+        muted_foreground | TB_DIM);
     return line;
 }
 
@@ -1339,36 +1349,28 @@ void startWorker(UiState& state, TurnWorker& turn, std::optional<std::string> me
 
 void sendMessage(UiState& state, TurnWorker& turn, std::string message);
 
-void startTurn(UiState& state, TurnWorker& turn) {
-    if (turn.active()) {
-        state.status = "A turn is already running";
-        state.dirty = true;
-        return;
-    }
+// Starts a turn with the composer's message, or steers the running one.
+void startTurn(UiState& state, microcodex::CodexApi& api, TurnWorker& turn) {
+    state.dirty = true;
     if (state.composer.text().empty()) {
         state.status = "Enter a message first";
-        state.dirty = true;
         return;
     }
 
     std::string message = state.composer.message();
+    if (turn.active()) {
+        // Compaction reads no messages, so its input stays in the composer.
+        if (state.compacting || !api.steer(message)) return;
+        state.steering = true;
+    } else {
+        sendMessage(state, turn, std::move(message));
+    }
     state.composer.clear();
-    sendMessage(state, turn, std::move(message));
 }
 
 void sendMessage(UiState& state, TurnWorker& turn, std::string message) {
     state.scroll = 0;
-    addEntry(state, {
-                        .kind = EntryKind::User,
-                        .turn_id = {},
-                        .call_id = {},
-                        .title = "you",
-                        .text = message,
-                        .output = {},
-                        .markdown_cache = {},
-                        .edit = {},
-                    });
-
+    addMessage(state, EntryKind::User, message);
     startWorker(state, turn, std::move(message));
 }
 
@@ -1585,7 +1587,7 @@ void submitInput(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
     if (state.composer.text().starts_with('/') && runCommand(state, api, turn, commands, state.composer.message())) {
         return;
     }
-    startTurn(state, turn);
+    startTurn(state, api, turn);
 }
 
 // The selected part of the transcript line at `index`.

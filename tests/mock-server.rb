@@ -550,6 +550,19 @@ def validate_scenario!(scenario, request_number, payload)
       assert(input.last.dig("content", 0, "text") == "continue",
              "tool round continuation did not append the follow-up prompt")
     end
+  when "steer"
+    items = payload.fetch("input").map { |item| item.dig("content", 0, "text") || item["type"] }
+    expected = ["Start steering test", "function_call", "function_call_output", "first\n\nsecond", "First answer", "third"]
+    assert(items.last([1, 4, 6][request_number]) == expected.first([1, 4, 6][request_number]),
+           "steering messages were misplaced: #{items}")
+    if request_number == 1
+      # Hold the final answer until serve has read the message sent meanwhile.
+      log = File.join(File.dirname(ARGV[2]), "serve-steer.log")
+      sleep 0.01 until File.read(log).scan("Expected").size == 2
+    end
+  when "hook-steer"
+    texts = payload.fetch("input").filter_map { |item| item.dig("content", 0, "text") }
+    assert(texts.none? { |text| text.include?("rejected") }, "a rejected steering message reached the model")
   when "interrupt-output"
     validate_coding_tools!(payload)
     if request_number.zero?
@@ -827,7 +840,7 @@ def response_for(scenario, request_number)
   when "hook-spill" then [200, "OK", "text/event-stream", message_response("Recovered")]
   when "hook-safety"
     [200, "OK", "text/event-stream", request_number.zero? ? shell_env_call_response : message_response("Guarded")]
-  when "hooks", "hook-deny", "hook-timeout"
+  when "hooks", "hook-deny", "hook-steer", "hook-timeout"
     body = request_number.zero? ? tool_call_response : message_response(request_number == 1 ? "First" : "Second")
     [200, "OK", "text/event-stream", body]
   when "sub-agent" then [200, "OK", "text/event-stream", sub_agent_response(request_number)]
@@ -918,6 +931,12 @@ def response_for(scenario, request_number)
     body = request_number <= TOOL_ROUND_LIMIT ? round_limit_call_response(request_number) :
                                                 message_response("Continued after tool round limit")
     [200, "OK", "text/event-stream", body]
+  when "steer"
+    call = {type: "function_call", call_id: "call_wait", name: "bash",
+            arguments: JSON.generate(command: %(until grep -q Expec[t]ed "$STEER_LOG"; do sleep 0.01; done))}
+    [200, "OK", "text/event-stream",
+     [sse({type: "response.output_item.done", item: call}, completed),
+      message_response("First answer"), message_response("Third answer")][request_number]]
   when "interrupt-output"
     [200, "OK", "text/event-stream", message_response("Continued partial answer")]
   when "interrupt-tool"
@@ -1036,11 +1055,11 @@ end
 abort "usage: mock-server.rb SCENARIO PORT_FILE REQUEST_DIR" unless ARGV.length == 3
 
 scenario, port_file, request_directory = ARGV
-expected_requests = if %w[context-error-retry hooks].include?(scenario)
+expected_requests = if %w[context-error-retry hooks steer].include?(scenario)
                       3
                     elsif %w[remote-503 tool-write-retry].include?(scenario)
                       4
-                    elsif %w[interrupt-retry hook-deny hook-timeout hook-safety hook-free-read].include?(scenario)
+                    elsif %w[interrupt-retry hook-deny hook-steer hook-timeout hook-safety hook-free-read].include?(scenario)
                       2
                     elsif scenario == "slash-commands"
                       11
