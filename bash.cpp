@@ -8,6 +8,7 @@
 #include <signal.h>  // NOLINT(modernize-deprecated-headers): POSIX declares kill here.
 #include <stdlib.h>  // NOLINT(modernize-deprecated-headers): POSIX declares mkstemp here.
 #include <sys/socket.h>
+#include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -22,6 +23,7 @@
 #include <exception>
 #include <expected>
 #include <filesystem>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -81,10 +83,9 @@ std::string systemError(const std::string_view operation, const int error_number
 
 using PipeDescriptors = std::array<int, 2>;
 
-// Only hook pipes need the extra isolation. Ordinary commands retain
-// their original pipe, polling and process-group behavior.
-bool outputPipe(PipeDescriptors& descriptors, bool hook) {
-    if (!hook) return pipe(descriptors.data()) == 0;
+// Commands start in parallel, and one that inherits another's pipe keeps it
+// open for as long as it runs, so every pipe closes on exec.
+bool outputPipe(PipeDescriptors& descriptors) {
 #ifdef __linux__
     return pipe2(descriptors.data(), O_CLOEXEC) == 0;
 #else
@@ -100,12 +101,11 @@ bool outputPipe(PipeDescriptors& descriptors, bool hook) {
 #endif
 }
 
-template <bool Hook = false>
 void createPipes(PipeDescriptors& stdout_pipe, PipeDescriptors& stderr_pipe) {
-    if (!outputPipe(stdout_pipe, Hook)) {
+    if (!outputPipe(stdout_pipe)) {
         throw std::runtime_error(systemError("pipe failed", errno));
     }
-    if (!outputPipe(stderr_pipe, Hook)) {
+    if (!outputPipe(stderr_pipe)) {
         const int error_number = errno;
         closeDescriptor(stdout_pipe[0]);
         closeDescriptor(stdout_pipe[1]);
@@ -115,15 +115,20 @@ void createPipes(PipeDescriptors& stdout_pipe, PipeDescriptors& stderr_pipe) {
 
 // Runs in the forked child: redirects output into the pipes and execs the
 // command. Only async-signal-safe calls are allowed here. A program, run by
-// runProgram(), comes with its complete environment.
+// runProgram(), comes with its complete environment. A background command
+// leaves the terminal's session, so nothing it runs can wait for the terminal.
 [[noreturn]] void execChild(PipeDescriptors& stdout_pipe, PipeDescriptors& stderr_pipe, std::vector<char*>& argv,
-                            char** program_environment, PipeDescriptors& input) {
+                            char** program_environment, PipeDescriptors& input, const bool background) {
     closeDescriptor(stdout_pipe[0]);
     closeDescriptor(stderr_pipe[0]);
 
     // A separate group lets interruption terminate the whole command
     // tree instead of leaving grandchildren running in the background.
-    setpgid(0, 0);
+    if (background) {
+        setsid();
+    } else {
+        setpgid(0, 0);
+    }
     if (dup2(stdout_pipe[1], STDOUT_FILENO) == -1 || dup2(stderr_pipe[1], STDERR_FILENO) == -1) {
         _exit(126);
     }
@@ -315,6 +320,25 @@ void sendInput(pollfd& stream, std::string_view& input) {
     }
 }
 
+// Forks and execs a command. Returns -1 and sets errno when fork() fails.
+pid_t startProcess(const std::vector<std::string>& arguments, PipeDescriptors& stdout_pipe,
+                   PipeDescriptors& stderr_pipe, char** program_environment, PipeDescriptors& input,
+                   const bool background = false) {
+    // execvp() takes mutable strings, so it gets its own copies.
+    std::vector<std::string> writable_arguments = arguments;
+    std::vector<char*> argv;
+    argv.reserve(writable_arguments.size() + 1);
+    for (std::string& argument : writable_arguments) {
+        argv.push_back(argument.data());
+    }
+    // execvp() requires a null-terminated argument vector.
+    argv.push_back(nullptr);
+
+    const pid_t pid = fork();
+    if (pid == 0) execChild(stdout_pipe, stderr_pipe, argv, program_environment, input, background);
+    return pid;
+}
+
 microcodex::BashCommandResult runProcess(
     const std::vector<std::string>& arguments, const std::stop_token stop_token,
     const std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
@@ -326,27 +350,13 @@ microcodex::BashCommandResult runProcess(
         throw std::invalid_argument("command must not be empty");
     }
 
-    // execvp() takes mutable strings, so it gets its own copies.
-    std::vector<std::string> writable_arguments = arguments;
-    std::vector<char*> argv;
-    argv.reserve(writable_arguments.size() + 1);
-    for (std::string& argument : writable_arguments) {
-        argv.push_back(argument.data());
-    }
-    // execvp() requires a null-terminated argument vector.
-    argv.push_back(nullptr);
-
     PipeDescriptors stdout_pipe{-1, -1};
     PipeDescriptors stderr_pipe{-1, -1};
-    if (input.empty()) {
-        createPipes(stdout_pipe, stderr_pipe);
-    } else {
-        createPipes<true>(stdout_pipe, stderr_pipe);
-    }
+    createPipes(stdout_pipe, stderr_pipe);
 
     PipeDescriptors channel{-1, -1};
     const bool ready = input.empty() || inputChannel(channel);
-    const pid_t pid = ready ? fork() : -1;
+    const pid_t pid = ready ? startProcess(arguments, stdout_pipe, stderr_pipe, program_environment, channel) : -1;
     if (pid == -1) {
         const int error_number = errno;
         closeDescriptor(stdout_pipe[0]);
@@ -356,9 +366,6 @@ microcodex::BashCommandResult runProcess(
         closeDescriptor(channel[0]);
         closeDescriptor(channel[1]);
         throw std::runtime_error(systemError(ready ? "fork failed" : "socketpair failed", error_number));
-    }
-    if (pid == 0) {
-        execChild(stdout_pipe, stderr_pipe, argv, program_environment, channel);
     }
     closeDescriptor(channel[0]);
 
@@ -423,6 +430,14 @@ std::string shellRcPrefix(const std::filesystem::path& shell) {
     return R"(if [ -n "$ENV" ] && [ -r "$ENV" ]; then . "$ENV"; fi; )";
 }
 
+// Creates an empty private file for the user's temporary directory and sets
+// `path` to it. Returns its descriptor, or -1.
+int temporaryFile(const std::string_view name, std::string& path) {
+    std::error_code error;
+    path = concat({std::filesystem::temp_directory_path(error).native(), "/microcodex-", name, ".XXXXXX"});
+    return error ? -1 : mkstemp(path.data());
+}
+
 class UserShellContext {
 public:
     explicit UserShellContext(const std::stop_token stop_token) {
@@ -434,15 +449,11 @@ public:
             shell_ = "/bin/sh";
         }
 
-        std::string pattern =
-            (std::filesystem::temp_directory_path(error) / "microcodex-shell-snapshot.XXXXXX").string();
-        if (error) return;
-        std::vector<char> writable(pattern.begin(), pattern.end());
-        writable.push_back('\0');
-        const int descriptor = mkstemp(writable.data());
+        std::string path;
+        const int descriptor = temporaryFile("shell-snapshot", path);
         if (descriptor == -1) return;
         close(descriptor);
-        snapshot_ = writable.data();
+        snapshot_ = path;
 
         const std::string snapshot_path = shellSingleQuote(snapshot_.string());
         const std::string script =
@@ -510,6 +521,107 @@ const UserShellContext& userShellContext(const std::stop_token stop_token) {
     return context;
 }
 
+// The program and arguments that run `command` in the user's shell. Blocks
+// lexically recognized destructive commands before starting it, for example:
+// `rm -rf path`, `git reset --hard`, `git clean -fd`, or `mkfs.ext4 device`.
+std::vector<std::string> shellArguments(const std::string& command, const std::stop_token stop_token) {
+    if (command.empty()) throw std::invalid_argument("command must not be empty");
+    if (const auto reason = microcodex::deniedBashCommandReason(command)) {
+        throw std::invalid_argument(concat({"command denied: ", *reason}));
+    }
+    return userShellContext(stop_token).command(command);
+}
+
+// The commands started with background set that the model has not been told
+// have ended. Each leads its own process group and writes to its own file, so
+// no thread has to watch it. When MicroCodex exits, they are stopped and the
+// files are removed.
+class BackgroundCommands {
+    using Command = microcodex::BackgroundCommand;
+
+public:
+    BackgroundCommands() = default;
+    BackgroundCommands(const BackgroundCommands&) = delete;
+    BackgroundCommands& operator=(const BackgroundCommands&) = delete;
+    BackgroundCommands(BackgroundCommands&&) = delete;
+    BackgroundCommands& operator=(BackgroundCommands&&) = delete;
+
+    ~BackgroundCommands() {
+        for (const Command& command : commands_) signalProcess(command.pid, SIGTERM);
+        // One second to clean up, as an interrupted command gets.
+        for (int wait = 0; wait < 50 && !std::ranges::all_of(commands_, hasExited); ++wait) poll(nullptr, 0, 20);
+        for (const Command& command : commands_) killAndReap(command.pid);
+        for (const std::string& output : outputs_) unlink(output.c_str());
+    }
+
+    Command start(const std::string& text, const std::stop_token stop_token) {
+        const std::vector<std::string> arguments = shellArguments(text, stop_token);
+        std::string output;
+        PipeDescriptors file{-1, temporaryFile("output", output)};
+        if (file[1] == -1) throw std::runtime_error(systemError("Could not create the output file", errno));
+        const std::scoped_lock lock(mutex_);
+        outputs_.push_back(output);
+        PipeDescriptors no_input{-1, -1};
+        const pid_t pid = startProcess(arguments, file, file, environ, no_input, true);
+        const int error_number = errno;
+        closeDescriptor(file[1]);
+        if (pid == -1) throw std::runtime_error(systemError("fork failed", error_number));
+        return commands_.emplace_back(Command{.pid = pid, .text = text, .output = std::move(output)});
+    }
+
+    std::vector<Command> running() {
+        const std::scoped_lock lock(mutex_);
+        std::vector<Command> running = commands_;
+        std::erase_if(running, hasExited);
+        return running;
+    }
+
+    bool stop(const pid_t pid) {
+        const std::scoped_lock lock(mutex_);
+        const auto command = std::ranges::find(commands_, pid, &Command::pid);
+        if (command == commands_.end() || hasExited(*command)) return false;
+        signalProcess(pid, command->stopped ? SIGKILL : SIGTERM);
+        command->stopped = true;
+        return true;
+    }
+
+    std::string takeEnded() {
+        const std::scoped_lock lock(mutex_);
+        const auto command = std::ranges::find_if(commands_, hasExited);
+        if (command == commands_.end()) return {};
+        // The shell is still unreaped, so its group ID cannot name another
+        // group yet. Whatever it left running stops with it.
+        kill(-command->pid, SIGTERM);
+        int status = 0;
+        while (waitpid(command->pid, &status, 0) == -1 && errno == EINTR) {}
+        const std::string_view text = command->text;
+        std::string message = concat({"<background_command>\nProcess ", std::to_string(command->pid),
+                                      command->stopped ? " was stopped by the user" : " ended", " with exit code ",
+                                      std::to_string(exitCode(status)), ": ", text.substr(0, text.find('\n')),
+                                      "\nOutput: ", command->output, "\n</background_command>"});
+        commands_.erase(command);
+        return message;
+    }
+
+private:
+    // Leaves an ended shell unreaped, so its process ID stays its own. A
+    // shell that cannot be waited for counts as ended.
+    static bool hasExited(const Command& command) {
+        siginfo_t info{};
+        return waitid(P_PID, static_cast<id_t>(command.pid), &info, WEXITED | WNOHANG | WNOWAIT) != 0 ||
+               info.si_pid != 0;
+    }
+
+    std::mutex mutex_;
+    std::vector<Command> commands_;
+    std::vector<std::string> outputs_;
+};
+
+BackgroundCommands& background() {
+    static BackgroundCommands commands;
+    return commands;
+}
+
 }  // namespace
 
 namespace microcodex {
@@ -518,15 +630,7 @@ std::expected<BashCommandResult, std::string> bash(const std::string& cmd) { ret
 
 std::expected<BashCommandResult, std::string> bash(const std::string& cmd, const std::stop_token stop_token) {
     try {
-        if (cmd.empty()) {
-            return std::unexpected("command must not be empty");
-        }
-        // Block lexically recognized destructive commands before starting the user's shell,
-        // for example: `rm -rf path`, `git reset --hard`, `git clean -fd`, or `mkfs.ext4 device`.
-        if (const auto reason = deniedBashCommandReason(cmd)) {
-            return std::unexpected("command denied: " + std::string(*reason));
-        }
-        BashCommandResult result = runProcess(userShellContext(stop_token).command(cmd), stop_token);
+        BashCommandResult result = runProcess(shellArguments(cmd, stop_token), stop_token);
         if (stop_token.stop_requested()) {
             return std::unexpected("Command interrupted");
         }
@@ -535,6 +639,10 @@ std::expected<BashCommandResult, std::string> bash(const std::string& cmd, const
         return std::unexpected(error.what());
     }
 }
+
+std::vector<BackgroundCommand> backgroundCommands() { return background().running(); }
+bool stopBackgroundCommand(const pid_t pid) { return background().stop(pid); }
+std::string takeEndedCommand() { return background().takeEnded(); }
 
 namespace {
 
@@ -603,6 +711,18 @@ Result executeBash(const ToolArguments& arguments, const std::stop_token stop_to
     if (!command) {
         return std::unexpected(command.error());
     }
+    auto in_background = arguments.boolean("background", false);
+    if (!in_background) return std::unexpected(in_background.error());
+    if (*in_background) {
+        try {
+            const BackgroundCommand started = background().start(*command, stop_token);
+            std::string output = concat({"{\"pid\":", std::to_string(started.pid), ",\"output_file\":"});
+            json::appendString(output, started.output);
+            return ToolResult{.output = output + '}', .edit = {}};
+        } catch (const std::exception& error) {
+            return std::unexpected(error.what());
+        }
+    }
     auto result = bash(*command, stop_token);
     if (!result) {
         return std::unexpected(result.error());
@@ -621,9 +741,13 @@ Result executeBash(const ToolArguments& arguments, const std::stop_token stop_to
 constexpr Definition bash_tool{
     .description =
         "Run a shell command in the user's login-shell environment and return JSON containing stdout, stderr, and "
-        "exit_code.",
+        "exit_code. For a server, a watcher or anything that may take minutes, set background: the call returns at "
+        "once with the pid and the output_file to read. A message tells you when the command ends, even after your "
+        "turn, so never poll: do other work or end your turn. To wait for something, run a loop that exits when it "
+        "happens, such as `until CHECK; do sleep 30; done`; to look again later, run `sleep SECONDS`. `kill PID` stops "
+        "the command.",
     .parameters =
-        R"({"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false})",
+        R"({"type":"object","properties":{"command":{"type":"string"},"background":{"type":"boolean","default":false}},"required":["command"],"additionalProperties":false})",
     .execute = executeBash,
 };
 

@@ -59,6 +59,10 @@ microcodex --continue
 `--continue` picks up the last conversation of the current directory. In a
 session, `/resume` lists the earlier ones.
 
+Servers and long waits, such as "tell me when CI is done", run in the
+background: you can go on working, and the model picks up when the command
+ends. `/ps` lists the running ones and stops them.
+
 To choose how hard the model thinks, pass `--effort` or set `MICROCODEX_EFFORT`
 (the flag wins when both are given):
 

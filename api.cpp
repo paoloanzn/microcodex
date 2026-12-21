@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "bash.h"
 #include "concat.h"
 #include "context-compaction.h"
 #include "conversation.h"
@@ -420,6 +421,7 @@ std::expected<std::stop_token, std::string> CodexApi::beginOperation() {
     active_turn_stop_.emplace();
     turn_running_ = true;
     steerable_ = true;
+    interrupted_ = false;
     return active_turn_stop_->get_token();
 }
 
@@ -581,6 +583,7 @@ void CodexApi::interrupt() noexcept {
     const std::lock_guard lock(turn_mutex_);
     if (active_turn_stop_) {
         active_turn_stop_->request_stop();
+        interrupted_ = true;
     }
 }
 
@@ -592,11 +595,12 @@ bool CodexApi::steer(const std::string_view message) {
     return true;
 }
 
-std::string CodexApi::takeSteer(const std::string_view turn_id) {
+std::string CodexApi::takeSteer(const std::string_view turn_id, const bool ended_commands) {
     std::string message;
     {
         const std::lock_guard lock(turn_mutex_);
         if (!shutdown_requested_) message.swap(steer_);
+        if (message.empty() && ended_commands && !interrupted_) message = takeEndedCommand();
         steerable_ = turn_running_ || !message.empty();
     }
     if (!message.empty()) emitEvent(CodexEventType::Steered, turn_id, message);
@@ -604,7 +608,7 @@ std::string CodexApi::takeSteer(const std::string_view turn_id) {
 }
 
 void CodexApi::readSteer(const HookTurn& turn) {
-    const std::string message = takeSteer(turn.turn);
+    const std::string message = takeSteer(turn.turn, true);
     if (message.empty()) return;
     const std::string reason = hooks_.run(turn, {.name = HookKind::UserPromptSubmit, .text = message});
     if (reason.empty()) {

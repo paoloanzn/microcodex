@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <sys/types.h>
+
 #include <cstddef>
 #include <expected>
 #include <stop_token>
@@ -20,6 +22,24 @@ struct BashCommandResult {
 
 std::expected<BashCommandResult, std::string> bash(const std::string& cmd);
 std::expected<BashCommandResult, std::string> bash(const std::string& cmd, std::stop_token stop_token);
+
+// A command that the bash tool started with background set. It runs on after
+// the call, and is stopped when MicroCodex exits.
+struct BackgroundCommand {
+    pid_t pid;
+    std::string text;
+    std::string output;    // the file that receives its stdout and stderr
+    bool stopped = false;  // the user asked it to stop
+};
+
+// The ones that are still running, oldest first.
+std::vector<BackgroundCommand> backgroundCommands();
+// Sends SIGTERM to the command's process group and, when called again,
+// SIGKILL. Returns false when no such command is running.
+bool stopBackgroundCommand(pid_t pid);
+// The message that tells the model about one command that has ended, or an
+// empty string. Each ended command is reported once.
+std::string takeEndedCommand();
 
 // Only for reviewed hook declarations. The event goes to stdin, never into shell source.
 std::expected<BashCommandResult, std::string> runHookCommand(const std::string& command, std::string_view input,

@@ -8,6 +8,7 @@
 // largest part of a static executable that only reads and writes bytes.
 
 #include <fcntl.h>
+#include <poll.h>  // IWYU pragma: keep
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -126,6 +127,13 @@ public:
     explicit LineReader(File file) : file_(std::move(file)) {}
 
     explicit operator bool() const { return static_cast<bool>(file_); }
+
+    // Whether getline() has something to read, or the input has ended. Waits
+    // up to `milliseconds` for it.
+    [[nodiscard]] bool ready(const int milliseconds) const {
+        pollfd input{.fd = file_.get(), .events = POLLIN, .revents = 0};
+        return position_ != buffer_.size() || ::poll(&input, 1, milliseconds) > 0;
+    }
 
     bool getline(std::string& line) {
         line.clear();

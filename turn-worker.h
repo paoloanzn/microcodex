@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <csignal>
 #include <cstdint>
 #include <exception>
 #include <expected>
@@ -15,6 +16,21 @@
 #include "conversation.h"
 
 namespace microcodex::detail {
+
+// Set when SIGHUP or SIGTERM asks the session to end. A main loop that looks
+// at it returns normally, which stops the background commands. The commands
+// would outlive a session that the signal killed.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): a signal handler can reach nothing else.
+inline volatile std::sig_atomic_t end_requested = 0;
+
+inline void watchEndRequests() {
+    for (const int signal_number : {SIGHUP, SIGTERM}) {
+        // A signal ignored on entry, as SIGHUP is under nohup, stays ignored.
+        if (std::signal(signal_number, [](int /*signal*/) { end_requested = 1; }) == SIG_IGN) {
+            static_cast<void>(std::signal(signal_number, SIG_IGN));
+        }
+    }
+}
 
 enum class Work : std::uint8_t {
     Turn,

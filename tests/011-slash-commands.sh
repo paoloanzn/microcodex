@@ -122,3 +122,84 @@ STDOUT
 STDERR
 
 case_cwd=$previous_case_cwd
+
+# Drives background commands through the terminal UI. The mock server checks
+# each message the model gets about them.
+background_driver=$(cat <<'RUBY'
+require "io/console"
+require "pty"
+require "timeout"
+
+mock_dir = ARGV.first
+ENV["TERM"] = "xterm-256color"
+PTY.spawn("microcodex") do |reader, writer, pid|
+  writer.winsize = [40, 160]
+  output = "".b
+  drain = Thread.new do
+    loop { output << reader.readpartial(4096).b }
+  rescue EOFError, Errno::EIO
+    nil
+  end
+  wait = lambda do |what, &ready|
+    Timeout.timeout(10) { sleep 0.02 until ready.call }
+  rescue Timeout::Error
+    abort "timed out waiting for #{what}"
+  end
+  shows = ->(text) { wait.call(text) { output.include?(text) } }
+  request = ->(number) { wait.call("request #{number}") { File.exist?(File.join(mock_dir, "request-#{number}.txt")) } }
+  type = lambda do |text|
+    writer.write(text)
+    sleep 0.1
+  end
+
+  shows.call("\e[?2004h")
+  type.call("/ps\r")
+  shows.call("No background command is running")
+  type.call("Start them\r")
+  shows.call("All started")
+  shows.call("3 running")
+  # The end of a command must not start a turn under an open picker.
+  type.call("/ps\r")
+  shows.call("sleep 61")
+  File.write("go", "")
+  sleep 0.6
+  abort "a turn started under an open picker" if File.exist?(File.join(mock_dir, "request-3.txt"))
+  type.call("\x03")
+  request.call(3)
+  shows.call("It went")
+  type.call("/ps stop 1\r")
+  shows.call("No background command 1 is running")
+  type.call("/ps stop #{File.read("plain.pid").to_i}\r")
+  request.call(4)
+  shows.call("was stopped by the user")
+  # The command that is left ignores SIGTERM, so it stays in the picker. A
+  # hangup, as from a closed terminal window, must still stop it.
+  wait.call("the stubborn command") { File.size?("stubborn.pid") }
+  type.call("/ps\r\r")
+  type.call("/ps\r")
+  shows.call("stopping")
+  Process.kill("HUP", pid)
+  _, status = Timeout.timeout(10) { Process.wait2(pid) }
+  drain.join
+  stubborn = File.read("stubborn.pid").to_i
+  alive = begin
+    Process.kill(0, stubborn)
+  rescue Errno::ESRCH
+    false
+  end
+  abort "a background command outlived MicroCodex" if alive
+  exit(status.exitstatus || 1)
+end
+RUBY
+)
+background_home=$TEST_WORKDIR/background-home
+write_test_credentials "$background_home" || exit 1
+mkdir -p "$TEST_WORKDIR/background-project" || exit 1
+# shellcheck disable=SC2034 # run.sh runs each case from case_cwd.
+case_cwd=$TEST_WORKDIR/background-project
+mock_dir=$TEST_WORKDIR/mock-$((tests_run + 2))
+expect_process "T11.10: a background command's end starts a turn, /ps stops one, and leaving stops the rest" 0 \
+    run_with_mock background env CODEX_HOME="$background_home" PATH="$TEST_BIN_DIR:$PATH" \
+        "$RUBY" -e "$background_driver" "$mock_dir" <<'STDOUT' 3<<'STDERR'
+STDOUT
+STDERR

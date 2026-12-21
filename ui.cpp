@@ -36,6 +36,7 @@
 #include "agent.h"
 #include "api.h"
 #include "ask-user-question.h"
+#include "bash.h"
 #include "composer.h"
 #include "concat.h"
 #include "conversation.h"
@@ -168,6 +169,7 @@ struct UiState {
     std::string active_model;
     std::string active_effort;
     std::size_t context_percent = 0;
+    std::size_t background_commands = 0;
     // The transcript entry whose message Up or Down put in the composer.
     std::size_t recalled = 0;
     // The open slash-command picker. While it is set it takes the keys.
@@ -332,6 +334,14 @@ UiEntry* findToolEntry(UiState& state, const std::string_view call_id) {
 }
 // Adds one saved response item to the transcript: a message, a tool call, or
 // the output of an earlier tool call. Other item types are skipped.
+// The notice in a message that the session wrote to the model in the user's
+// place. Empty for a message from the user.
+std::string_view sessionNotice(const std::string_view message) {
+    if (!message.starts_with("<turn_aborted>\n") && !message.starts_with("<background_command>\n")) return {};
+    const std::size_t start = message.find('\n') + 1;
+    return message.substr(start, message.rfind('\n') - start);
+}
+
 std::expected<void, std::string> addSavedItem(UiState& state, const microcodex::SavedTurn& turn,
                                               const std::string& item) {
     auto message = microcodex::responseMessage(item);
@@ -340,8 +350,10 @@ std::expected<void, std::string> addSavedItem(UiState& state, const microcodex::
         if (state.has_hooks && value->role == "developer") return {};
         const bool user = value->role == "user";
         EntryKind kind = user ? EntryKind::User : EntryKind::Assistant;
-        // The end of an interrupted turn is saved as a user message.
-        if (user && value->text.starts_with("<turn_aborted>")) kind = EntryKind::Notice;
+        if (const std::string_view notice = sessionNotice(value->text); user && !notice.empty()) {
+            kind = EntryKind::Notice;
+            value->text = std::string(notice);
+        }
         addEntry(state, {
                             .kind = kind,
                             .turn_id = turn.id,
@@ -522,10 +534,15 @@ void applyEvent(UiState& state, const microcodex::CodexEvent& event) {
             state.status = "Turn interrupted";
             break;
 
-        case CodexEventType::Steered: state.steering = false; [[fallthrough]];
-        case CodexEventType::HookMessage:
-            addMessage(state, event.type == CodexEventType::Steered ? EntryKind::User : EntryKind::Notice, event.text);
+        case CodexEventType::Steered: {
+            const std::string_view notice = sessionNotice(event.text);
+            if (notice.empty()) state.steering = false;
+            addMessage(state, notice.empty() ? EntryKind::User : EntryKind::Notice,
+                       notice.empty() ? event.text : notice);
             break;
+        }
+
+        case CodexEventType::HookMessage: addMessage(state, EntryKind::Notice, event.text); break;
 
         case CodexEventType::Error:
             finishAssistantEntries(state, event.turn_id);
@@ -538,12 +555,13 @@ void applyEvent(UiState& state, const microcodex::CodexEvent& event) {
     state.dirty = true;
 }
 
-// Copies what the footer shows about the agent. Called after each event that
-// can change it.
+// Copies what the footer shows about the agent and its commands. Called after
+// each event that can change it.
 void refreshAgentStatus(UiState& state, microcodex::CodexApi& api) {
     state.active_model = api.model();
     state.active_effort = api.reasoningEffort();
     state.context_percent = api.contextPercent();
+    state.background_commands = microcodex::backgroundCommands().size();
 }
 
 void applyPendingEvents(UiState& state, microcodex::CodexApi& api, PendingEvents& pending) {
@@ -1015,6 +1033,9 @@ StyledLine footerLine(const UiState& state, const bool turn_active, const Overla
                concat({state.active_model, " ", state.active_effort, "  ·  ", std::to_string(state.context_percent),
                        "% context  ·  "}),
                muted_foreground);
+    if (state.background_commands != 0) {
+        appendSpan(line, std::to_string(state.background_commands) + " running /ps  ·  ", muted_foreground);
+    }
     std::string_view keys = turn_active ? "esc / ctrl + c interrupt   ctrl + q quit"
                                         : "enter send   ctrl + j newline   ctrl + r reset   ctrl + d quit";
     if (overlay == Overlay::CommandMenu) {
@@ -1397,6 +1418,14 @@ void sendMessage(UiState& state, TurnWorker& turn, std::string message) {
     startWorker(state, turn, std::move(message));
 }
 
+// While no turn runs, a background command that ended starts one, but not
+// under an open picker or question.
+void reportEndedCommand(UiState& state, microcodex::CodexApi& api, TurnWorker& turn) {
+    if (turn.active() || state.picker || state.question) return;
+    std::string news = api.takeSteer({}, true);
+    if (!news.empty()) startWorker(state, turn, std::move(news));
+}
+
 void openConversationPicker(UiState& state, const microcodex::CodexApi& api,
                             const microcodex::ConversationList& recent);
 
@@ -1492,7 +1521,8 @@ void openTurnPicker(UiState& state, const microcodex::CodexApi& api, const bool 
             auto message = microcodex::responseMessage(saved.items.front());
             if (!message) continue;
             const std::optional<microcodex::ResponseMessage>& value = *message;
-            if (!value) continue;
+            // A background command that ended started the turn, not the user.
+            if (!value || !sessionNotice(value->text).empty()) continue;
             picker.options.push_back({.label = pickerLine(value->text),
                                       .description = "turn " + std::to_string(saved.number),
                                       .command = (fork ? "/fork " : "/rewind ") + std::to_string(saved.number)});
@@ -1627,6 +1657,12 @@ void applyCommandEffect(UiState& state, microcodex::CodexApi& api, TurnWorker& t
                    },
                    [&](microcodex::RewindConversation& rewind) { rewindConversation(state, api, turn, rewind); },
                    [&](microcodex::ResumeConversation& resume) { resumeConversation(state, api, turn, resume.id); },
+                   [&state](microcodex::StopBackgroundCommand& stop) {
+                       if (!microcodex::stopBackgroundCommand(stop.pid)) {
+                           addMessage(state, EntryKind::Error,
+                                      concat({"No background command ", std::to_string(stop.pid), " is running"}));
+                       }
+                   },
                    [&state](microcodex::Quit& /*quit*/) { state.quitting = true; },
                    [&state](microcodex::OpenPicker& picker) {
                        if (picker.options.empty()) return;
@@ -1648,7 +1684,8 @@ void applyCommandEffect(UiState& state, microcodex::CodexApi& api, TurnWorker& t
 }
 
 microcodex::CommandSnapshot commandSnapshot(const microcodex::CodexApi& api, const TurnWorker& turn) {
-    microcodex::CommandSnapshot snapshot{.turn_running = turn.active(), .agent = std::nullopt};
+    microcodex::CommandSnapshot snapshot{
+        .turn_running = turn.active(), .agent = std::nullopt, .background = microcodex::backgroundCommands()};
     if (!snapshot.turn_running) {
         if (auto status = api.status()) snapshot.agent = std::move(*status);
     }
@@ -2126,10 +2163,13 @@ std::expected<void, std::string> runInteractive(CodexApiConfig config, const Sla
     auto configured = configureTerminal();
     if (!configured) return configured;
 
+    detail::watchEndRequests();
+
     std::string terminal_error;
-    while (!state.quitting) {
+    while (!state.quitting && detail::end_requested == 0) {
         applyPendingEvents(state, api, pending);
         collectFinishedTurn(state, api, pending, turn);
+        reportEndedCommand(state, api, turn);
 
         if (state.dirty) {
             const int rendered = render(state, commands, turn.active());

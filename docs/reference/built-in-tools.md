@@ -110,6 +110,7 @@ Runs a shell command.
 | Argument | Type | Default | Notes |
 |---|---|---|---|
 | `command` | string | required | Shell source, run with `-c`. |
+| `background` | boolean | `false` | Return at once and let the command [run on](#background-commands). |
 
 The output is a JSON object with the command's output and status:
 
@@ -155,6 +156,46 @@ output of background processes (`sleep 60 > /dev/null 2>&1 &`) to avoid this.
 
 The complete output is kept in memory until the command exits, and is then
 cut to 64 KiB.
+
+### Background commands
+
+With `background`, the call returns as soon as the command has started. The
+model then goes on working, or ends its turn:
+
+```json
+{"pid":4242,"output_file":"/tmp/microcodex-output.x3kQ9f"}
+```
+
+The output file receives stdout and stderr as the command writes them, and
+the model looks at it with [`read`](#read). Its size is not limited. The
+command has no terminal and an empty standard input, and the tool timeout and
+an interrupted turn leave it running. The denied commands are the same.
+
+When the command ends, the model gets a message with the exit code, the first
+line of the command and the output file:
+
+```text
+<background_command>
+Process 4242 ended with exit code 0: until gh pr checks 70; do sleep 30; done
+Output: /tmp/microcodex-output.x3kQ9f
+</background_command>
+```
+
+A running turn [reads it](../concepts/turn-lifecycle.md#background-commands)
+after its current tool calls. In the terminal UI and `serve`, it otherwise
+starts a turn. So the model never polls. To wait for something, it runs a loop
+that exits when that happens, as above; to look again later, it runs `sleep`.
+
+The model stops a command with `kill PID`, and the user with
+[`/ps`](cli.md#slash-commands). Processes that the command's shell leaves
+behind get `SIGTERM` when its end is reported.
+
+Background commands belong to the MicroCodex process, not to a conversation,
+so `/new` and `/resume` leave them running. When MicroCodex exits, also
+because its terminal was closed, they get `SIGTERM`, then `SIGKILL` one second
+later, and the output files are deleted. A one-shot prompt and a sub-agent exit
+after their only turn, and the model is told so. Only `SIGKILL`, a crash or a
+second Ctrl-C in a one-shot prompt leaves commands and files behind.
 
 ### Denied commands
 

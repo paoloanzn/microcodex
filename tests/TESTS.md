@@ -72,6 +72,10 @@ Serve scenarios drive `microcodex serve` through stdin and compare its JSON
 event lines: a tool turn with edit display data, rejected commands, an
 interrupt sent on stdin followed by a turn that continues the conversation, and
 steering messages read after a tool call or sent as the next turn.
+Background command scenarios cover all three modes: a one-shot turn that hears
+that a command ended, `serve` and the terminal UI starting a turn for one that
+ends while they are idle, `/ps` stopping one, and no command or output file
+left after MicroCodex exits, also when its terminal hangs up.
 Sub-agent scenarios run the real `agent` tool: the mock server answers the
 parent and the MicroCodex process it starts in turn, through a first task and
 a follow-up that resumes the sub-agent. Another case sends `SIGTERM` to a

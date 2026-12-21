@@ -3,7 +3,8 @@
 
 # Plays one serve session. Each step is a command line for its stdin, or
 # "FILE TEXT", which waits until FILE contains TEXT before the next step.
-# The session's stdout is printed with every UUID replaced by ID.
+# The session's stdout is printed with every UUID replaced by ID, and a
+# background command's process ID and output file by PID and OUTPUT.
 # shellcheck disable=SC2016 # The script is expanded by the child shell.
 serve_session='
 log=$1
@@ -22,7 +23,8 @@ for step in "$@"; do
     esac
 done | microcodex serve > "$log"
 status=$?
-sed -E "s/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/ID/g" "$log"
+sed -E "s/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/ID/g; s/(pid[^0-9]*|Process )[0-9]+/\1PID/
+    s#/[^ ]*/microcodex-output\.[A-Za-z0-9]+#OUTPUT#" "$log"
 exit "$status"
 '
 
@@ -124,5 +126,24 @@ expect_process "T12.5: the model reads joined steering messages after a tool cal
 {"event":"turn_started","turn":"ID"}
 {"event":"text_delta","turn":"ID","text":"Third answer"}
 {"event":"turn_completed","turn":"ID","text":"Third answer"}
+STDOUT
+STDERR
+
+# The command ends once the turn is over, so its end has to start the next one.
+log=$TEST_WORKDIR/serve-background.log
+expect_process "T12.6: a background command that ends while serve is idle starts a turn" 0 \
+    run_with_mock background-serve env CODEX_HOME="$serve_home" SERVE_LOG="$log" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -c "$serve_session" serve-session "$log" \
+        '{"op":"send","text":"Wait in the background"}' "$log completed.*ended" <<'STDOUT' 3<<'STDERR'
+{"event":"conversation","id":"ID"}
+{"event":"turn_started","turn":"ID"}
+{"event":"tool_started","turn":"ID","call":"call_0","tool":"bash","args":"{\"command\":\"until grep -q turn_comp[l]eted \\\"$SERVE_LOG\\\"; do sleep 0.01; done\",\"background\":true}"}
+{"event":"tool_finished","turn":"ID","call":"call_0","tool":"bash","output":"{\"pid\":PID,\"output_file\":\"OUTPUT\"}","ok":true}
+{"event":"text_delta","turn":"ID","text":"Waiting"}
+{"event":"turn_completed","turn":"ID","text":"Waiting"}
+{"event":"steered","text":"<background_command>\nProcess PID ended with exit code 0: until grep -q turn_comp[l]eted \"$SERVE_LOG\"; do sleep 0.01; done\nOutput: OUTPUT\n</background_command>"}
+{"event":"turn_started","turn":"ID"}
+{"event":"text_delta","turn":"ID","text":"It ended"}
+{"event":"turn_completed","turn":"ID","text":"It ended"}
 STDOUT
 STDERR

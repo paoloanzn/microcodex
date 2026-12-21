@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Paolo Anzani
 // SPDX-License-Identifier: Apache-2.0
 
+#include <sys/types.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -15,6 +17,7 @@
 #include <vector>
 
 #include "api.h"
+#include "bash.h"
 #include "builtin-registry.h"
 #include "concat.h"
 #include "hooks.h"
@@ -135,6 +138,27 @@ CommandEffect resumeCommand(const std::string_view arguments, const CommandSnaps
     return ResumeConversation{std::string(arguments)};
 }
 
+CommandEffect psCommand(const std::string_view arguments, const CommandSnapshot& snapshot) {
+    constexpr std::string_view stop = "stop ";
+    if (arguments.empty()) {
+        if (snapshot.background.empty()) return ShowNotice{"No background command is running"};
+        OpenPicker picker{.title = "Stop a background command", .options = {}, .selected = 0};
+        for (const BackgroundCommand& command : snapshot.background) {
+            const std::string pid = std::to_string(command.pid);
+            picker.options.push_back({
+                .label = pid,
+                .description = (command.stopped ? "stopping  " : "") + command.text.substr(0, command.text.find('\n')),
+                .command = "/ps stop " + pid,
+            });
+        }
+        return picker;
+    }
+    const auto pid = arguments.starts_with(stop) ? json::unsignedInteger<std::uint32_t>(arguments.substr(stop.size()))
+                                                 : std::nullopt;
+    if (!pid) return ShowError{"Usage: /ps [stop pid]"};
+    return StopBackgroundCommand{static_cast<pid_t>(*pid)};
+}
+
 CommandEffect statusCommand(std::string_view /*arguments*/, const CommandSnapshot& snapshot) {
     if (!snapshot.agent) return ShowError{"The agent status is not available"};
     const CodexApiStatus& agent = *snapshot.agent;
@@ -192,6 +216,11 @@ constexpr auto commands = std::to_array<CommandDefinition>({
      .run = resumeCommand},
     {.name = "new", .description = "Start a new conversation", .hint = {}, .run = simpleCommand<ResetConversation>},
     {.name = "status", .description = "Show the model, effort and context usage", .hint = {}, .run = statusCommand},
+    {.name = "ps",
+     .description = "List background commands and stop one",
+     .hint = "[stop pid]",
+     .run = psCommand,
+     .during_turn = true},
     {.name = "hooks",
      .description = "Review and manage command hooks",
      .hint = "[trust|disable id]",
