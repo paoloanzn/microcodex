@@ -503,8 +503,8 @@ std::expected<void, std::string> applyConversationEnvironment(microcodex::CodexA
     // A sub-agent works on its parent's files, which the parent's turn
     // snapshot already holds.
     const char* snapshots = std::getenv("MICROCODEX_WORKSPACE_SNAPSHOTS");
-    config.workspace_snapshots =
-        !microcodex::isSubAgent() && (snapshots == nullptr || std::string_view(snapshots) != "0");
+    config.sub_agent = microcodex::isSubAgent();
+    config.workspace_snapshots = !config.sub_agent && (snapshots == nullptr || std::string_view(snapshots) != "0");
     return applyToolTimeoutEnvironment(config);
 }
 

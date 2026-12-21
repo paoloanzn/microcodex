@@ -23,7 +23,6 @@
 #include <utility>
 #include <vector>
 
-#include "agent.h"
 #include "concat.h"
 #include "io.h"
 #include "json.h"
@@ -36,8 +35,6 @@ namespace microcodex {
 
 namespace {
 
-// Ends the metadata of a sub-agent's conversation, which the user did not start.
-constexpr std::string_view sub_agent_member = R"(,"sub_agent":true)";
 constexpr std::size_t maximum_record_bytes = std::size_t{16} * 1024 * 1024;
 
 std::string systemError(const std::string_view operation) {
@@ -105,6 +102,7 @@ std::expected<ConversationMetadata, std::string> parseMetadata(const std::string
         .created_at = std::move(*created_at),
         .working_directory = std::move(*working_directory),
         .model = std::move(*model),
+        .sub_agent = json::scalarMember(line, "sub_agent").value_or("") == "true",
     };
 }
 
@@ -168,7 +166,7 @@ std::string metadataRecord(const ConversationMetadata& metadata) {
     json::appendJsonString(record, metadata.working_directory);
     record += ",\"model\":";
     json::appendJsonString(record, metadata.model);
-    if (isSubAgent()) record += sub_agent_member;
+    if (metadata.sub_agent) record += R"(,"sub_agent":true)";
     record += '}';
     return record;
 }
@@ -678,17 +676,18 @@ std::expected<std::vector<SavedTurn>, std::string> ConversationFile::readTurnsBe
 
 namespace {
 
-// The message that starts the first turn, from the records after the metadata,
-// or nothing when there is no turn.
+// The start of the message that began the first turn, from the records after
+// the metadata, or nothing when there is no turn.
 std::string firstMessage(io::LineReader& records) {
-    // A turn begins with the user's message, so its text is the first "text"
-    // member. Quotes inside JSON strings are escaped, so nothing else matches.
-    constexpr std::string_view text_member = R"("text":)";
+    constexpr std::size_t maximum_bytes = 512;
     for (std::string line; records.getline(line);) {
-        std::size_t position = line.find(text_member);
-        if (position == std::string::npos) continue;
-        position += text_member.size();
-        return json::parseJsonString(line, position).value_or("");
+        auto turn = parseTurn(line);
+        if (!turn) continue;
+        auto message = responseMessage(turn->items.front());
+        if (!message) break;
+        const std::optional<ResponseMessage>& value = *message;
+        if (value) return value->text.substr(0, maximum_bytes);
+        break;
     }
     return {};
 }
@@ -722,7 +721,7 @@ std::expected<ConversationList, std::string> listConversations(const bool recent
         std::string message;
         struct stat info {};
         if (recent) {
-            if (metadata->working_directory != working_directory || line.contains(sub_agent_member)) continue;
+            if (metadata->sub_agent || metadata->working_directory != working_directory) continue;
             message = firstMessage(records);
             if (message.empty() || ::stat(entries->path().c_str(), &info) != 0) continue;
             // Every time from 2001 to 2286 has 10 digits, so the text sorts like the number.

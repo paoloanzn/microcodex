@@ -76,6 +76,8 @@ struct CodexApiConfig {
     // compaction threshold for every model, including after setModel().
     std::optional<std::size_t> compact_at_tokens_override;
     bool persist_conversation = true;
+    // Mark the saved conversation as a sub-agent's, so it is not offered to resume.
+    bool sub_agent = false;
     // Save a workspace snapshot before each saved turn, when the working
     // directory is in a git work tree, so /rewind and /fork can restore files.
     // MICROCODEX_WORKSPACE_SNAPSHOTS=0 turns it off; sub-agents never take one.

@@ -157,6 +157,9 @@ struct TranscriptView {
     int rows = 0;
 };
 
+using microcodex::detail::TurnWorker;
+using microcodex::detail::Work;
+
 struct UiState {
     bool has_hooks = false;
     std::deque<UiEntry> transcript;
@@ -183,7 +186,8 @@ struct UiState {
     TranscriptView transcript_view;
     std::chrono::steady_clock::time_point turn_started_at;
     int working_row = -1;
-    bool compacting = false;
+    // What the worker does while it is active.
+    Work work = Work::Turn;
     // A steering message is waiting for the running turn to read it.
     bool steering = false;
     bool tool_output_expanded = false;
@@ -267,8 +271,6 @@ struct WrappedText {
     std::size_t cursor_line = 0;
     int cursor_column = 0;
 };
-
-using microcodex::detail::TurnWorker;
 
 std::size_t editBytes(const std::shared_ptr<const microcodex::EditResult>& edit) {
     if (!edit) return 0;
@@ -536,10 +538,20 @@ void applyEvent(UiState& state, const microcodex::CodexEvent& event) {
     state.dirty = true;
 }
 
-void applyPendingEvents(UiState& state, PendingEvents& pending) {
-    for (const microcodex::CodexEvent& event : pending.take()) {
+// Copies what the footer shows about the agent. Called after each event that
+// can change it.
+void refreshAgentStatus(UiState& state, microcodex::CodexApi& api) {
+    state.active_model = api.model();
+    state.active_effort = api.reasoningEffort();
+    state.context_percent = api.contextPercent();
+}
+
+void applyPendingEvents(UiState& state, microcodex::CodexApi& api, PendingEvents& pending) {
+    const std::vector<microcodex::CodexEvent> events = pending.take();
+    for (const microcodex::CodexEvent& event : events) {
         applyEvent(state, event);
     }
+    if (!events.empty()) refreshAgentStatus(state, api);
     if (pending.takeDroppedFlag()) {
         state.status = "A display update was dropped (out of memory)";
         state.dirty = true;
@@ -962,7 +974,9 @@ StyledLine workingLine(const UiState& state) {
     StyledLine line;
     appendSpan(line, solid_bullet ? "• " : "◦ ", solid_bullet ? TB_DEFAULT : muted_foreground | TB_DIM);
 
-    const std::string_view label = state.compacting ? "Compacting context" : "Working";
+    std::string_view label = "Working";
+    if (state.work == Work::Compaction) label = "Compacting context";
+    if (state.work == Work::ConversationList) label = "Loading conversations";
     constexpr int padding = 10;
     constexpr int band_half_width = 5;
     const int period = static_cast<int>(label.size()) + (padding * 2);
@@ -1341,17 +1355,16 @@ void setComposerText(UiState& state, std::string text) {
     state.dirty = true;
 }
 
-// A message starts a turn; no message requests manual compaction. Both own
-// the same worker slot so interrupt, quit and command refusal work for either.
-void startWorker(UiState& state, TurnWorker& turn, std::optional<std::string> message) {
-    const bool compacting = !message;
+// All work owns the same worker slot, so quit and command refusal work the
+// same for a turn, a manual compaction and the conversation list.
+void startWorker(UiState& state, TurnWorker& turn, std::string message, const Work work = Work::Turn) {
     try {
-        turn.start(std::move(message));
-        state.compacting = compacting;
+        turn.start(std::move(message), work);
+        state.work = work;
         state.turn_started_at = std::chrono::steady_clock::now();
-        state.status = compacting ? "Compacting context..." : "Starting turn...";
+        state.status = work == Work::Turn ? "Starting turn..." : "Running command...";
     } catch (const std::exception& error) {
-        state.status = compacting ? "Could not start compaction" : "Could not start turn";
+        state.status = work == Work::Turn ? "Could not start turn" : "Could not start the command";
         addNoticeOnce(state, EntryKind::Error, concat({state.status, ": ", error.what()}));
     }
     state.dirty = true;
@@ -1369,8 +1382,8 @@ void startTurn(UiState& state, microcodex::CodexApi& api, TurnWorker& turn) {
 
     std::string message = state.composer.message();
     if (turn.active()) {
-        // Compaction reads no messages, so its input stays in the composer.
-        if (state.compacting || !api.steer(message)) return;
+        // Only a turn reads messages. Otherwise the input stays in the composer.
+        if (state.work != Work::Turn || !api.steer(message)) return;
         state.steering = true;
     } else {
         sendMessage(state, turn, std::move(message));
@@ -1384,7 +1397,10 @@ void sendMessage(UiState& state, TurnWorker& turn, std::string message) {
     startWorker(state, turn, std::move(message));
 }
 
-void collectFinishedTurn(UiState& state, PendingEvents& pending, TurnWorker& turn) {
+void openConversationPicker(UiState& state, const microcodex::CodexApi& api,
+                            const microcodex::ConversationList& recent);
+
+void collectFinishedTurn(UiState& state, microcodex::CodexApi& api, PendingEvents& pending, TurnWorker& turn) {
     if (!turn.ready()) {
         return;
     }
@@ -1394,11 +1410,16 @@ void collectFinishedTurn(UiState& state, PendingEvents& pending, TurnWorker& tur
         // All normal terminal events are emitted before sendUserMessage()
         // returns. Drain once more before deciding whether an error still
         // needs to be displayed.
-        applyPendingEvents(state, pending);
-        if (state.compacting) {
-            addMessage(state, result ? EntryKind::Notice : EntryKind::Error,
-                       result ? "Context compacted" : result.error());
+        applyPendingEvents(state, api, pending);
+        if (state.work != Work::Turn) {
             state.status = "Ready";
+            if (!result) {
+                addMessage(state, EntryKind::Error, result.error());
+            } else if (state.work == Work::Compaction) {
+                addMessage(state, EntryKind::Notice, "Context compacted");
+            } else {
+                openConversationPicker(state, api, turn.takeConversations());
+            }
         } else if (!result) {
             state.asked_questions.clear();
             addNoticeOnce(state, EntryKind::Error, result.error());
@@ -1414,7 +1435,7 @@ void collectFinishedTurn(UiState& state, PendingEvents& pending, TurnWorker& tur
         state.status = "Turn failed";
     }
 
-    state.compacting = false;
+    refreshAgentStatus(state, api);
     state.dirty = true;
     // A turn that failed or was interrupted cleared its questions above.
     if (!state.asked_questions.empty()) {
@@ -1441,6 +1462,7 @@ void resetConversation(UiState& state, microcodex::CodexApi& api, const TurnWork
         state.scroll = 0;
         state.status = "Conversation reset";
     }
+    refreshAgentStatus(state, api);
     state.dirty = true;
 }
 
@@ -1505,41 +1527,48 @@ void reloadTranscript(UiState& state, microcodex::CodexApi& api) {
     if (!loaded) addMessage(state, EntryKind::Error, loaded.error());
 }
 
-// Without an ID, opens a picker of this directory's other conversations;
+// Opens a picker of the conversations the worker found, except the open one;
 // choosing one runs /resume with its ID.
-void resumeConversation(UiState& state, microcodex::CodexApi& api, const std::string& id) {
-    if (!id.empty()) {
-        auto resumed = api.resumeConversation(id);
-        if (!resumed) {
-            addMessage(state, EntryKind::Error, resumed.error());
-            return;
+void openConversationPicker(UiState& state, const microcodex::CodexApi& api,
+                            const microcodex::ConversationList& recent) {
+    microcodex::OpenPicker picker{.title = "Resume", .options = {}, .selected = 0};
+    for (const auto& [last_used, conversation] : recent) {
+        if (conversation.metadata.id == api.conversationId()) continue;
+        std::time_t age = (std::time(nullptr) - conversation.last_used) / 60;
+        char unit = 'm';
+        if (age >= 60) {
+            age /= 60;
+            unit = 'h';
+            if (age >= 24) {
+                age /= 24;
+                unit = 'd';
+            }
         }
-        reloadTranscript(state, api);
-        state.status = "Conversation resumed";
+        picker.options.push_back({.label = std::to_string(age) + unit + " ago",
+                                  .description = pickerLine(conversation.message),
+                                  .command = "/resume " + conversation.metadata.id});
+    }
+    openPicker(state, std::move(picker), "There is no earlier conversation in this directory");
+}
+
+// Without an ID, has the worker list this directory's conversations for the
+// picker, because that reads a file for each one.
+void resumeConversation(UiState& state, microcodex::CodexApi& api, TurnWorker& turn, const std::string& id) {
+    if (turn.active()) {
+        addMessage(state, EntryKind::Error, "Cannot resume while a turn is running");
         return;
     }
-    auto recent = microcodex::listConversations(true);
-    microcodex::OpenPicker picker{.title = "Resume", .options = {}, .selected = 0};
-    if (recent) {
-        for (const auto& [last_used, conversation] : *recent) {
-            if (conversation.metadata.id == api.conversationId()) continue;
-            std::time_t age = (std::time(nullptr) - conversation.last_used) / 60;
-            char unit = 'm';
-            if (age >= 60) {
-                age /= 60;
-                unit = 'h';
-                if (age >= 24) {
-                    age /= 24;
-                    unit = 'd';
-                }
-            }
-            picker.options.push_back({.label = std::to_string(age) + unit + " ago",
-                                      .description = pickerLine(conversation.message),
-                                      .command = "/resume " + conversation.metadata.id});
-        }
+    if (id.empty()) {
+        startWorker(state, turn, {}, Work::ConversationList);
+        return;
     }
-    openPicker(state, std::move(picker),
-               recent ? std::string_view("There is no earlier conversation in this directory") : recent.error());
+    auto resumed = api.resumeConversation(id);
+    if (!resumed) {
+        addMessage(state, EntryKind::Error, resumed.error());
+        return;
+    }
+    reloadTranscript(state, api);
+    state.status = "Conversation resumed";
 }
 
 // Without a turn, opens a picker of recent user messages. With one whose
@@ -1594,10 +1623,10 @@ void applyCommandEffect(UiState& state, microcodex::CodexApi& api, TurnWorker& t
                            addMessage(state, EntryKind::Error, "Cannot compact context while a turn is running");
                            return;
                        }
-                       startWorker(state, turn, std::nullopt);
+                       startWorker(state, turn, {}, Work::Compaction);
                    },
                    [&](microcodex::RewindConversation& rewind) { rewindConversation(state, api, turn, rewind); },
-                   [&](microcodex::ResumeConversation& resume) { resumeConversation(state, api, resume.id); },
+                   [&](microcodex::ResumeConversation& resume) { resumeConversation(state, api, turn, resume.id); },
                    [&state](microcodex::Quit& /*quit*/) { state.quitting = true; },
                    [&state](microcodex::OpenPicker& picker) {
                        if (picker.options.empty()) return;
@@ -1637,6 +1666,7 @@ bool runCommand(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
     for (microcodex::CommandEffect& effect : *effects) {
         applyCommandEffect(state, api, turn, std::move(effect));
     }
+    refreshAgentStatus(state, api);
     state.dirty = true;
     return true;
 }
@@ -2086,6 +2116,7 @@ std::expected<void, std::string> runInteractive(CodexApiConfig config, const Sla
 
     auto history = loadSavedHistory(state, api);
     if (!history) return std::unexpected(history.error());
+    refreshAgentStatus(state, api);
 
     const int initialized = tb_init();
     if (initialized != TB_OK) {
@@ -2097,13 +2128,10 @@ std::expected<void, std::string> runInteractive(CodexApiConfig config, const Sla
 
     std::string terminal_error;
     while (!state.quitting) {
-        applyPendingEvents(state, pending);
-        collectFinishedTurn(state, pending, turn);
+        applyPendingEvents(state, api, pending);
+        collectFinishedTurn(state, api, pending, turn);
 
         if (state.dirty) {
-            state.active_model = api.model();
-            state.active_effort = api.reasoningEffort();
-            state.context_percent = api.contextPercent();
             const int rendered = render(state, commands, turn.active());
             if (rendered != TB_OK) {
                 terminal_error = "Could not render terminal UI: " + std::string(tb_strerror(rendered));

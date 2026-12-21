@@ -289,7 +289,7 @@ namespace {
 
 // A new conversation file in the working directory: empty, or with every
 // record of `source` when it is a fork.
-std::expected<ConversationFile, std::string> newConversationFile(std::string id, std::string model,
+std::expected<ConversationFile, std::string> newConversationFile(std::string id, const CodexApiConfig& config,
                                                                  const ConversationFile* source) {
     auto directory = conversationDirectory();
     if (!directory) return std::unexpected(directory.error());
@@ -303,7 +303,8 @@ std::expected<ConversationFile, std::string> newConversationFile(std::string id,
         .id = std::move(id),
         .created_at = currentTimestamp(),
         .working_directory = working_directory.string(),
-        .model = std::move(model),
+        .model = config.model,
+        .sub_agent = config.sub_agent,
     };
     return source != nullptr ? ConversationFile::fork(*directory, metadata, *source)
                              : ConversationFile::create(*directory, metadata);
@@ -324,7 +325,7 @@ std::expected<void, std::string> CodexApi::initializeConversation() {
 
     if (config_.resume_conversation) return openConversation(*config_.resume_conversation, true);
 
-    auto file = newConversationFile(session_id_, config_.model, nullptr);
+    auto file = newConversationFile(session_id_, config_, nullptr);
     if (!file) return std::unexpected(file.error());
     conversation_file_.emplace(std::move(*file));
     conversation_initialized_ = true;
@@ -441,7 +442,7 @@ std::expected<std::string, std::string> CodexApi::rewindConversation(const std::
 
     std::optional<ConversationFile> forked;
     if (fork) {
-        auto file = newConversationFile(makeUuid(), config_.model, &*conversation_file_);
+        auto file = newConversationFile(makeUuid(), config_, &*conversation_file_);
         if (!file) return std::unexpected(file.error());
         forked.emplace(std::move(*file));
     }

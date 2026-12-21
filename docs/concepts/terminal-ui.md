@@ -72,8 +72,9 @@ The implementation is pragmatic rather than strict, in three ways:
 ## Two threads and a queue
 
 The UI runs on the main thread and owns the terminal and all display state
-(`UiState`). `TurnWorker` starts a `std::jthread` for each message or manual
-compaction because both operations block until completion. The main thread
+(`UiState`). `TurnWorker` starts a `std::jthread` for each message, manual
+compaction or list of conversations, because all of them block until
+completion. The main thread
 polls for completion and joins before reading the result. Events travel
 through a mutex-protected queue:
 
@@ -109,8 +110,8 @@ keep the main thread's work small:
 `push()` must not throw into the agent. If copying fails (out of memory), it
 sets a flag instead, and the UI shows "A display update was dropped".
 
-Commands travel the other way through direct `CodexApi` calls. `steer()` and
-`interrupt()` are designed to be called from another thread. `resetConversation()` and
+Commands travel the other way through direct `CodexApi` calls. `steer()`,
+`interrupt()` and `contextPercent()` are designed to be called from another thread. `resetConversation()` and
 `readHistoryBefore()` are only called when no turn is running.
 
 ## The main loop
@@ -192,6 +193,11 @@ bits instead of 32.
 offset. `Composer::text()` exposes the display text as a read-only view.
 Cursor movement steps over whole code points, and the composer wraps to at
 most 6 rows.
+
+When Up or Down cannot move the cursor, `recallMessage()` puts an older or
+newer `User` entry of the transcript in the composer. `UiState::recalled`
+remembers which one. Only an empty composer or a recalled message that was not
+edited is replaced, so nothing the user typed is lost.
 
 termbox2 has no paste event, so `termbox.cpp` adds one. It registers an input
 hook (`TB_FUNC_EXTRACT_PRE`) that recognizes the bracketed-paste markers
@@ -301,7 +307,7 @@ prevent `mutable` members, global variables or I/O:
 - **No I/O in `run()`.** `run()` runs on the main thread, between two frames,
   so a slow file or network call freezes the screen. Work like that needs an
   effect that the UI runs on the worker thread, as `/compact` does for its
-  summary request.
+  summary request and `/resume` for its list of conversations.
 
 ### Effects
 
@@ -312,6 +318,7 @@ prevent `mutable` members, global variables or I/O:
 | `ResetConversation` | The same as Ctrl-R. |
 | `CompactConversation` | Starts a summary request on the turn worker. The UI remains responsive and shows a notice or error when the request finishes. |
 | `RewindConversation{turn, restore_files, fork}` | Without a turn, opens a picker of recent user messages. With one whose turn has a workspace snapshot and no `restore_files`, opens a picker that asks whether the files go back too. Otherwise calls `CodexApi::rewindConversation()`, with `fork` set for `/fork`, reloads the transcript and puts that turn's message in the composer. |
+| `ResumeConversation{id}` | Without an ID, has the turn worker list the directory's conversations, because that reads a file for each one, and then opens a picker of them. With one, calls `CodexApi::resumeConversation()`, which also brings back the conversation's model, and reloads the transcript. |
 | `Quit` | The same as Ctrl-Q. |
 | `OpenPicker{title, options, selected}` | Opens a picker. Each option holds a full command line, such as `/effort high`. |
 | `UpdateApi{apply}` | Calls `apply(CodexApi&)` on the main thread, and shows the text it returns as a notice or an error. Refused while a turn is running. |
@@ -368,9 +375,8 @@ Text that does not name a registered command goes to `startTurn()` as a
 normal message. For a known command, the registry first checks
 `availableDuringTurn()` and whether arguments were given to a command that
 takes none, and returns an error effect if either check fails. The UI then
-clears the composer and applies the effects in order. The footer needs no
-update: the main loop reads the model, the effort and
-`CodexApi::contextPercent()` before every frame.
+clears the composer, applies the effects in order, and reads the model, effort
+and context use back from `CodexApi` for the footer (`refreshAgentStatus()`).
 
 ### The menu and the picker
 

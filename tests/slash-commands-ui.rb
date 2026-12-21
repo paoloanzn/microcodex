@@ -129,9 +129,17 @@ PTY.spawn(app) do |reader, writer, pid|
   type.call("/resume nope\r")
   wait_for_text.call("Conversation 'nope' was not found")
   type.call("/resume\r")
+  wait_for_text.call("m ago")
+  type.call("\x1b[B\x1b") # Cancelling keeps the open conversation.
+  sleep 0.5 # Let the lone Escape time out.
+  type.call("kept\r")
+  Timeout.timeout(10) { sleep 0.02 until File.exist?(request_file(mock_dir, 12)) }
+  sleep 0.5
+  type.call("/resume\r")
+  sleep 0.5 # The worker lists the conversations before the picker opens.
   type.call("\x1b[B\r")
   type.call("fourth\r")
-  Timeout.timeout(10) { sleep 0.02 until File.exist?(request_file(mock_dir, 12)) }
+  Timeout.timeout(10) { sleep 0.02 until File.exist?(request_file(mock_dir, 13)) }
   sleep 0.5
 
   type.call("/quit\r")

@@ -28,6 +28,8 @@ struct ConversationMetadata {
     std::string created_at;
     std::string working_directory;
     std::string model;
+    // The conversation of a sub-agent, which the user did not start.
+    bool sub_agent = false;
 };
 
 struct SavedTurn {
@@ -51,7 +53,7 @@ struct ResumedConversation {
 struct ConversationSummary {
     ConversationMetadata metadata;
     std::time_t last_used;
-    // The first message. Only read for a recent list.
+    // The start of the first message. Only read for a recent list.
     std::string message;
 };
 

@@ -359,6 +359,9 @@ def validate_scenario!(scenario, request_number, payload)
       assert(last_user_text(payload) == QUESTION_ANSWERS,
              "the answers were not sent as the next user message")
     when 11
+      assert(payload["model"] == "gpt-6.3-astra" && input_text(payload) == "Ask me" && last_user_text(payload) == "kept",
+             "cancelling the /resume picker did not keep the conversation")
+    when 12
       assert(payload["model"] == "gpt-6.2-sol", "/resume did not bring back the conversation's model")
       assert(input.values_at(0, 2, 4).map { |item| item.dig("content", 0, "text") } ==
                ["/etc/hosts is fine", "second", "fourth"], "/resume did not continue the chosen conversation")
@@ -1067,7 +1070,7 @@ expected_requests = if %w[context-error-retry hooks keybindings steer].include?(
                     elsif %w[interrupt-retry hook-deny hook-steer hook-timeout hook-safety hook-free-read].include?(scenario)
                       2
                     elsif scenario == "slash-commands"
-                      12
+                      13
                     elsif scenario == "workspace-snapshots"
                       6
                     elsif scenario == "sub-agent"

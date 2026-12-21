@@ -4,19 +4,26 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <exception>
 #include <expected>
-#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
 
 #include "api.h"
+#include "conversation.h"
 
 namespace microcodex::detail {
 
+enum class Work : std::uint8_t {
+    Turn,
+    Compaction,
+    ConversationList,
+};
+
 // The UI and serve both consume the response through events. Only the
-// completion status crosses back to their main loop. The owner must outlive
+// completion status and a conversation list cross back to their main loop. The owner must outlive
 // this slot and cancel via CodexApi::interrupt() or shutdown().
 class TurnWorker {
 public:
@@ -26,19 +33,20 @@ public:
     [[nodiscard]] bool active() const { return worker_.joinable(); }
     [[nodiscard]] bool ready() const { return active() && done_.load(); }
 
-    // No message requests compaction. Serve may reuse the slot after the
-    // previous API operation has ended but before its thread has exited.
-    void start(std::optional<std::string> message) {
+    // Only a turn has a message. Serve may reuse the slot after the previous
+    // API operation has ended but before its thread has exited.
+    void start(std::string message, const Work work = Work::Turn) {
         wait();
         done_ = false;
         failure_ = nullptr;
-        worker_ = std::jthread([this, message = std::move(message)]() mutable {
+        worker_ = std::jthread([this, message = std::move(message), work = work]() mutable {
             // A steering message the turn ended without reading starts the next one.
             try {
                 while (true) {
-                    result_ = run(message);
+                    result_ = run(message, work);
                     message = api_.takeSteer();
-                    if (message->empty()) break;
+                    if (message.empty()) break;
+                    work = Work::Turn;
                 }
             } catch (...) {
                 failure_ = std::current_exception();
@@ -57,16 +65,26 @@ public:
         return std::move(result_);
     }
 
+    // What Work::ConversationList found. Only valid after collect().
+    ConversationList takeConversations() { return std::move(conversations_); }
+
 private:
-    [[nodiscard]] std::expected<void, std::string> run(const std::optional<std::string>& message) const {
-        if (!message) return api_.compactConversation();
-        auto response = api_.sendUserMessage(*message);
+    [[nodiscard]] std::expected<void, std::string> run(const std::string& message, const Work work) {
+        if (work == Work::Compaction) return api_.compactConversation();
+        if (work == Work::ConversationList) {
+            auto recent = listConversations(true);
+            if (!recent) return std::unexpected(std::move(recent.error()));
+            conversations_ = std::move(*recent);
+            return {};
+        }
+        auto response = api_.sendUserMessage(message);
         if (!response) return std::unexpected(std::move(response.error()));
         return {};
     }
 
     CodexApi& api_;
     std::expected<void, std::string> result_;
+    ConversationList conversations_;
     std::exception_ptr failure_;
     std::atomic<bool> done_{false};
     // Destroy first: join before destroying anything the worker writes.
