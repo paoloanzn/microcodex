@@ -118,22 +118,23 @@ conversation in the current directory, or continues the saved one given with
 
 | Command | Effect |
 |---|---|
-| `{"op":"send","text":"…"}` | Starts a turn. Only one turn runs at a time. |
-| `{"op":"interrupt"}` | Interrupts the running turn, which ends with `turn_interrupted`. Does nothing between turns. |
+| `{"op":"send","text":"…"}` | Starts a turn. While one runs, [steers](../concepts/turn-lifecycle.md#steering) it instead. |
+| `{"op":"interrupt"}` | Interrupts the running turn, which ends with `turn_interrupted`. A steering message it had not read then starts the next turn. Does nothing between turns. |
 
 Events are the [turn events](../concepts/turn-lifecycle.md#events), named
 `turn_started`, `text_delta`, `tool_started`, `tool_finished`,
-`turn_completed`, `turn_interrupted`, `hook` and `error`. Their text is under `text`,
+`turn_completed`, `turn_interrupted`, `steered`, `hook` and `error`. Their text is under `text`,
 `args` (the arguments as a JSON string), `output`, `reason` or `message`.
 A `hook` event carries a status or diagnostic in `message`. It can arrive
-before `turn_started` when a hook checks the prompt.
+before `turn_started` when a hook checks the prompt. A `steered` event carries
+the steering message in `text`. It has no `turn` when the message starts the
+next turn.
 Empty fields are left out. `tool_finished` has `ok`, and a successful edit
 adds `edit`: its hunks, each with its lines prefixed `' '`, `'-'` or `'+'` as
 in a unified diff.
 
-A command that is not valid JSON, is unknown, or is a `send` while a turn
-runs, gets an `error` event. When the command has an `"id"` member, of any
-JSON type, the error repeats it.
+A command that is not valid JSON or is unknown gets an `error` event. When the
+command has an `"id"` member, of any JSON type, the error repeats it.
 
 Events are written as they happen. A client that stops reading stdout pauses
 the turn at its next event, until it reads again. Closing stdin ends the
@@ -248,9 +249,9 @@ The footer shows the most common keys. All of them:
 
 | Key | Action |
 |---|---|
-| Enter | Send the message, or run a [slash command](#slash-commands). |
+| Enter | Send the message, or run a [slash command](#slash-commands). While a turn runs, the message [steers](../concepts/turn-lifecycle.md#steering) it. |
 | Ctrl-J | Insert a newline. |
-| Esc, Ctrl-C | Interrupt the running turn, or clear the composer when no turn is running. |
+| Esc, Ctrl-C | Interrupt the running turn, or clear the composer when no turn is running. A steering message the turn had not read is sent right away. |
 | Ctrl-D | Quit when no turn is running and the composer is empty; otherwise delete the character under the cursor. |
 | Ctrl-Q | Quit. A running turn is interrupted first. |
 | Ctrl-R | Start a new conversation. Refused while a turn is running. The old conversation stays saved. |
@@ -420,7 +421,7 @@ also have `turn_id`.
 | Event | Input and effect |
 |---|---|
 | `SessionStart` | Matches `source` before the first prompt (`startup`, `resume`, `clear` or `fork`) and after compaction (`compact`). Plain stdout adds context. |
-| `UserPromptSubmit` | Receives `prompt`. Plain stdout adds context. Blocking prevents the model request. |
+| `UserPromptSubmit` | Receives `prompt`. Plain stdout adds context. Blocking prevents the model request, or drops a steering message. |
 | `PreToolUse` | Matches the tool name and receives `tool_name`, `tool_use_id` and `tool_input`. Blocking skips the call. A rewrite goes through normal tool validation and safety checks. |
 | `PostToolUse` | Receives the actual arguments and `tool_response` after a successful call. Blocking replaces the result sent to the model. Side effects remain. |
 | `Stop` | Receives `last_assistant_message` and `stop_hook_active`. Blocking sends the reason back to the model in the same turn. Check the active flag to avoid repeating the request. Continuations share the tool round limit. |

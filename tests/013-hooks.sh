@@ -18,7 +18,7 @@ cat > "$TEST_PROJECT/.codex/hooks.json" <<'JSON'
     {"matcher":"^Write$","hooks":[{"type":"command","timeout":1,"onFailure":"block","includeWorkspaceRoots":true,
     "command":"cat > pre.json; case $HOOK_MODE in deny) echo no writes >&2; exit 2;; timeout) sleep 30;; esac; echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\",\"updatedInput\":{\"path\":\"rewritten\",\"content\":\"changed\"}}}'"}]}],
   "PostToolUse":[{"matcher":"write|edit","hooks":[{"type":"command",
-    "command":"cat > post.json; echo '{\"decision\":\"block\",\"reason\":\"withheld\",\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"reviewed\"}}'"}]}],
+    "command":"cat > post.json; [ \"$HOOK_MODE\" != steer ] || until grep -q Expected serve.log; do sleep 0.01; done; echo '{\"decision\":\"block\",\"reason\":\"withheld\",\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"reviewed\"}}'"}]}],
   "Stop":[{"hooks":[{"type":"command",
     "command":"cat > stop.json; if [ \"$HOOK_MODE\" = retry ] && grep -q '\"stop_hook_active\":false' stop.json; then echo double check >&2; exit 2; fi"}]}]
 }}
@@ -138,7 +138,37 @@ STDOUT
 STDERR
 [ ! -e "$TEST_PROJECT/result.txt" ] || exit 1
 
-expect_process "T13.8: a rewritten Bash call still passes through the denylist" 0 \
+# The post-tool hook holds the turn until the error for the last command shows
+# that the message before it was read.
+# shellcheck disable=SC2016 # The script is expanded by the child shell.
+expect_process "T13.8: a steering message passes through the prompt hook" 0 \
+    hook_run hook-steer env HOOK_MODE=steer sh -c '
+        wait_for() {
+            attempt=0
+            until grep -q "$1" serve.log; do
+                attempt=$((attempt + 1))
+                [ "$attempt" -lt 1000 ] || exit 1
+                sleep 0.01
+            done
+        }
+        rm -f rewritten
+        : > serve.log
+        {
+            echo "{\"op\":\"send\",\"text\":\"steer\"}"
+            wait_for tool_started
+            echo "{\"op\":\"send\",\"text\":\"rejected\"}"
+            echo "{}"
+            wait_for turn_completed
+        } | microcodex serve > serve.log
+        sed -E "/steered|hook|turn_completed/!d; s/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/ID/g" serve.log
+    ' <<'STDOUT' 3<<'STDERR'
+{"event":"steered","turn":"ID","text":"rejected"}
+{"event":"hook","turn":"ID","message":"veto"}
+{"event":"turn_completed","turn":"ID","text":"First"}
+STDOUT
+STDERR
+
+expect_process "T13.9: a rewritten Bash call still passes through the denylist" 0 \
     hook_run hook-safety microcodex safety <<'STDOUT' 3<<'STDERR'
 Guarded
 STDOUT
@@ -147,14 +177,14 @@ STDOUT
 [tool bash failed] Error: command denied: git reset --hard is blocked
 STDERR
 
-expect_process "T13.9: oversized context is private and recoverable" 0 \
+expect_process "T13.10: oversized context is private and recoverable" 0 \
     hook_run hook-spill env TMPDIR="$TEST_WORKDIR" microcodex spilled <<'STDOUT' 3<<'STDERR'
 Recovered
 STDOUT
 STDERR
 
 printf '%s\n' '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch changed-command"}]}]}}' > "$hook_home/hooks.json"
-expect_process "T13.10: a changed declaration requires fresh approval" 0 \
+expect_process "T13.11: a changed declaration requires fresh approval" 0 \
     hook_run default-model microcodex Say hello with the default model <<'STDOUT' 3<<'STDERR'
 Hello from the default model!
 STDOUT
@@ -162,12 +192,12 @@ STDOUT
 STDERR
 [ ! -e "$TEST_PROJECT/changed-command" ] || exit 1
 
-expect_process "T13.11: disable the pending command through review" 0 \
+expect_process "T13.12: disable the pending command through review" 0 \
     hook_run hooks-models-only "$RUBY" -e "$review" disable 1 <<'STDOUT' 3<<'STDERR'
 STDOUT
 STDERR
 
-expect_process "T13.12: a disabled hook stays silent on the next launch" 0 \
+expect_process "T13.13: a disabled hook stays silent on the next launch" 0 \
     hook_run default-model microcodex Say hello with the default model <<'STDOUT' 3<<'STDERR'
 Hello from the default model!
 STDOUT
@@ -183,12 +213,12 @@ cat > "$hook_home/hooks.json" <<'JSON'
   {"matcher":"star|up","hooks":[{"type":"command","command":"exit 1"}]}
 ]}}
 JSON
-expect_process "T13.13: review grouped, anchored and exact matchers" 0 \
+expect_process "T13.14: review grouped, anchored and exact matchers" 0 \
     hook_run hooks-models-only "$RUBY" -e "$review" trust 3 <<'STDOUT' 3<<'STDERR'
 STDOUT
 STDERR
 
-expect_process "T13.14: only the matching source command runs" 0 \
+expect_process "T13.15: only the matching source command runs" 0 \
     hook_run default-model microcodex Say hello with the default model <<'STDOUT' 3<<'STDERR'
 Hello from the default model!
 STDOUT
@@ -198,7 +228,7 @@ STDERR
 cat > "$hook_home/hooks.json" <<'JSON'
 {"hooks":{"SessionStart":[{"matcher":"[z-a]","hooks":[{"type":"command","command":"exit 1"}]}]}}
 JSON
-expect_process "T13.15: reject reversed character ranges before review" 0 \
+expect_process "T13.16: reject reversed character ranges before review" 0 \
     hook_run default-model microcodex Say hello with the default model <<'STDOUT' 3<<STDERR
 Hello from the default model!
 STDOUT
@@ -212,7 +242,7 @@ git -C "$TEST_PROJECT" init -q || exit 1
 case_cwd=$TEST_PROJECT/a/b
 mkdir -p "$case_cwd" || exit 1
 printf '%s\n' '{"hooks":{}}' > "$hook_home/hooks.json"
-expect_process "T13.16: apply trusted root hooks in a nested working directory" 0 \
+expect_process "T13.17: apply trusted root hooks in a nested working directory" 0 \
     hook_run default-model microcodex Say hello with the default model <<'STDOUT' 3<<'STDERR'
 Hello from the default model!
 STDOUT
@@ -227,12 +257,12 @@ cat > "$hook_home/hooks.json" <<'JSON'
   {"type":"command","timeout":5,"command":"touch second; until test -f first; do sleep 0.02; done; echo '{\"systemMessage\":\"second ready\"}'"}
 ]}]}}
 JSON
-expect_process "T13.17: approve two handlers for one event" 0 \
+expect_process "T13.18: approve two handlers for one event" 0 \
     hook_run hooks-models-only "$RUBY" -e "$review" trust 2 <<'STDOUT' 3<<'STDERR'
 STDOUT
 STDERR
 
-expect_process "T13.18: concurrent hooks report in declaration order" 0 \
+expect_process "T13.19: concurrent hooks report in declaration order" 0 \
     hook_run default-model microcodex Say hello with the default model <<'STDOUT' 3<<'STDERR'
 Hello from the default model!
 STDOUT
@@ -246,7 +276,7 @@ STDERR
 case_cwd=$TEST_WORKDIR
 write_test_credentials "$TEST_HOME" || exit 1
 if [ "${MICROCODEX_TEST_STATIC:-0}" = 1 ]; then
-    expect_process "T13.19: a failed allocation stays a tool error without hooks" 0 \
+    expect_process "T13.20: a failed allocation stays a tool error without hooks" 0 \
         run_with_mock hook-free-read env CODEX_HOME="$TEST_HOME" PATH="$TEST_BIN_DIR:$PATH" \
         "$RUBY" -e '
             File.open("large", "wb") { |f| f.truncate(128 * 1024 * 1024) }
@@ -263,7 +293,7 @@ fi
 
 # A valid file without declarations must leave the original commands alone.
 printf '%s\n' '{"hooks":{}}' > "$TEST_HOME/hooks.json"
-expect_process "T13.20: an empty configuration leaves /hooks as prompt text" 0 \
+expect_process "T13.21: an empty configuration leaves /hooks as prompt text" 0 \
     run_with_mock hook-free-prompt env CODEX_HOME="$TEST_HOME" PATH="$TEST_BIN_DIR:$PATH" \
     "$RUBY" -e "$review" prompt <<'STDOUT' 3<<'STDERR'
 STDOUT

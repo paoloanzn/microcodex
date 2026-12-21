@@ -367,7 +367,7 @@ int runPrompt(microcodex::CodexApiConfig config, const std::string_view prompt) 
 
 // The serve protocol's name for each CodexEventType, in enum order, and the
 // key its text goes under.
-constexpr std::array<std::pair<std::string_view, std::string_view>, 8> json_events{{
+constexpr std::array<std::pair<std::string_view, std::string_view>, 9> json_events{{
     {"turn_started", ""},
     {"text_delta", "text"},
     {"tool_started", "args"},
@@ -376,6 +376,7 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 8> json_even
     {"turn_interrupted", "reason"},
     {"error", "message"},
     {"hook", "message"},
+    {"steered", "text"},
 }};
 
 // An edit's display data. Each hunk's lines are prefixed like a unified diff.
@@ -455,9 +456,7 @@ int runServe(microcodex::CodexApiConfig config) {
             agent.interrupt();
         } else if (*op != "send" || text->value_or("").empty()) {
             error = R"(Expected {"op":"send","text":"..."} or {"op":"interrupt"})";
-        } else if (agent.turnInProgress()) {
-            error = "A turn is already running";
-        } else {
+        } else if (turn.ready() || !agent.steer(text->value_or(""))) {
             turn.start(text->value_or(""));
             // Until the turn runs, so that an interrupt sent right after the send reaches it.
             while (!agent.turnInProgress() && !turn.ready()) std::this_thread::sleep_for(std::chrono::milliseconds(1));

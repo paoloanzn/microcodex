@@ -7,7 +7,7 @@
 #define TB_OPT_LIBC_WCHAR
 #include <termbox2.h>
 
-#include <poll.h>
+#include <sys/select.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -174,7 +174,7 @@ void disableBracketedPaste() { tb_send("\x1b[?2004l", 8); }
 // text. A real Escape key press is a lone byte too, so wait briefly for the
 // rest of a sequence before treating it as one.
 int peekEvent(tb_event* event, const int timeout_ms) {
-    constexpr int escape_sequence_wait_ms = 25;
+    constexpr int escape_sequence_wait_us = 25'000;
     const int result = tb_peek_event(event, timeout_ms);
     // A sequence split mid-way needs its next chunk, not an error.
     if (result == TB_ERR_NEED_MORE) return TB_ERR_NO_EVENT;
@@ -182,8 +182,13 @@ int peekEvent(tb_event* event, const int timeout_ms) {
                              event->mod == 0 && global.in.len == 0;
     if (!lone_escape) return result;
 
-    pollfd tty{.fd = global.rfd, .events = POLLIN, .revents = 0};
-    if (poll(&tty, 1, escape_sequence_wait_ms) <= 0) return TB_OK;
+    // Not poll(): on macOS it reports /dev/tty as ready right away, and the
+    // read below would then hold the Escape key back until the next key press.
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(global.rfd, &readable);
+    timeval timeout{.tv_sec = 0, .tv_usec = escape_sequence_wait_us};
+    if (select(global.rfd + 1, &readable, nullptr, nullptr, &timeout) <= 0) return TB_OK;
     std::array<char, TB_OPT_READ_BUF> buffer{};
     const ssize_t read_size = read(global.rfd, buffer.data(), buffer.size());
     if (read_size <= 0) return TB_OK;

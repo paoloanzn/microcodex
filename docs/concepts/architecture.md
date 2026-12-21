@@ -160,16 +160,16 @@ sequenceDiagram
 
 | Thread | Started by | Touches |
 |---|---|---|
-| Main | the process | `UiState`, the terminal, and `CodexApi` only through its public methods: `initializeConversation()` and the history readers before the first turn, then `interrupt()`, `resetConversation()`, `status()`, `setReasoningEffort()` and `shutdown()`. |
-| Turn worker | `TurnWorker::start()` in `turn-worker.h` | Owns the turn, reports completion and is joined before reuse. In one-shot mode the main thread runs the turn itself. |
+| Main | the process | `UiState`, the terminal, and `CodexApi` only through its public methods: `initializeConversation()` and the history readers before the first turn, then `steer()`, `interrupt()`, `resetConversation()`, `status()`, `setReasoningEffort()` and `shutdown()`. |
+| Turn worker | `TurnWorker::start()` in `turn-worker.h` | Owns the turn, starts another with a [steering message](turn-lifecycle.md#steering) left unread, reports completion and is joined before reuse. In one-shot mode the main thread runs the turn itself. |
 | Tool tasks | `ToolBatch::run()` in `tool-execution.cpp` | Each worker owns a call and a shared handle to its tool. It publishes only to its completion slot. After the timeout grace period the collector detaches a stuck worker and ignores its result. |
 
 Two rules keep this safe:
 
 - **One thread owns the conversation.** `turn_mutex_` only guards the
-  "is a turn running" flag and the active stop source. The conversation
-  arrays are never locked, because only the thread running the turn touches
-  them. Methods that read or reset history refuse to run while a turn is
+  "is a turn running" flag, the active stop source and the queued steering
+  message. The conversation arrays are never locked, because only the thread
+  running the turn touches them. Methods that read or reset history refuse to run while a turn is
   active.
 - **Cancellation is a `std::stop_token`.** `interrupt()` requests a stop on
   the turn's `std::stop_source`. The token reaches the HTTP client, which checks

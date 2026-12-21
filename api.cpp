@@ -401,6 +401,7 @@ std::expected<std::stop_token, std::string> CodexApi::beginOperation() {
     if (turn_running_) return std::unexpected("A Codex turn is already running");
     active_turn_stop_.emplace();
     turn_running_ = true;
+    steerable_ = true;
     return active_turn_stop_->get_token();
 }
 
@@ -474,25 +475,14 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
     std::size_t turn_start = input_items_.size();
     auto compacted = compactContext(*stop, turn_start, false);
     if (!compacted) {
-        emitEvent({.type = CodexEventType::Error,
-                   .turn_id = turn_id,
-                   .call_id = {},
-                   .tool_name = {},
-                   .text = compacted.error(),
-                   .edit = {},
-                   .succeeded = false});
+        emitEvent(CodexEventType::Error, turn_id, compacted.error());
         return std::unexpected(compacted.error());
     }
 
     turn_state_.clear();
     ++turn_number_;
     input_items_.push_back(userMessageItem(message));
-    emitEvent({.type = CodexEventType::TurnStarted,
-               .turn_id = turn_id,
-               .call_id = {},
-               .tool_name = {},
-               .text = {},
-               .edit = {}});
+    emitEvent(CodexEventType::TurnStarted, turn_id, {});
     // The files as they are before the turn, so /rewind and /fork can bring
     // them back. A failed snapshot only leaves the turn without one.
     const std::string snapshot = config_.workspace_snapshots && conversation_file_
@@ -504,13 +494,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
         input_items_.resize(turn_start);
         turn_number_ = previous_turn;
         turn_state_ = previous_turn_state;
-        emitEvent({.type = CodexEventType::Error,
-                   .turn_id = turn_id,
-                   .call_id = {},
-                   .tool_name = {},
-                   .text = compacted.error(),
-                   .edit = {},
-                   .succeeded = false});
+        emitEvent(CodexEventType::Error, turn_id, compacted.error());
         return std::unexpected(compacted.error());
     }
 
@@ -533,13 +517,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
                     input_items_.resize(turn_start);
                     turn_number_ = previous_turn;
                     turn_state_ = previous_turn_state;
-                    emitEvent({.type = CodexEventType::Error,
-                               .turn_id = turn_id,
-                               .call_id = {},
-                               .tool_name = {},
-                               .text = saved.error(),
-                               .edit = {},
-                               .succeeded = false});
+                    emitEvent(CodexEventType::Error, turn_id, saved.error());
                     return std::unexpected(saved.error());
                 }
             }
@@ -547,12 +525,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
                 .number = turn_number_,
                 .end = input_items_.size(),
             });
-            emitEvent({.type = CodexEventType::TurnInterrupted,
-                       .turn_id = turn_id,
-                       .call_id = {},
-                       .tool_name = {},
-                       .text = response.error(),
-                       .edit = {}});
+            emitEvent(CodexEventType::TurnInterrupted, turn_id, response.error());
             return std::unexpected(response.error());
         }
 
@@ -561,13 +534,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
         input_items_.resize(turn_start);
         turn_number_ = previous_turn;
         turn_state_ = previous_turn_state;
-        emitEvent({.type = CodexEventType::Error,
-                   .turn_id = turn_id,
-                   .call_id = {},
-                   .tool_name = {},
-                   .text = response.error(),
-                   .edit = {},
-                   .succeeded = false});
+        emitEvent(CodexEventType::Error, turn_id, response.error());
         return std::unexpected(response.error());
     }
 
@@ -579,13 +546,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
             input_items_.resize(turn_start);
             turn_number_ = previous_turn;
             turn_state_ = previous_turn_state;
-            emitEvent({.type = CodexEventType::Error,
-                       .turn_id = turn_id,
-                       .call_id = {},
-                       .tool_name = {},
-                       .text = saved.error(),
-                       .edit = {},
-                       .succeeded = false});
+            emitEvent(CodexEventType::Error, turn_id, saved.error());
             return std::unexpected(saved.error());
         }
     }
@@ -594,12 +555,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
         .end = input_items_.size(),
     });
 
-    emitEvent({.type = CodexEventType::TurnCompleted,
-               .turn_id = turn_id,
-               .call_id = {},
-               .tool_name = {},
-               .text = response->text,
-               .edit = {}});
+    emitEvent(CodexEventType::TurnCompleted, turn_id, response->text);
     return response;
 }
 
@@ -607,6 +563,36 @@ void CodexApi::interrupt() noexcept {
     const std::lock_guard lock(turn_mutex_);
     if (active_turn_stop_) {
         active_turn_stop_->request_stop();
+    }
+}
+
+bool CodexApi::steer(const std::string_view message) {
+    const std::lock_guard lock(turn_mutex_);
+    if (!steerable_) return false;
+    if (!steer_.empty()) steer_ += "\n\n";
+    steer_ += message;
+    return true;
+}
+
+std::string CodexApi::takeSteer(const std::string_view turn_id) {
+    std::string message;
+    {
+        const std::lock_guard lock(turn_mutex_);
+        if (!shutdown_requested_) message.swap(steer_);
+        steerable_ = turn_running_ || !message.empty();
+    }
+    if (!message.empty()) emitEvent(CodexEventType::Steered, turn_id, message);
+    return message;
+}
+
+void CodexApi::readSteer(const HookTurn& turn) {
+    const std::string message = takeSteer(turn.turn);
+    if (message.empty()) return;
+    const std::string reason = hooks_.run(turn, {.name = HookKind::UserPromptSubmit, .text = message});
+    if (reason.empty()) {
+        input_items_.push_back(userMessageItem(message));
+    } else {
+        emitEvent(CodexEventType::HookMessage, turn.turn, reason);
     }
 }
 
@@ -881,6 +867,8 @@ std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(
         if (!more) return std::unexpected(more.error());
         if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
         if (!*more) return complete_response;
+        // After the batch, so every call stays next to its output.
+        readSteer(turn);
         auto compacted = compactContext(stop_token, turn_start, false);
         if (!compacted) return std::unexpected(compacted.error());
     }
@@ -987,9 +975,9 @@ std::expected<void, std::string> CodexApi::compactContext(const std::stop_token 
     return {};
 }
 
-void CodexApi::emitEvent(const CodexEvent& event) const noexcept {
+void CodexApi::emitEvent(const CodexEventType type, const std::string_view turn_id, const std::string_view text) const {
     if (events_ != nullptr) {
-        events_->emit(event);
+        events_->emit({.type = type, .turn_id = std::string(turn_id), .text = std::string(text)});
     }
 }
 

@@ -153,6 +153,14 @@ public:
     // Interrupts an active turn or manual compaction.
     void interrupt() noexcept;
 
+    // Queues a message for the running turn, which reads it after its current
+    // tool calls. Messages queued before that are joined into one. Returns
+    // false when no turn is left to read it. The thread that runs turns
+    // calls takeSteer() after each one and sends what it returns, unless it is
+    // empty, as the next message. So a turn that ends leaves nothing unread.
+    bool steer(std::string_view message);
+    std::string takeSteer(std::string_view turn_id = {});
+
     // Reset is rejected while a turn is active so conversation history is
     // always owned and modified by a single thread.
     std::expected<void, std::string> resetConversation();
@@ -213,7 +221,9 @@ private:
     // The history's size estimate, including the user instructions message.
     [[nodiscard]] std::size_t estimatedContextTokens() const;
     HookTurn hookTurn(std::string_view id, const std::stop_token& token) const;
-    void emitEvent(const CodexEvent& event) const noexcept;
+    // Adds a queued steering message to the turn unless a hook blocks it.
+    void readSteer(const HookTurn& turn);
+    void emitEvent(CodexEventType type, std::string_view turn_id, std::string_view text) const;
 
     CodexApiConfig config_;
     // config_.user_instructions as a user message item, or empty.
@@ -238,6 +248,10 @@ private:
     bool turn_running_ = false;
     bool shutdown_requested_ = false;
     std::optional<std::stop_source> active_turn_stop_;
+    // steer() may add to steer_ from a turn's start until takeSteer() finds it
+    // empty after the turn.
+    std::string steer_;
+    bool steerable_ = false;
 };
 
 }  // namespace microcodex
