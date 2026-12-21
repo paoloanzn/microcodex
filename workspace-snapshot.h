@@ -3,12 +3,33 @@
 
 #pragma once
 
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstddef>
 #include <expected>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
 
 namespace microcodex {
+
+// Number of parents to the nearest .git entry, including worktrees
+// where .git is a file. Hooks and snapshots must agree on this boundary.
+// Relative paths avoid mapping a cwd buffer on every turn.
+inline std::optional<std::size_t> gitRootDepth() {
+    std::string up;
+    while (::access((up + ".git").c_str(), F_OK) != 0) {
+        struct stat here {};
+        struct stat parent {};
+        if (::stat((up + ".").c_str(), &here) != 0 || ::stat((up + "..").c_str(), &parent) != 0 ||
+            (here.st_dev == parent.st_dev && here.st_ino == parent.st_ino))
+            return std::nullopt;
+        up += "../";
+    }
+    return up.size() / 3;
+}
 
 // A workspace snapshot is a git tree object holding every file of the git
 // work tree around the working directory: tracked files and untracked files

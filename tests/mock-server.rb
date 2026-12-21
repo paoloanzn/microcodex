@@ -178,6 +178,38 @@ end
 
 def validate_scenario!(scenario, request_number, payload)
   case scenario
+  when "hook-free-prompt"
+    assert(input_text(payload) == "/hooks", "unregistered slash commands must remain ordinary prompts")
+  when "hook-free-read"
+    if request_number.positive?
+      result = payload.fetch("input").find { |item| item["type"] == "function_call_output" }
+      assert(result && result["call_id"] == "large_read" && result["output"].include?("std::bad_alloc"),
+             "a failed read must reach the next model request")
+    end
+  when "hook-spill"
+    preview = payload.fetch("input").last.dig("content", 0, "text")
+    path = preview[/\[Full hook output: (.+)\]/, 1]
+    assert(path && File.read(path) == "a-long-message-from-the-prompt-hook", "lost full hook output")
+    assert((File.stat(path).mode & 0o077).zero?, "hook output is accessible to other users")
+  when "hook-safety"
+    if request_number.positive?
+      result = payload.fetch("input").find { |item| item["type"] == "function_call_output" }
+      assert(result && result["output"].include?("command denied"), "rewrite bypassed the safety guard")
+    end
+  when "hooks", "hook-deny", "hook-timeout"
+    input = payload.fetch("input")
+    contexts = input.filter_map { |item| item.dig("content", 0, "text") if item["role"] == "developer" }
+    assert(contexts.take(2) == ["startup context", "prompt context"], "missing hook context: #{contexts}")
+    if request_number.positive?
+      output = input.find { |item| item["type"] == "function_call_output" }
+      expected = {"hooks" => "withheld", "hook-deny" => "Error: no writes",
+                  "hook-timeout" => "Error: PreToolUse hook failed: Command timed out"}.fetch(scenario)
+      assert(output && output["call_id"] == "call_write" && output["output"] == expected, "wrong tool result: #{output}")
+      assert(contexts.include?("reviewed"), "missing post-tool context") if scenario == "hooks"
+    end
+    if request_number == 2
+      assert(input.last.dig("content", 0, "text") == "double check", "missing Stop feedback")
+    end
   when "sub-agent"
     validate_sub_agent!(request_number, payload)
   when "sub-agent-interrupt"
@@ -786,6 +818,18 @@ end
 
 def response_for(scenario, request_number)
   case scenario
+  when "hook-free-prompt" then [200, "OK", "text/event-stream", message_response("Received")]
+  when "hook-free-read"
+    call = {type: "function_call", call_id: "large_read", name: "read",
+            arguments: JSON.generate(path: "large", offset: 0, limit: 128 * 1024 * 1024)}
+    body = request_number.zero? ? sse({type: "response.output_item.done", item: call}, completed) : message_response("Recovered")
+    [200, "OK", "text/event-stream", body]
+  when "hook-spill" then [200, "OK", "text/event-stream", message_response("Recovered")]
+  when "hook-safety"
+    [200, "OK", "text/event-stream", request_number.zero? ? shell_env_call_response : message_response("Guarded")]
+  when "hooks", "hook-deny", "hook-timeout"
+    body = request_number.zero? ? tool_call_response : message_response(request_number == 1 ? "First" : "Second")
+    [200, "OK", "text/event-stream", body]
   when "sub-agent" then [200, "OK", "text/event-stream", sub_agent_response(request_number)]
   when "sub-agent-interrupt"
     body = request_number.zero? ? sub_agent_call_response(task: "Run a long command") : long_command_call_response
@@ -992,11 +1036,11 @@ end
 abort "usage: mock-server.rb SCENARIO PORT_FILE REQUEST_DIR" unless ARGV.length == 3
 
 scenario, port_file, request_directory = ARGV
-expected_requests = if scenario == "context-error-retry"
+expected_requests = if %w[context-error-retry hooks].include?(scenario)
                       3
                     elsif %w[remote-503 tool-write-retry].include?(scenario)
                       4
-                    elsif scenario == "interrupt-retry"
+                    elsif %w[interrupt-retry hook-deny hook-timeout hook-safety hook-free-read].include?(scenario)
                       2
                     elsif scenario == "slash-commands"
                       11
@@ -1046,6 +1090,7 @@ while request_number < expected_requests
         else
           send_response(socket, 200, "OK", "application/json", models_response(scenario))
         end
+        expected_requests = 0 if scenario == "hooks-models-only"
         next
       end
 

@@ -4,7 +4,6 @@
 #include "workspace-snapshot.h"
 
 #include <fcntl.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -49,21 +48,9 @@ std::expected<std::string, std::string> git(const std::initializer_list<std::str
     return std::move(result->output);
 }
 
-// The git directory of the work tree around the working directory, or
-// nothing when there is none or git cannot run. A turn outside a repository
-// starts no process: git runs only when a .git entry is found above. The
-// search climbs relative paths rather than asking for the working directory,
-// which would map and unmap a page-sized buffer every turn.
+// Resolve the git directory after finding a .git entry in the work tree.
 std::optional<std::string> gitDirectory(const std::stop_token stop_token) {
-    std::string up;
-    while (::access((up + ".git").c_str(), F_OK) != 0) {
-        struct stat here {};
-        struct stat parent {};
-        if (::stat((up + ".").c_str(), &here) != 0 || ::stat((up + "..").c_str(), &parent) != 0 ||
-            (here.st_dev == parent.st_dev && here.st_ino == parent.st_ino))
-            return std::nullopt;
-        up += "../";
-    }
+    if (!gitRootDepth()) return std::nullopt;
     auto output =
         git({"rev-parse", "--is-inside-work-tree", "--absolute-git-dir"}, std::string(no_optional_locks), stop_token);
     if (!output || !output->starts_with("true\n") || !output->ends_with('\n')) return std::nullopt;

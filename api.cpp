@@ -29,6 +29,7 @@
 #include "context-compaction.h"
 #include "conversation.h"
 #include "event-emitter.h"
+#include "hooks.h"
 #include "json.h"
 #include "model-catalog.h"
 #include "response-item.h"
@@ -333,6 +334,7 @@ std::expected<void, std::string> CodexApi::initializeConversation() {
         }
 
         installResumed(std::move(*resumed), std::move(*file));
+        session_source_ = "resume";
         conversation_initialized_ = true;
         return {};
     }
@@ -434,6 +436,10 @@ std::expected<std::string, std::string> CodexApi::rewindConversation(const std::
     auto resumed = file.resume();
     if (!resumed) return std::unexpected(resumed.error());
     installResumed(std::move(*resumed), std::move(file));
+    if (fork) {
+        hooks_.reset();
+        session_source_ = "fork";
+    }
     return std::move(target->message);
 }
 
@@ -458,6 +464,12 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
     const std::size_t previous_turn = turn_number_;
     const std::string previous_turn_state = turn_state_;
     const std::string turn_id = makeUuid();
+
+    if (hooks_.configured()) {
+        auto error = hooks_.checkSubmission(hookTurn(turn_id, *stop), session_source_, message);
+        if (!error.empty()) return std::unexpected(std::move(error));
+    }
+    session_source_ = {};
 
     std::size_t turn_start = input_items_.size();
     auto compacted = compactContext(*stop, turn_start, false);
@@ -607,6 +619,8 @@ std::expected<void, std::string> CodexApi::resetConversation() {
         return std::unexpected("CodexApi has been shut down");
     }
 
+    hooks_.reset();
+    session_source_ = "clear";
     input_items_.clear();
     completed_turns_.clear();
     conversation_file_.reset();
@@ -780,62 +794,93 @@ std::expected<std::string, std::string> CodexApi::buildRequestBody(const std::sp
     return body;
 }
 
+// Keep interaction with the conversation vector and stop state here, with
+// the other API operations that own them.
+void HookTurn::addItem(std::vector<std::string>& items, std::string&& item) { items.push_back(std::move(item)); }
+
+void HookTurn::cancel(std::stop_source& source) { source.request_stop(); }
+
+namespace {
+
+std::expected<void, std::string> executeBatch(const CodexApiConfig& config, Hooks& hooks, const HookTurn& turn,
+                                              const std::span<CodexToolCall> calls, std::vector<std::string>& items) {
+    const detail::ToolBatch batch{.tools = config.tools,
+                                  .maximum_parallel_calls = config.maximum_parallel_tool_calls,
+                                  .maximum_output_bytes = config.maximum_tool_output_bytes,
+                                  .timeout = std::chrono::seconds(config.tool_execution_timeout_seconds)};
+    auto results = batch.run(calls, hooks, turn);
+    if (!results) {
+        return std::unexpected(results.error());
+    }
+
+    // Append the complete batch before observing cancellation. Function
+    // calls must stay paired with outputs, including explicit
+    // interruption outputs, so a later turn can safely continue.
+    for (const CodexToolOutput& result : *results) {
+        items.push_back(toolOutputItem(result));
+    }
+    return {};
+}
+
+// A blocked Stop and a batch of tool calls both need another model
+// request. Count them together so a hook cannot create an unbounded turn.
+struct TurnRounds {
+    std::size_t used = 0;
+    bool stop_active = false;
+
+    std::expected<bool, std::string> advance(const CodexApiConfig& config, Hooks& hooks, const HookTurn& turn,
+                                             CodexApiResponse& response, std::vector<std::string>& items) {
+        if (response.tool_calls.empty()) {
+            if (!hooks.continueAfterStop(turn, response.text, stop_active, items)) return false;
+            stop_active = true;
+        }
+        if (++used > config.maximum_tool_rounds) {
+            appendUnexecutedToolOutputs(items, response.tool_calls);
+            return std::unexpected(std::string(tool_round_limit_error));
+        }
+        if (!response.tool_calls.empty()) {
+            auto executed = executeBatch(config, hooks, turn, response.tool_calls, items);
+            if (!executed) return std::unexpected(executed.error());
+        }
+        return true;
+    }
+};
+
+}  // namespace
+
 std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(const std::stop_token stop_token,
                                                                                 const std::string_view turn_id,
                                                                                 std::size_t& turn_start) {
     CodexApiResponse complete_response;
-    std::size_t tool_rounds = 0;
+    TurnRounds rounds;
     bool retried_context_limit = false;
+    const auto turn = hookTurn(turn_id, stop_token);
 
     while (true) {
         if (stop_token.stop_requested()) {
             return std::unexpected(std::string(interrupted_message));
         }
 
+        if (hooks_.configured()) hooks_.appendContext(turn, input_items_);
         auto response = request(stop_token, turn_id);
-        if (!response) {
-            if (!retried_context_limit && isContextLimitError(response.error())) {
-                auto compacted = compactContext(stop_token, turn_start, true);
-                if (!compacted) return std::unexpected(compacted.error());
-                retried_context_limit = true;
-                continue;
-            }
-            return std::unexpected(response.error());
+        if (!response && !retried_context_limit && isContextLimitError(response.error())) {
+            auto compacted = compactContext(stop_token, turn_start, true);
+            if (!compacted) return std::unexpected(compacted.error());
+            retried_context_limit = true;
+            continue;
         }
+        if (!response) return std::unexpected(response.error());
 
         complete_response.text += response->text;
         complete_response.input_tokens = response->input_tokens;
         complete_response.tool_calls.insert(complete_response.tool_calls.end(), response->tool_calls.begin(),
                                             response->tool_calls.end());
-        if (response->tool_calls.empty()) {
-            return complete_response;
-        }
-
-        ++tool_rounds;
-        if (tool_rounds > config_.maximum_tool_rounds) {
-            // request() has already retained these function-call items.
-            appendUnexecutedToolOutputs(input_items_, response->tool_calls);
-            return std::unexpected(std::string(tool_round_limit_error));
-        }
-
-        const detail::ToolBatch batch{.tools = config_.tools,
-                                      .maximum_parallel_calls = config_.maximum_parallel_tool_calls,
-                                      .maximum_output_bytes = config_.maximum_tool_output_bytes,
-                                      .timeout = std::chrono::seconds(config_.tool_execution_timeout_seconds)};
-        auto results = batch.run(response->tool_calls, stop_token, events_, turn_id);
-        if (!results) {
-            return std::unexpected(results.error());
-        }
-
-        // Append the complete batch before observing cancellation. Function
-        // calls must stay paired with outputs, including explicit
-        // interruption outputs, so a later turn can safely continue.
-        for (const CodexToolOutput& result : *results) {
-            input_items_.push_back(toolOutputItem(result));
-        }
-        if (stop_token.stop_requested()) {
-            return std::unexpected(std::string(interrupted_message));
-        }
+        // A final answer wins a concurrent interrupt unless a Stop hook still has work to do.
+        if (response->tool_calls.empty() && !hooks_.configured()) return complete_response;
+        auto more = rounds.advance(config_, hooks_, turn, *response, input_items_);
+        if (!more) return std::unexpected(more.error());
+        if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
+        if (!*more) return complete_response;
         auto compacted = compactContext(stop_token, turn_start, false);
         if (!compacted) return std::unexpected(compacted.error());
     }
@@ -936,6 +981,9 @@ std::expected<void, std::string> CodexApi::compactContext(const std::stop_token 
     compaction_generation_ = prepared->checkpoint.generation;
     reported_input_tokens_ = 0;
     turn_state_.clear();
+    if (!hooks_.configured()) return {};
+    auto reason = hooks_.run(hookTurn({}, stop_token), {.name = HookKind::SessionStart, .text = "compact"});
+    if (!reason.empty()) return std::unexpected(std::move(reason));
     return {};
 }
 

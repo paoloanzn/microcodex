@@ -157,6 +157,7 @@ struct TranscriptView {
 };
 
 struct UiState {
+    bool has_hooks = false;
     std::deque<UiEntry> transcript;
     microcodex::ui::Composer composer;
     std::string status = "Ready";
@@ -328,6 +329,7 @@ std::expected<void, std::string> addSavedItem(UiState& state, const microcodex::
     auto message = microcodex::responseMessage(item);
     if (!message) return std::unexpected(message.error());
     if (auto& value = *message; value) {
+        if (state.has_hooks && value->role == "developer") return {};
         const bool user = value->role == "user";
         addEntry(state, {
                             .kind = user ? EntryKind::User : EntryKind::Assistant,
@@ -378,6 +380,7 @@ std::expected<void, std::string> loadSavedHistory(UiState& state, microcodex::Co
 
     auto turns = api.readHistoryBefore(api.savedTurnCount(), maximum_transcript_bytes);
     if (!turns) return std::unexpected(turns.error());
+    state.has_hooks = api.hasHooks();
     for (const microcodex::SavedTurn& turn : *turns) {
         for (const std::string& item : turn.items) {
             auto added = addSavedItem(state, turn, item);
@@ -505,6 +508,8 @@ void applyEvent(UiState& state, const microcodex::CodexEvent& event) {
             addNoticeOnce(state, EntryKind::Notice, event.text);
             state.status = "Turn interrupted";
             break;
+
+        case CodexEventType::HookMessage: addMessage(state, EntryKind::Notice, event.text); break;
 
         case CodexEventType::Error:
             finishAssistantEntries(state, event.turn_id);

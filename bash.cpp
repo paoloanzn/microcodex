@@ -7,13 +7,16 @@
 #include <poll.h>    // IWYU pragma: keep
 #include <signal.h>  // NOLINT(modernize-deprecated-headers): POSIX declares kill here.
 #include <stdlib.h>  // NOLINT(modernize-deprecated-headers): POSIX declares mkstemp here.
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -77,13 +80,32 @@ std::string systemError(const std::string_view operation, const int error_number
 }
 
 using PipeDescriptors = std::array<int, 2>;
-constexpr nfds_t stream_count = 2;
 
+// Only hook pipes need the extra isolation. Ordinary commands retain
+// their original pipe, polling and process-group behavior.
+bool outputPipe(PipeDescriptors& descriptors, bool hook) {
+    if (!hook) return pipe(descriptors.data()) == 0;
+#ifdef __linux__
+    return pipe2(descriptors.data(), O_CLOEXEC) == 0;
+#else
+    if (pipe(descriptors.data()) != 0) return false;
+    for (int descriptor : descriptors) {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): POSIX fcntl is variadic.
+        if (fcntl(descriptor, F_SETFD, FD_CLOEXEC) == -1) {
+            for (int& end : descriptors) closeDescriptor(end);
+            return false;
+        }
+    }
+    return true;
+#endif
+}
+
+template <bool Hook = false>
 void createPipes(PipeDescriptors& stdout_pipe, PipeDescriptors& stderr_pipe) {
-    if (pipe(stdout_pipe.data()) == -1) {
+    if (!outputPipe(stdout_pipe, Hook)) {
         throw std::runtime_error(systemError("pipe failed", errno));
     }
-    if (pipe(stderr_pipe.data()) == -1) {
+    if (!outputPipe(stderr_pipe, Hook)) {
         const int error_number = errno;
         closeDescriptor(stdout_pipe[0]);
         closeDescriptor(stdout_pipe[1]);
@@ -95,7 +117,7 @@ void createPipes(PipeDescriptors& stdout_pipe, PipeDescriptors& stderr_pipe) {
 // command. Only async-signal-safe calls are allowed here. A program, run by
 // runProgram(), comes with its complete environment.
 [[noreturn]] void execChild(PipeDescriptors& stdout_pipe, PipeDescriptors& stderr_pipe, std::vector<char*>& argv,
-                            char** program_environment) {
+                            char** program_environment, PipeDescriptors& input) {
     closeDescriptor(stdout_pipe[0]);
     closeDescriptor(stderr_pipe[0]);
 
@@ -113,11 +135,17 @@ void createPipes(PipeDescriptors& stdout_pipe, PipeDescriptors& stderr_pipe) {
     sigemptyset(&no_signals);
     // NOLINTNEXTLINE(concurrency-mt-unsafe): the forked child runs a single thread.
     sigprocmask(SIG_SETMASK, &no_signals, nullptr);
-    if (program_environment != nullptr) {
+    if (input[0] != -1) {
+        closeDescriptor(input[1]);
+        if (dup2(input[0], STDIN_FILENO) == -1) _exit(126);
+        closeDescriptor(input[0]);
+    } else if (program_environment != nullptr) {
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): open(2) is variadic for its mode argument.
         int null_input = open("/dev/null", O_RDONLY);
         if (null_input == -1 || dup2(null_input, STDIN_FILENO) == -1) _exit(126);
         closeDescriptor(null_input);
+    }
+    if (program_environment != nullptr) {
         // An ignored SIGINT survives exec, as in a background job; a stop
         // must still reach the program. Nothing can report a failure here.
         static_cast<void>(std::signal(SIGINT, SIG_DFL));
@@ -142,8 +170,10 @@ void createPipes(PipeDescriptors& stdout_pipe, PipeDescriptors& stderr_pipe) {
 // Everything the parent tracks while it waits for the child and drains its
 // stdout and stderr pipes.
 struct ChildProcess {
+    static constexpr nfds_t stream_count = 3;
     pid_t pid = -1;
     std::array<pollfd, stream_count> descriptors{};
+    bool hook = false;
     int open_streams = 2;
     int status = 0;
     bool exited = false;
@@ -158,7 +188,16 @@ struct ChildProcess {
 // interrupt that has been ignored for its grace period.
 void signalChild(ChildProcess& child, const std::stop_token& stop_token,
                  const std::optional<std::chrono::steady_clock::time_point>& deadline) {
-    if (child.exited) return;
+    if (child.exited) {
+        // A background descendant may still hold the output pipes open.
+        if (child.hook && deadline && (stop_token.stop_requested() || std::chrono::steady_clock::now() >= *deadline)) {
+            kill(-child.pid, SIGKILL);
+            for (auto& stream : child.descriptors) closeDescriptor(stream.fd);
+            child.open_streams = 0;
+            child.timed_out = true;
+        }
+        return;
+    }
     if (deadline && std::chrono::steady_clock::now() >= *deadline && !child.sent_kill) {
         signalProcess(child.pid, SIGKILL);
         child.sent_kill = true;
@@ -185,30 +224,29 @@ void reapChild(ChildProcess& child) {
         child.exited = true;
     } else if (wait_result == -1 && errno != EINTR) {
         const int error_number = errno;
-        closeDescriptor(child.descriptors[0].fd);
-        closeDescriptor(child.descriptors[1].fd);
+        for (auto& stream : child.descriptors) closeDescriptor(stream.fd);
         throw std::runtime_error(systemError("waitpid failed", error_number));
     }
 }
 
 // Waits briefly for output. Returns false when there is nothing to read yet.
 bool waitForOutput(ChildProcess& child) {
-    if (child.open_streams == 0) {
+    if (child.open_streams == 0 && child.descriptors[2].fd < 0) {
         // poll() with no live descriptors provides a short cancellable
         // wait while the process finishes after closing its streams.
         poll(nullptr, 0, 50);
         return false;
     }
 
+    const nfds_t stream_count = child.hook ? ChildProcess::stream_count : 2;
     const int poll_result = poll(child.descriptors.data(), stream_count, 100);
     if (poll_result == -1) {
         if (errno == EINTR) {
             return false;
         }
         const int error_number = errno;
-        closeDescriptor(child.descriptors[0].fd);
-        closeDescriptor(child.descriptors[1].fd);
-        killAndReap(child.pid);
+        for (auto& stream : child.descriptors) closeDescriptor(stream.fd);
+        if (!child.hook || !child.exited) killAndReap(child.pid);
         throw std::runtime_error(systemError("poll failed", error_number));
     }
     return true;
@@ -246,10 +284,41 @@ int exitCode(int status) {
     return -1;
 }
 
+bool inputChannel(PipeDescriptors& channel) {
+#ifdef __APPLE__
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, channel.data()) != 0) return false;
+    const int enable = 1;
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg): POSIX fcntl is variadic.
+    return fcntl(channel[0], F_SETFD, FD_CLOEXEC) == 0 && fcntl(channel[1], F_SETFD, FD_CLOEXEC) == 0 &&
+           setsockopt(channel[1], SOL_SOCKET, SO_NOSIGPIPE, &enable, sizeof enable) == 0;
+    // NOLINTEND(cppcoreguidelines-pro-type-vararg)
+#else
+    return socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, channel.data()) == 0;
+#endif
+}
+
+// Send stdin incrementally while draining both output streams. A hook may
+// exit without reading anything or write more than a pipe buffer first.
+void sendInput(pollfd& stream, std::string_view& input) {
+    if (stream.fd < 0 || stream.revents == 0) return;
+#ifdef __APPLE__
+    constexpr int flags = MSG_DONTWAIT;
+#else
+    constexpr int flags = MSG_DONTWAIT | MSG_NOSIGNAL;
+#endif
+    const auto count = send(stream.fd, input.data(), input.size(), flags);
+    if (count < 0 && (errno == EINTR || errno == EAGAIN)) return;
+    if (count > 0) input.remove_prefix(static_cast<std::size_t>(count));
+    if (count <= 0 || input.empty()) {
+        shutdown(stream.fd, SHUT_WR);
+        closeDescriptor(stream.fd);
+    }
+}
+
 microcodex::BashCommandResult runProcess(
     const std::vector<std::string>& arguments, const std::stop_token stop_token,
     const std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
-    char** program_environment = nullptr) {
+    char** program_environment = nullptr, std::string_view input = {}) {
     if (stop_token.stop_requested()) {
         throw std::runtime_error("Command interrupted");
     }
@@ -269,20 +338,29 @@ microcodex::BashCommandResult runProcess(
 
     PipeDescriptors stdout_pipe{-1, -1};
     PipeDescriptors stderr_pipe{-1, -1};
-    createPipes(stdout_pipe, stderr_pipe);
+    if (input.empty()) {
+        createPipes(stdout_pipe, stderr_pipe);
+    } else {
+        createPipes<true>(stdout_pipe, stderr_pipe);
+    }
 
-    const pid_t pid = fork();
+    PipeDescriptors channel{-1, -1};
+    const bool ready = input.empty() || inputChannel(channel);
+    const pid_t pid = ready ? fork() : -1;
     if (pid == -1) {
         const int error_number = errno;
         closeDescriptor(stdout_pipe[0]);
         closeDescriptor(stdout_pipe[1]);
         closeDescriptor(stderr_pipe[0]);
         closeDescriptor(stderr_pipe[1]);
-        throw std::runtime_error(systemError("fork failed", error_number));
+        closeDescriptor(channel[0]);
+        closeDescriptor(channel[1]);
+        throw std::runtime_error(systemError(ready ? "fork failed" : "socketpair failed", error_number));
     }
     if (pid == 0) {
-        execChild(stdout_pipe, stderr_pipe, argv, program_environment);
+        execChild(stdout_pipe, stderr_pipe, argv, program_environment, channel);
     }
+    closeDescriptor(channel[0]);
 
     closeDescriptor(stdout_pipe[1]);
     closeDescriptor(stderr_pipe[1]);
@@ -296,9 +374,11 @@ microcodex::BashCommandResult runProcess(
     ChildProcess child{
         .pid = pid,
         .descriptors = {{{.fd = stdout_pipe[0], .events = POLLIN, .revents = 0},
-                         {.fd = stderr_pipe[0], .events = POLLIN, .revents = 0}}},
+                         {.fd = stderr_pipe[0], .events = POLLIN, .revents = 0},
+                         {.fd = channel[1], .events = POLLOUT, .revents = 0}}},
+        .hook = !input.empty(),
     };
-    if (program_environment != nullptr) child.interrupt_grace = std::chrono::seconds(3);
+    if (program_environment != nullptr && input.empty()) child.interrupt_grace = std::chrono::seconds(3);
 
     while (child.open_streams > 0 || !child.exited) {
         signalChild(child, stop_token, deadline);
@@ -306,10 +386,12 @@ microcodex::BashCommandResult runProcess(
         if (!waitForOutput(child)) {
             continue;
         }
+        sendInput(child.descriptors[2], input);
         readStream(child.descriptors[0], result.output, buffer, child.open_streams);
         readStream(child.descriptors[1], result.errors, buffer, child.open_streams);
     }
 
+    closeDescriptor(child.descriptors[2].fd);
     if (child.timed_out) {
         throw std::runtime_error("Command timed out");
     }
@@ -449,6 +531,47 @@ std::expected<BashCommandResult, std::string> bash(const std::string& cmd, const
             return std::unexpected("Command interrupted");
         }
         return result;
+    } catch (const std::exception& error) {
+        return std::unexpected(error.what());
+    }
+}
+
+namespace {
+
+// Match Codex's non-inheritable credentials for hook processes.
+bool restrictedVariable(const std::string_view variable) {
+    constexpr auto restricted = std::to_array<std::string_view>({
+        "CODEX_EXEC_SERVER_NOISE_AUTH_TOKEN",
+        "NODE_REPL_AUTH_TOKEN",
+        "CODEX_GUARDIAN_DECISIONS_API_KEY",
+        "OPENAI_FEDERATION_RULE_ID",
+        "OPENAI_IDENTITY_TOKEN_FILE",
+        "OPENAI_IDENTITY_TOKEN_SOURCE",
+        "OPENAI_SPIFFE_AUDIENCE",
+        "OPENAI_SPIFFE_ID",
+        "OPENAI_WORKLOAD_IDENTITY_CONTEXT",
+    });
+    const auto key = variable.substr(0, variable.find('='));
+    return std::ranges::any_of(restricted, [key](auto name) { return name == key; });
+}
+
+}  // namespace
+
+std::expected<BashCommandResult, std::string> runHookCommand(const std::string& command, const std::string_view input,
+                                                             const std::size_t timeout_seconds,
+                                                             const std::stop_token stop_token) {
+    try {
+        const char* shell = std::getenv("SHELL");
+        if (shell == nullptr || *shell == '\0') shell = "/bin/sh";
+        std::vector<char*> environment;
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): environ is a null-terminated C array.
+        for (char** entry = environ; *entry != nullptr; ++entry) {
+            if (!restrictedVariable(*entry)) environment.push_back(*entry);
+        }
+        environment.push_back(nullptr);
+        return runProcess({shell, "-lc", command}, stop_token,
+                          std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds), environment.data(),
+                          input);
     } catch (const std::exception& error) {
         return std::unexpected(error.what());
     }

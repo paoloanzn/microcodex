@@ -8,12 +8,10 @@
 #include <expected>
 #include <memory>
 #include <span>
-#include <stop_token>
 #include <string>
-#include <string_view>
 #include <vector>
 
-#include "event-emitter.h"
+#include "hooks.h"
 #include "response-item.h"
 #include "tool.h"
 
@@ -28,10 +26,9 @@ struct ToolBatch {
 
     // Emit completions as they arrive. Return one model-facing output per
     // call in input order, including for errors, interruptions and timeouts.
-    [[nodiscard]] std::expected<std::vector<CodexToolOutput>, std::string> run(std::span<const CodexToolCall> calls,
-                                                                               std::stop_token stop_token,
-                                                                               CodexEventEmitter* events,
-                                                                               std::string_view turn_id) const;
+    [[nodiscard]] std::expected<std::vector<CodexToolOutput>, std::string> run(std::span<CodexToolCall> calls,
+                                                                               Hooks& hooks,
+                                                                               const HookTurn& turn) const;
 };
 
 }  // namespace microcodex::detail

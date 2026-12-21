@@ -92,6 +92,14 @@ skill must have a `SKILL.md` with YAML frontmatter containing a `name` and
 startup; the complete skill is read only when its name or description matches
 the task.
 
+### Command hooks
+
+Use `/hooks` to review commands from `$CODEX_HOME/hooks.json` and project
+`.codex/hooks.json` files. Each command needs explicit approval before it
+can run. MicroCodex supports `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
+`PostToolUse` and `Stop`. See [command hooks](docs/reference/cli.md#command-hooks)
+for an example, trust settings and differences from Codex.
+
 ### Building from source
 
 Building requires a C++23 compiler and `make`. TLS comes from BearSSL, vendored as a git submodule with termbox2 and md4c.

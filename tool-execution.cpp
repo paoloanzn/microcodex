@@ -24,6 +24,7 @@
 
 #include "concat.h"
 #include "event-emitter.h"
+#include "hooks.h"
 #include "response-item.h"
 #include "size-policy.h"
 #include "tool.h"
@@ -143,6 +144,7 @@ struct ToolTask {
     std::chrono::seconds timeout{0};
     std::optional<Clock::time_point> deadline;
     Phase phase = Phase::Running;
+    bool succeeded = false;
     bool finished = false;
 };
 
@@ -202,6 +204,7 @@ std::vector<CodexToolOutput> collectOutputs(const std::span<ToolTask> tasks, Too
                           .edit = result ? std::move(result->edit) : nullptr,
                           .succeeded = result.has_value()});
         }
+        task.succeeded = result.has_value();
         task.phase = Phase::Reported;
         --remaining;
     };
@@ -212,7 +215,7 @@ std::vector<CodexToolOutput> collectOutputs(const std::span<ToolTask> tasks, Too
         for (std::size_t index = 0; index < tasks.size(); ++index) {
             auto& task = tasks[index];
             if (task.phase == Phase::Reported || !task.finished) continue;
-            task.worker.join();
+            if (task.worker.joinable()) task.worker.join();
             report(index);
         }
         stopOverdueToolTasks(tasks, now);
@@ -228,18 +231,48 @@ std::vector<CodexToolOutput> collectOutputs(const std::span<ToolTask> tasks, Too
     return outputs;
 }
 
+// Keep the optional policy checks together, outside the tool worker loop.
+[[gnu::noinline]] void prepareCalls(const std::span<CodexToolCall> calls, Hooks& hooks, const HookTurn& turn,
+                                    const std::span<Completion> slots) {
+    // Resolve each policy before starting any tool deadlines. Denials
+    // occupy a normal result slot so call IDs always stay paired.
+    for (std::size_t index = 0; index < calls.size(); ++index) {
+        auto& call = calls[index];
+        auto reason = hooks.run(turn, {.name = HookKind::PreToolUse, .tool = &call}, &call.arguments);
+        if (!reason.empty()) {
+            auto& slot = slots[index];
+            slot.result = std::unexpected(std::move(reason));
+            slot.finished = true;
+        }
+    }
+}
+
+[[gnu::noinline]] void finishCalls(const std::span<const CodexToolCall> calls, Hooks& hooks, const HookTurn& turn,
+                                   const std::span<const ToolTask> tasks, const std::span<CodexToolOutput> outputs) {
+    // ToolFinished reports what happened on disk. PostToolUse can
+    // independently withhold that result from the next model request.
+    for (std::size_t index = 0; index < calls.size(); ++index) {
+        if (!tasks[index].succeeded) continue;
+        auto& result = outputs[index].output;
+        auto reason = hooks.run(turn, {.name = HookKind::PostToolUse, .tool = &calls[index], .output = result});
+        if (!reason.empty()) result = std::move(reason);
+    }
+}
+
 }  // namespace
 
-std::expected<std::vector<CodexToolOutput>, std::string> ToolBatch::run(const std::span<const CodexToolCall> calls,
-                                                                        const std::stop_token stop_token,
-                                                                        CodexEventEmitter* events,
-                                                                        const std::string_view turn_id) const {
+std::expected<std::vector<CodexToolOutput>, std::string> ToolBatch::run(const std::span<CodexToolCall> calls,
+                                                                        Hooks& hooks, const HookTurn& turn) const {
+    auto* events = turn.events;
+    const auto turn_id = turn.turn;
+    const auto& stop_token = turn.token;
     auto valid = validateToolCalls(calls, maximum_parallel_calls);
     if (!valid) return std::unexpected(valid.error());
 
     const auto progress = std::make_shared<ToolBatchProgress>();
     progress->slots.resize(calls.size());
     std::vector<ToolTask> tasks(calls.size());
+    if (hooks.configured()) prepareCalls(calls, hooks, turn, progress->slots);
     try {
         for (std::size_t index = 0; index < calls.size(); ++index) {
             const CodexToolCall& call = calls[index];
@@ -251,6 +284,7 @@ std::expected<std::vector<CodexToolOutput>, std::string> ToolBatch::run(const st
                               .text = call.arguments,
                               .edit = {}});
             }
+            if (progress->slots[index].finished) continue;
             const auto found = std::ranges::find_if(
                 tools, [&call](const auto& tool) { return tool != nullptr && tool->name() == call.name; });
             const std::shared_ptr<const ToolBase> tool = found == tools.end() ? nullptr : *found;
@@ -269,7 +303,9 @@ std::expected<std::vector<CodexToolOutput>, std::string> ToolBatch::run(const st
     const std::stop_callback propagate_stop(stop_token, [&tasks] {
         for (auto& task : tasks) task.stop.request_stop();
     });
-    return collectOutputs(tasks, *progress, calls, events, turn_id);
+    auto outputs = collectOutputs(tasks, *progress, calls, events, turn_id);
+    if (hooks.configured()) finishCalls(calls, hooks, turn, tasks, outputs);
+    return outputs;
 }
 
 }  // namespace microcodex::detail

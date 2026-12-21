@@ -3,9 +3,11 @@
 
 #pragma once
 
+#include <cstddef>
 #include <expected>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace microcodex {
@@ -18,6 +20,10 @@ struct BashCommandResult {
 
 std::expected<BashCommandResult, std::string> bash(const std::string& cmd);
 std::expected<BashCommandResult, std::string> bash(const std::string& cmd, std::stop_token stop_token);
+
+// Only for reviewed hook declarations. The event goes to stdin, never into shell source.
+std::expected<BashCommandResult, std::string> runHookCommand(const std::string& command, std::string_view input,
+                                                             std::size_t timeout_seconds, std::stop_token stop_token);
 
 // Runs a program directly, without a shell or the denylist, in its own
 // process group, with /dev/null as standard input, the default SIGINT and
