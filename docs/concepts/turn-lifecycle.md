@@ -253,6 +253,20 @@ Esc delivers a waiting message right away.
 message starts the next turn, and `TurnStarted` follows. Quitting drops a
 message that was not read. One-shot mode and manual compaction take none.
 
+## Background commands
+
+The end of a [background command](../reference/built-in-tools.md#background-commands)
+reaches the model the same way. No thread watches the commands: `bash.cpp`
+keeps a table of them, and `takeSteer()` asks it for one that has ended when no
+steering message is waiting. The turn calls it after each batch of tool calls.
+While no turn runs, the main loop of the terminal UI or of `serve` calls it
+about four times a second, and starts a turn with the message it gets.
+
+The message is a user message in `<background_command>` tags, so it is saved,
+checked by the `UserPromptSubmit` hooks and reported by `Steered` like any
+other. After an interrupt, the news waits until the user's next turn, so that
+Esc does not lead to more work.
+
 ## Controlling a running turn
 
 These `CodexApi` methods are safe to call from another thread while a turn

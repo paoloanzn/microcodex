@@ -101,6 +101,41 @@ end
 # a new one, then the same one resumed for a follow-up.
 SUB_AGENT_STATE = {}
 
+def bash_calls_response(*arguments)
+  calls = arguments.each_with_index.map do |call, index|
+    {type: "response.output_item.done",
+     item: {type: "function_call", call_id: "call_#{index}", name: "bash", arguments: JSON.generate(call)}}
+  end
+  sse(*calls, completed)
+end
+
+# Request 0 starts three background commands next to a foreground one. Request
+# 2 comes from the first command's end and request 3 from the user's /ps.
+BACKGROUND_COMMANDS = ["until [ -e go ]; do sleep 0.02; done; echo went",
+                       "echo $$ > plain.pid; exec sleep 61",
+                       "trap '' TERM; echo $$ > stubborn.pid; while :; do sleep 0.02; done"].freeze
+BACKGROUND_STARTED = []
+
+def validate_background!(request_number, payload)
+  case request_number
+  when 1
+    outputs = payload.fetch("input").select { |item| item["type"] == "function_call_output" }
+                     .map { |item| JSON.parse(item.fetch("output")) }
+    assert(outputs.last["stdout"] == "foreground", "the foreground command did not finish on its own")
+    BACKGROUND_STARTED.replace(outputs.first(3))
+  when 2
+    started = BACKGROUND_STARTED[0]
+    assert(last_user_text(payload) == "<background_command>\nProcess #{started["pid"]} ended with exit code 0: " \
+                                      "#{BACKGROUND_COMMANDS[0]}\nOutput: #{started["output_file"]}\n</background_command>",
+           "the end of a command was reported as #{last_user_text(payload).inspect}")
+    assert(File.read(started["output_file"]) == "went\n", "the output file did not receive the output")
+  when 3
+    assert(last_user_text(payload).include?("Process #{BACKGROUND_STARTED[1]["pid"]} was stopped by the user with " \
+                                            "exit code 143: #{BACKGROUND_COMMANDS[1]}\n"),
+           "/ps stop was reported as #{last_user_text(payload).inspect}")
+  end
+end
+
 def tool_names(payload)
   payload.fetch("tools").map { |tool| tool["name"] }
 end
@@ -568,6 +603,14 @@ def validate_scenario!(scenario, request_number, payload)
       log = File.join(File.dirname(ARGV[2]), "serve-steer.log")
       sleep 0.01 until File.read(log).scan("Expected").size == 2
     end
+  when "background"
+    validate_background!(request_number, payload)
+  when "background-serve"
+    assert(last_user_text(payload).include?("ended with exit code 0: until grep"), "serve did not report the command") if request_number == 2
+  when "background-prompt"
+    assert(payload.fetch("instructions").include?("background commands stop with it"),
+           "a one-shot prompt did not say when its session ends")
+    BACKGROUND_STARTED << true if last_user_text(payload).include?("ended with exit code 3: exit 3\n")
   when "hook-steer"
     texts = payload.fetch("input").filter_map { |item| item.dig("content", 0, "text") }
     assert(texts.none? { |text| text.include?("rejected") }, "a rejected steering message reached the model")
@@ -945,6 +988,22 @@ def response_for(scenario, request_number)
     [200, "OK", "text/event-stream",
      [sse({type: "response.output_item.done", item: call}, completed),
       message_response("First answer"), message_response("Third answer")][request_number]]
+  when "background"
+    calls = BACKGROUND_COMMANDS.map { |command| {command: command, background: true} } + [{command: "printf foreground"}]
+    [200, "OK", "text/event-stream",
+     [bash_calls_response(*calls), message_response("All started"), message_response("It went"),
+      message_response("Noted")][request_number]]
+  when "background-serve"
+    command = %(until grep -q turn_comp[l]eted "$SERVE_LOG"; do sleep 0.01; done)
+    [200, "OK", "text/event-stream",
+     [bash_calls_response({command: command, background: true}), message_response("Waiting"),
+      message_response("It ended")][request_number]]
+  when "background-prompt"
+    # The model works on until the message about the first command arrives.
+    commands = [{command: "exit 3", background: true}, {command: "echo $$ > left.pid; sleep 61", background: true}]
+    commands = [{command: "sleep 0.05"}] unless request_number.zero?
+    [200, "OK", "text/event-stream",
+     BACKGROUND_STARTED.empty? ? bash_calls_response(*commands) : message_response("It failed")]
   when "interrupt-output"
     [200, "OK", "text/event-stream", message_response("Continued partial answer")]
   when "interrupt-tool"
@@ -1063,7 +1122,7 @@ end
 abort "usage: mock-server.rb SCENARIO PORT_FILE REQUEST_DIR" unless ARGV.length == 3
 
 scenario, port_file, request_directory = ARGV
-expected_requests = if %w[context-error-retry hooks keybindings steer].include?(scenario)
+expected_requests = if %w[context-error-retry hooks keybindings steer background-serve].include?(scenario)
                       3
                     elsif %w[remote-503 tool-write-retry].include?(scenario)
                       4
@@ -1071,6 +1130,10 @@ expected_requests = if %w[context-error-retry hooks keybindings steer].include?(
                       2
                     elsif scenario == "slash-commands"
                       13
+                    elsif scenario == "background"
+                      4
+                    elsif scenario == "background-prompt"
+                      100
                     elsif scenario == "workspace-snapshots"
                       6
                     elsif scenario == "sub-agent"
@@ -1186,6 +1249,7 @@ while request_number < expected_requests
         sleep 1 if scenario == "slash-commands" && request_number.zero?
         reply = response_for(scenario, request_number)
         send_response(socket, *reply) if reply
+        expected_requests = 0 if scenario == "background-prompt" && !BACKGROUND_STARTED.empty?
         if scenario == "interrupt-retry" && request_number == 1
           File.write(File.join(request_directory, "interrupt-ready"), "ready\n")
         elsif scenario == "interrupt-tool" && request_number.zero?

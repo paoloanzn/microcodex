@@ -139,8 +139,10 @@ Events are the [turn events](../concepts/turn-lifecycle.md#events), named
 `args` (the arguments as a JSON string), `output`, `reason` or `message`.
 A `hook` event carries a status or diagnostic in `message`. It can arrive
 before `turn_started` when a hook checks the prompt. A `steered` event carries
-the steering message in `text`. It has no `turn` when the message starts the
-next turn.
+the steering message, or the news that a
+[background command](built-in-tools.md#background-commands) ended, in `text`.
+It has no `turn` when the message starts the next turn, which a background
+command that ends between turns does by itself.
 Empty fields are left out. `tool_finished` has `ok`, and a successful edit
 adds `edit`: its hunks, each with its lines prefixed `' '`, `'-'` or `'+'` as
 in a unified diff.
@@ -306,12 +308,15 @@ command, so `/st` followed by Enter runs `/status`.
 | `/resume ID` | refused | Continue the conversation `ID` with its saved model. One of another directory is refused; use [`microcodex resume`](#resume) for it. |
 | `/new` | refused | Start a new conversation, like Ctrl-R. |
 | `/status` | refused | Show the model, effort, saved turns and context usage in tokens and as a percentage of the usable window. |
+| `/ps` | allowed | Open a picker of the running [background commands](built-in-tools.md#background-commands), to stop one. |
+| `/ps stop PID` | allowed | Send `SIGTERM` to a background command. For one that is still there, the same again sends `SIGKILL`. |
 | `/hooks` | refused | Reload and [review command hooks](#command-hooks). |
 | `/hooks trust ID`, `/hooks disable ID` | refused | Save a decision for one command shown by `/hooks`. |
 | `/quit` | allowed | Quit, like Ctrl-Q. |
 
 The footer shows the current model and effort, and how full the context window
-is; during a turn, as of its last request. The command text is never sent
+is; during a turn, as of its last request. While background commands run, it
+also shows how many, as in `2 running /ps`. The command text is never sent
 to the model. Text that starts with `/` but does not name a command, such as
 `/etc/hosts is wrong`, is sent as a normal message. A command that is refused
 or given unexpected arguments shows an error:

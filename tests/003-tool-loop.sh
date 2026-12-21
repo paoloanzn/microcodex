@@ -190,3 +190,16 @@ STDOUT
 [tool read completed] bplist00?? ?? ??? caf??
 
 STDERR
+
+# shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
+expect_process "T3.12: a turn hears that a background command ended, and the session's end stops the others" 0 \
+    run_with_mock background-prompt sh -c 'mkdir "$1/tmp" && CODEX_HOME="$1" TMPDIR="$1/tmp" PATH="$2:$PATH" \
+        microcodex Run it in the background 2>"$1/background.err" || exit 1
+        if kill -0 "$(cat left.pid)" 2>/dev/null; then
+            kill "$(cat left.pid)"
+            echo "the command outlived MicroCodex" >&2
+        fi
+        ls "$1/tmp"' sh "$tool_home" "$TEST_BIN_DIR" <<'STDOUT' 3<<'STDERR'
+It failed
+STDOUT
+STDERR

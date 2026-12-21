@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <sys/types.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -15,6 +17,7 @@
 #include <vector>
 
 #include "api.h"
+#include "bash.h"
 
 namespace microcodex {
 
@@ -58,6 +61,11 @@ struct ResumeConversation {
     std::string id;
 };
 
+// Stop the background command that has this process ID.
+struct StopBackgroundCommand {
+    pid_t pid;
+};
+
 struct Quit {};
 
 // One choice in a picker. Choosing it runs `command` exactly as if the user
@@ -83,14 +91,16 @@ struct UpdateApi {
     std::function<std::expected<std::string, std::string>(CodexApi&)> apply;
 };
 
-using CommandEffect = std::variant<ShowNotice, ShowError, ResetConversation, CompactConversation, RewindConversation,
-                                   ResumeConversation, Quit, OpenPicker, UpdateApi, SetComposerText>;
+using CommandEffect =
+    std::variant<ShowNotice, ShowError, ResetConversation, CompactConversation, RewindConversation, ResumeConversation,
+                 StopBackgroundCommand, Quit, OpenPicker, UpdateApi, SetComposerText>;
 
 // The facts a command may read. The agent state belongs to the worker
 // thread during a turn, so `agent` is empty while one is running.
 struct CommandSnapshot {
     bool turn_running = false;
     std::optional<CodexApiStatus> agent;
+    std::vector<BackgroundCommand> background;
 };
 
 class SlashCommand {

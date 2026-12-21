@@ -121,8 +121,11 @@ Each pass of the loop in `runInteractive()`:
 1. Takes all queued events and applies them to `UiState` (`applyPendingEvents()`).
 2. Checks whether `TurnWorker::ready()` is true. If it is, it drains the
    queue once more and shows the returned error, if any (`collectFinishedTurn()`).
-3. Redraws the whole screen if `UiState::dirty` is set.
-4. Waits for terminal input: up to 32 ms while a turn runs, 250 ms otherwise.
+3. Starts a turn if none runs and a
+   [background command](turn-lifecycle.md#background-commands) has ended,
+   unless a picker or question is open (`reportEndedCommand()`).
+4. Redraws the whole screen if `UiState::dirty` is set.
+5. Waits for terminal input: up to 32 ms while a turn runs, 250 ms otherwise.
    If input arrives, it handles the key, mouse or resize event. If the wait
    times out during a turn, it only redraws the animated "Working" row
    (`renderWorkingFrame()`).
@@ -131,7 +134,7 @@ The short wait during a turn keeps the animation moving and lets streamed text
 appear quickly. Redrawing only the status row between events avoids
 re-wrapping the transcript about 31 times a second.
 
-On exit (Ctrl-Q, or Ctrl-D on an empty composer) the loop calls `shutdown()`
+On exit (Ctrl-Q, Ctrl-D on an empty composer, `SIGHUP` or `SIGTERM`) the loop calls `shutdown()`
 to interrupt any active work, then waits for the worker. `TerminalGuard` restores
 the terminal on every return path.
 
@@ -145,7 +148,7 @@ block on screen:
 | `User` | sending a message, `Steered` | The message on a shaded background. |
 | `Assistant` | `TextDelta` | Streamed text, rendered as Markdown. |
 | `Tool` | `ToolStarted`, completed by `ToolFinished` (matched by `call_id`) | The call, then its output or diff. |
-| `Error`, `Notice` | `Error`, `TurnInterrupted`, local failures | One message line. |
+| `Error`, `Notice` | `Error`, `TurnInterrupted`, `Steered` for a background command that ended, local failures | One message. |
 
 The transcript is limited to 512 KiB of text. When it grows past that, the
 oldest entries are dropped from the display. This affects only the screen:
@@ -319,6 +322,7 @@ prevent `mutable` members, global variables or I/O:
 | `CompactConversation` | Starts a summary request on the turn worker. The UI remains responsive and shows a notice or error when the request finishes. |
 | `RewindConversation{turn, restore_files, fork}` | Without a turn, opens a picker of recent user messages. With one whose turn has a workspace snapshot and no `restore_files`, opens a picker that asks whether the files go back too. Otherwise calls `CodexApi::rewindConversation()`, with `fork` set for `/fork`, reloads the transcript and puts that turn's message in the composer. |
 | `ResumeConversation{id}` | Without an ID, has the turn worker list the directory's conversations, because that reads a file for each one, and then opens a picker of them. With one, calls `CodexApi::resumeConversation()`, which also brings back the conversation's model, and reloads the transcript. |
+| `StopBackgroundCommand{pid}` | Calls `stopBackgroundCommand()`, and shows an error when no such command runs. The model hears of it like of any [ended command](turn-lifecycle.md#background-commands). |
 | `Quit` | The same as Ctrl-Q. |
 | `OpenPicker{title, options, selected}` | Opens a picker. Each option holds a full command line, such as `/effort high`. |
 | `UpdateApi{apply}` | Calls `apply(CodexApi&)` on the main thread, and shows the text it returns as a notice or an error. Refused while a turn is running. |
@@ -375,8 +379,9 @@ Text that does not name a registered command goes to `startTurn()` as a
 normal message. For a known command, the registry first checks
 `availableDuringTurn()` and whether arguments were given to a command that
 takes none, and returns an error effect if either check fails. The UI then
-clears the composer, applies the effects in order, and reads the model, effort
-and context use back from `CodexApi` for the footer (`refreshAgentStatus()`).
+clears the composer, applies the effects in order, and reads the model, effort,
+context use and number of background commands back for the footer
+(`refreshAgentStatus()`).
 
 ### The menu and the picker
 

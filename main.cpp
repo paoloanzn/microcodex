@@ -253,10 +253,10 @@ int runLogout() {
     return 0;
 }
 
-// Turns SIGINT and SIGTERM during a headless turn into CodexApi::interrupt(),
-// so the turn stops its tools and their commands before MicroCodex exits,
-// instead of leaving them running. This is also how a parent agent stops a
-// sub-agent. A second signal exits at once. A signal ignored on entry, as
+// Turns SIGINT, SIGTERM and SIGHUP during a headless turn into
+// CodexApi::interrupt(), so the turn stops its tools and their commands before
+// MicroCodex exits, instead of leaving them running. This is also how a parent
+// agent stops a sub-agent. A second signal exits at once. A signal ignored on entry, as
 // SIGINT is in a background job, stays ignored.
 class HeadlessInterrupts {
 public:
@@ -264,7 +264,7 @@ public:
     // signals and only the watcher receives them.
     explicit HeadlessInterrupts(microcodex::CodexApi& agent) {
         sigemptyset(&signals_);
-        for (const int signal_number : {SIGINT, SIGTERM}) {
+        for (const int signal_number : {SIGINT, SIGTERM, SIGHUP}) {
             struct sigaction action {};
             if (sigaction(signal_number, nullptr, &action) == 0 && action.sa_handler != SIG_IGN) {
                 sigaddset(&signals_, signal_number);
@@ -327,6 +327,7 @@ int runPrompt(microcodex::CodexApiConfig config, const std::string_view prompt) 
         }
     });
 
+    config.instructions += "\n\nThis session ends with your turn, and background commands stop with it.";
     microcodex::CodexApi agent(std::move(config), events);
     microcodex::connectAgentTool(agent);
     std::expected<microcodex::CodexApiResponse, std::string> response;
@@ -409,6 +410,26 @@ std::string jsonEvent(const microcodex::CodexEvent& event, const std::string_vie
     return line + '}';
 }
 
+void startServedTurn(const microcodex::CodexApi& agent, microcodex::detail::TurnWorker& turn, std::string message) {
+    turn.start(std::move(message));
+    // Until the turn runs, so that an interrupt sent right after the send reaches it.
+    while (!agent.turnInProgress() && !turn.ready()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
+// Waits for the next line of stdin. Meanwhile, while no turn runs, a
+// background command that ended starts one. Returns false when the session is
+// to end.
+bool nextCommand(microcodex::io::LineReader& input, microcodex::CodexApi& agent, microcodex::detail::TurnWorker& turn,
+                 std::string& line) {
+    while (microcodex::detail::end_requested == 0) {
+        if (input.ready(250)) return input.getline(line);
+        if (turn.active() && !turn.ready()) continue;
+        std::string news = agent.takeSteer({}, true);
+        if (!news.empty()) startServedTurn(agent, turn, std::move(news));
+    }
+    return false;
+}
+
 // Serves one conversation as JSON lines: commands on stdin, events on stdout.
 // Turns run on a worker, so stdin is read, and an interrupt honored, while one
 // runs. A client that stops reading stdout pauses the turn at its next event.
@@ -433,7 +454,8 @@ int runServe(microcodex::CodexApiConfig config) {
     // A turn's result needs no reply: its last event already reports it.
     microcodex::detail::TurnWorker turn(agent);
     microcodex::io::LineReader input(microcodex::io::File::borrow(STDIN_FILENO));
-    for (std::string line; input.getline(line);) {
+    microcodex::detail::watchEndRequests();
+    for (std::string line; nextCommand(input, agent, turn, line);) {
         const auto op = microcodex::json::jsonStringMember(line, "op");
         const auto text = microcodex::json::jsonStringMember(line, "text");
         std::string error;
@@ -444,9 +466,7 @@ int runServe(microcodex::CodexApiConfig config) {
         } else if (*op != "send" || text->value_or("").empty()) {
             error = R"(Expected {"op":"send","text":"..."} or {"op":"interrupt"})";
         } else if (turn.ready() || !agent.steer(text->value_or(""))) {
-            turn.start(text->value_or(""));
-            // Until the turn runs, so that an interrupt sent right after the send reaches it.
-            while (!agent.turnInProgress() && !turn.ready()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            startServedTurn(agent, turn, text->value_or(""));
         }
         if (error.empty()) continue;
         const auto id = microcodex::json::findJsonMember(line, "id");

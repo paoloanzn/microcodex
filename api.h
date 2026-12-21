@@ -166,8 +166,11 @@ public:
     // false when no turn is left to read it. The thread that runs turns
     // calls takeSteer() after each one and sends what it returns, unless it is
     // empty, as the next message. So a turn that ends leaves nothing unread.
+    // With `ended_commands` and no message waiting, it returns the news of a
+    // background command that ended. The main loop asks for that while no turn
+    // runs. After an interrupt there is none until the next turn starts.
     bool steer(std::string_view message);
-    std::string takeSteer(std::string_view turn_id = {});
+    std::string takeSteer(std::string_view turn_id = {}, bool ended_commands = false);
 
     // Reset is rejected while a turn is active so conversation history is
     // always owned and modified by a single thread.
@@ -268,6 +271,7 @@ private:
     // empty after the turn.
     std::string steer_;
     bool steerable_ = false;
+    bool interrupted_ = false;
 };
 
 }  // namespace microcodex
