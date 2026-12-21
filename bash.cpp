@@ -80,10 +80,11 @@ std::string systemError(const std::string_view operation, const int error_number
 }
 
 using PipeDescriptors = std::array<int, 2>;
-constexpr nfds_t stream_count = 3;
 
-// Concurrent hooks and tools must not inherit each other's pipe ends across exec.
-bool outputPipe(PipeDescriptors& descriptors) {
+// Only hook pipes need the extra isolation. Ordinary commands retain
+// their original pipe, polling and process-group behavior.
+bool outputPipe(PipeDescriptors& descriptors, bool hook) {
+    if (!hook) return pipe(descriptors.data()) == 0;
 #ifdef __linux__
     return pipe2(descriptors.data(), O_CLOEXEC) == 0;
 #else
@@ -99,11 +100,12 @@ bool outputPipe(PipeDescriptors& descriptors) {
 #endif
 }
 
+template <bool hook = false>
 void createPipes(PipeDescriptors& stdout_pipe, PipeDescriptors& stderr_pipe) {
-    if (!outputPipe(stdout_pipe)) {
+    if (!outputPipe(stdout_pipe, hook)) {
         throw std::runtime_error(systemError("pipe failed", errno));
     }
-    if (!outputPipe(stderr_pipe)) {
+    if (!outputPipe(stderr_pipe, hook)) {
         const int error_number = errno;
         closeDescriptor(stdout_pipe[0]);
         closeDescriptor(stdout_pipe[1]);
@@ -168,8 +170,10 @@ void createPipes(PipeDescriptors& stdout_pipe, PipeDescriptors& stderr_pipe) {
 // Everything the parent tracks while it waits for the child and drains its
 // stdout and stderr pipes.
 struct ChildProcess {
+    static constexpr nfds_t stream_count = 3;
     pid_t pid = -1;
     std::array<pollfd, stream_count> descriptors{};
+    bool hook = false;
     int open_streams = 2;
     int status = 0;
     bool exited = false;
@@ -186,7 +190,7 @@ void signalChild(ChildProcess& child, const std::stop_token& stop_token,
                  const std::optional<std::chrono::steady_clock::time_point>& deadline) {
     if (child.exited) {
         // A background descendant may still hold the output pipes open.
-        if (deadline && (stop_token.stop_requested() || std::chrono::steady_clock::now() >= *deadline)) {
+        if (child.hook && deadline && (stop_token.stop_requested() || std::chrono::steady_clock::now() >= *deadline)) {
             kill(-child.pid, SIGKILL);
             for (auto& stream : child.descriptors) closeDescriptor(stream.fd);
             child.open_streams = 0;
@@ -234,6 +238,7 @@ bool waitForOutput(ChildProcess& child) {
         return false;
     }
 
+    const nfds_t stream_count = child.hook ? ChildProcess::stream_count : 2;
     const int poll_result = poll(child.descriptors.data(), stream_count, 100);
     if (poll_result == -1) {
         if (errno == EINTR) {
@@ -241,7 +246,7 @@ bool waitForOutput(ChildProcess& child) {
         }
         const int error_number = errno;
         for (auto& stream : child.descriptors) closeDescriptor(stream.fd);
-        if (!child.exited) killAndReap(child.pid);
+        if (!child.hook || !child.exited) killAndReap(child.pid);
         throw std::runtime_error(systemError("poll failed", error_number));
     }
     return true;
@@ -333,7 +338,11 @@ microcodex::BashCommandResult runProcess(
 
     PipeDescriptors stdout_pipe{-1, -1};
     PipeDescriptors stderr_pipe{-1, -1};
-    createPipes(stdout_pipe, stderr_pipe);
+    if (input.empty()) {
+        createPipes(stdout_pipe, stderr_pipe);
+    } else {
+        createPipes<true>(stdout_pipe, stderr_pipe);
+    }
 
     PipeDescriptors channel{-1, -1};
     const bool ready = input.empty() || inputChannel(channel);
@@ -367,6 +376,7 @@ microcodex::BashCommandResult runProcess(
         .descriptors = {{{.fd = stdout_pipe[0], .events = POLLIN, .revents = 0},
                          {.fd = stderr_pipe[0], .events = POLLIN, .revents = 0},
                          {.fd = channel[1], .events = POLLOUT, .revents = 0}}},
+        .hook = !input.empty(),
     };
     if (program_environment != nullptr && input.empty()) child.interrupt_grace = std::chrono::seconds(3);
 

@@ -219,6 +219,8 @@ private:
 std::expected<SlashCommandRegistry, std::string> makeBuiltinSlashCommands() {
     SlashCommandRegistry registry;
     for (const auto& command : commands) {
+        // Preserve the original completions and prompt handling when no hooks exist.
+        if (command.run == hooksCommand && !Hooks{}.configured()) continue;
         auto added = registry.add(std::make_shared<BuiltinCommand>(command));
         if (!added) return std::unexpected(added.error());
     }

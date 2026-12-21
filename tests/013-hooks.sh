@@ -52,6 +52,12 @@ PTY.spawn("microcodex") do |reader, writer, pid|
   end
   wait.call { output.include?("\e[?2004h") }
   writer.write("/hooks\r")
+  if ARGV.first == "prompt"
+    wait.call { output.include?("Received") }
+    writer.write("/quit\r")
+    _, status = Timeout.timeout(5) { Process.wait2(pid) }
+    exit(status.exitstatus || 1)
+  end
   ids = -> { output.scan(%r{/hooks trust ([a-f0-9]{12})}).flatten.uniq }
   action, expected = ARGV
   wait.call { ids.call.size == Integer(expected) }
@@ -234,3 +240,33 @@ STDOUT
 [hook] first ready
 [hook] second ready
 STDERR
+
+# The static link must preserve exception handling in shared file helpers.
+# A sparse file larger than the process address space forces readAt to fail
+# before any data is read. No hooks are present in this working directory.
+case_cwd=$TEST_WORKDIR
+write_test_credentials "$TEST_HOME" || exit 1
+if [ "${MICROCODEX_TEST_STATIC:-0}" = 1 ]; then
+    expect_process "T13.19: a failed allocation stays a tool error without hooks" 0 \
+        run_with_mock hook-free-read env CODEX_HOME="$TEST_HOME" PATH="$TEST_BIN_DIR:$PATH" \
+        "$RUBY" -e '
+            File.open("large", "wb") { |f| f.truncate(128 * 1024 * 1024) }
+            Process.setrlimit(:AS, 64 * 1024 * 1024)
+            exec "microcodex", "Read the file"
+        ' <<'STDOUT' 3<<'STDERR'
+Recovered
+STDOUT
+
+[tool read] {"path":"large","offset":0,"limit":134217728}
+[tool read failed] Error: Tool threw an exception: std::bad_alloc
+STDERR
+fi
+
+# A valid file without declarations must leave the original commands alone.
+printf '%s\n' '{"hooks":{}}' > "$TEST_HOME/hooks.json"
+expect_process "T13.20: an empty configuration leaves /hooks as prompt text" 0 \
+    run_with_mock hook-free-prompt env CODEX_HOME="$TEST_HOME" PATH="$TEST_BIN_DIR:$PATH" \
+    "$RUBY" -e "$review" prompt <<'STDOUT' 3<<'STDERR'
+STDOUT
+STDERR
+[ ! -e "$TEST_HOME/microcodex-hook-trust" ] || exit 1

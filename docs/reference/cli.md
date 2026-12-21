@@ -397,7 +397,8 @@ this in `.codex/hooks.json` in the project. This example uses `jq`.
 }
 ```
 
-Open MicroCodex in the project and run `/hooks`. Review the source path,
+Start MicroCodex after adding your first hook. The `/hooks` command appears
+when startup finds a command or a configuration error. Review the source path,
 matcher, command and any scripts it invokes. Run the displayed
 `/hooks trust ID` for each command you want to enable. Use `/hooks disable ID`
 to switch it off. Reload with `/hooks` after editing a file. One-shot prompts

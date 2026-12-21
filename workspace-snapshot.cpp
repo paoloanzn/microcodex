@@ -50,6 +50,7 @@ std::expected<std::string, std::string> git(const std::initializer_list<std::str
 
 // Resolve the git directory after finding a .git entry in the work tree.
 std::optional<std::string> gitDirectory(const std::stop_token stop_token) {
+    if (!gitRootDepth()) return std::nullopt;
     auto output =
         git({"rev-parse", "--is-inside-work-tree", "--absolute-git-dir"}, std::string(no_optional_locks), stop_token);
     if (!output || !output->starts_with("true\n") || !output->ends_with('\n')) return std::nullopt;
@@ -104,7 +105,7 @@ std::string captureWorkspaceSnapshot(const std::string_view key, const std::stop
 }
 
 std::expected<void, std::string> restoreWorkspaceSnapshot(const std::string_view snapshot) {
-    const std::optional<std::string> git_directory = gitRootDepth() ? gitDirectory({}) : std::nullopt;
+    const std::optional<std::string> git_directory = gitDirectory({});
     if (!git_directory) {
         return std::unexpected("The working directory is not in a git work tree, so its files cannot be restored");
     }

@@ -465,7 +465,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
     const std::string previous_turn_state = turn_state_;
     const std::string turn_id = makeUuid();
 
-    if (hooks_.configured() || stop->stop_requested()) {
+    if (hooks_.configured()) {
         auto error = hooks_.checkSubmission(hookTurn(turn_id, *stop), session_source_, message);
         if (!error.empty()) return std::unexpected(std::move(error));
     }
@@ -495,7 +495,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
                .edit = {}});
     // The files as they are before the turn, so /rewind and /fork can bring
     // them back. A failed snapshot only leaves the turn without one.
-    const std::string snapshot = config_.workspace_snapshots && conversation_file_ && gitRootDepth()
+    const std::string snapshot = config_.workspace_snapshots && conversation_file_
                                      ? captureWorkspaceSnapshot(concat({session_id_, "/", turn_id}), *stop)
                                      : std::string{};
 
@@ -831,7 +831,7 @@ struct TurnRounds {
     std::expected<bool, std::string> advance(const CodexApiConfig& config, Hooks& hooks, const HookTurn& turn,
                                              CodexApiResponse& response, std::vector<std::string>& items) {
         if (response.tool_calls.empty()) {
-            if (!hooks.configured() || !hooks.continueAfterStop(turn, response.text, stop_active, items)) return false;
+            if (!hooks.continueAfterStop(turn, response.text, stop_active, items)) return false;
             stop_active = true;
         }
         if (++used > config.maximum_tool_rounds) {
@@ -875,6 +875,8 @@ std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(
         complete_response.input_tokens = response->input_tokens;
         complete_response.tool_calls.insert(complete_response.tool_calls.end(), response->tool_calls.begin(),
                                             response->tool_calls.end());
+        // A final answer wins a concurrent interrupt unless a Stop hook still has work to do.
+        if (response->tool_calls.empty() && !hooks_.configured()) return complete_response;
         auto more = rounds.advance(config_, hooks_, turn, *response, input_items_);
         if (!more) return std::unexpected(more.error());
         if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));

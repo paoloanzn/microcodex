@@ -788,7 +788,11 @@ struct Hooks::State {
             if (end == path.size()) break;
             end = std::min(path.find('/', end + 1), path.size());
         }
-        if (!state || state->registry.handlers.empty()) return;
+        if (!state) return;
+        if (state->registry.handlers.empty()) {
+            if (state->registry.warning.empty() && state->background.empty() && state->pending.empty()) state.reset();
+            return;
+        }
         state->registry.cwd = cwd;
         state->registry.trust_path = concat({home, "/microcodex-hook-trust"});
         state->registry.readTrust();

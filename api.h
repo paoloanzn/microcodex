@@ -147,6 +147,7 @@ public:
     // Rejected while a turn is running.
     std::expected<std::string, std::string> rewindConversation(std::uint64_t turn, bool restore_files, bool fork);
 
+    [[nodiscard]] bool hasHooks() const { return hooks_.configured(); }
     std::expected<std::string, std::string> reviewHooks(std::string_view arguments);
 
     // Interrupts an active turn or manual compaction.

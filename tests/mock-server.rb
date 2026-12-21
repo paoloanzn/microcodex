@@ -178,6 +178,14 @@ end
 
 def validate_scenario!(scenario, request_number, payload)
   case scenario
+  when "hook-free-prompt"
+    assert(input_text(payload) == "/hooks", "unregistered slash commands must remain ordinary prompts")
+  when "hook-free-read"
+    if request_number.positive?
+      result = payload.fetch("input").find { |item| item["type"] == "function_call_output" }
+      assert(result && result["call_id"] == "large_read" && result["output"].include?("std::bad_alloc"),
+             "a failed read must reach the next model request")
+    end
   when "hook-spill"
     preview = payload.fetch("input").last.dig("content", 0, "text")
     path = preview[/\[Full hook output: (.+)\]/, 1]
@@ -810,6 +818,12 @@ end
 
 def response_for(scenario, request_number)
   case scenario
+  when "hook-free-prompt" then [200, "OK", "text/event-stream", message_response("Received")]
+  when "hook-free-read"
+    call = {type: "function_call", call_id: "large_read", name: "read",
+            arguments: JSON.generate(path: "large", offset: 0, limit: 128 * 1024 * 1024)}
+    body = request_number.zero? ? sse({type: "response.output_item.done", item: call}, completed) : message_response("Recovered")
+    [200, "OK", "text/event-stream", body]
   when "hook-spill" then [200, "OK", "text/event-stream", message_response("Recovered")]
   when "hook-safety"
     [200, "OK", "text/event-stream", request_number.zero? ? shell_env_call_response : message_response("Guarded")]
@@ -1026,7 +1040,7 @@ expected_requests = if %w[context-error-retry hooks].include?(scenario)
                       3
                     elsif %w[remote-503 tool-write-retry].include?(scenario)
                       4
-                    elsif %w[interrupt-retry hook-deny hook-timeout hook-safety].include?(scenario)
+                    elsif %w[interrupt-retry hook-deny hook-timeout hook-safety hook-free-read].include?(scenario)
                       2
                     elsif scenario == "slash-commands"
                       11

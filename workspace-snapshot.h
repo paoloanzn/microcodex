@@ -20,18 +20,15 @@ namespace microcodex {
 // Relative paths avoid mapping a cwd buffer on every turn.
 inline std::optional<std::size_t> gitRootDepth() {
     std::string up;
-    struct stat here {};
-    if (::stat(".", &here) != 0) return std::nullopt;
-    for (std::size_t depth = 0;; ++depth) {
-        up += ".git";
-        if (::access(up.c_str(), F_OK) == 0) return depth;
-        up.resize(up.size() - 4);
-        up += "../";
+    while (::access((up + ".git").c_str(), F_OK) != 0) {
+        struct stat here {};
         struct stat parent {};
-        if (::stat(up.c_str(), &parent) != 0 || (here.st_dev == parent.st_dev && here.st_ino == parent.st_ino))
+        if (::stat((up + ".").c_str(), &here) != 0 || ::stat((up + "..").c_str(), &parent) != 0 ||
+            (here.st_dev == parent.st_dev && here.st_ino == parent.st_ino))
             return std::nullopt;
-        here = parent;
+        up += "../";
     }
+    return up.size() / 3;
 }
 
 // A workspace snapshot is a git tree object holding every file of the git
@@ -40,8 +37,8 @@ inline std::optional<std::size_t> gitRootDepth() {
 // index, HEAD or any branch. A reference, refs/microcodex/<key>, keeps the
 // tree from being pruned by `git gc`.
 //
-// Returns the tree's object ID, or an empty string if git is unavailable
-// or the snapshot failed. Call only when gitRootDepth() found a work tree.
+// Returns the tree's object ID, or an empty string when the working directory
+// is not in a git work tree, git is not installed or the snapshot failed.
 std::string captureWorkspaceSnapshot(std::string_view key, std::stop_token stop_token);
 
 // Makes the files of the work tree around the working directory match the

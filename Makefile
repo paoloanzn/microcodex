@@ -107,15 +107,21 @@ CPP_OBJECTS := $(patsubst %.cpp,$(BUILD_DIR)/%.cpp.o,$(CPP_SOURCES))
 C_OBJECTS   := $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(C_SOURCES))
 # BearSSL seeds its random generator with getentropy(), which strict C17 hides.
 $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(BEARSSL_SOURCES)): CFLAGS += -D_DEFAULT_SOURCE
-# Keep the order and compilation flags of all existing objects. With
-# Zig 0.14.1 LTO the first definition of shared inline helpers wins.
-# Linking hooks first selects smaller no-unwind string helpers.
+# Leave exception support enabled and keep the original objects first.
+# Zig 0.14.1 does not forward -mllvm from the C++ driver to the LTO
+# linker. Ask the driver for the native target's startup object, flags
+# and runtime libraries. Drop only the probe input and output arguments.
 HOOK_OBJECT := $(BUILD_DIR)/hooks.cpp.o
 ifeq ($(STATIC),1)
-# Hook config and output parsing use explicit errors.
-$(HOOK_OBJECT): CXXFLAGS += -Oz -fno-exceptions -fno-asynchronous-unwind-tables -fno-unwind-tables
+$(HOOK_OBJECT): CXXFLAGS += -Oz
+ZIG_LINK_DRIVER := $(CXX) $(LDFLAGS)
+zig_link_args = $(shell printf 'int main(){}\n' | $(ZIG_LINK_DRIVER) -v -x c++ - -o /dev/stdout 2>&1 >/dev/null | \
+	sed -n 's|^ld.lld \(.*\) -o /dev/stdout \(.*\) [^ ]*-stdin.o \(.*\)$$|\1 \2 \3|p')
+$(UNSTRIPPED_TARGET): private CXX := $(ZIG) ld.lld
+$(UNSTRIPPED_TARGET): private LDFLAGS := -mllvm -inline-threshold=25 -mllvm -enable-merge-functions
+$(UNSTRIPPED_TARGET): private LDLIBS = $(or $(zig_link_args),$(error Unable to determine Zig linker arguments))
 endif
-OBJECTS     := $(HOOK_OBJECT) $(filter-out $(HOOK_OBJECT),$(CPP_OBJECTS)) $(C_OBJECTS)
+OBJECTS     := $(filter-out $(HOOK_OBJECT),$(CPP_OBJECTS)) $(C_OBJECTS) $(HOOK_OBJECT)
 DEPENDENCIES := $(OBJECTS:.o=.d)
 
 # clang-tidy needs version 19 or newer to parse libstdc++'s <expected>; CI
