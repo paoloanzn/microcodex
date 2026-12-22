@@ -69,6 +69,7 @@ public:
                                                                                 const CompactionPlan& plan,
                                                                                 std::string summary);
 
+    // The user message that asks for the summary.
     [[nodiscard]] static std::string_view summaryInstructions();
 
 private:

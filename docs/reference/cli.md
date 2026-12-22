@@ -202,8 +202,16 @@ Signs in with a ChatGPT account through OAuth and saves the tokens to
   enter there. It needs no local port, so it works over SSH. It polls for up
   to 15 minutes.
 
-MicroCodex does not refresh the access token on its own. When the saved token
-expires, requests fail with HTTP 401; run `microcodex login` again.
+The access token expires after some days. When the server refuses it with
+HTTP 401, MicroCodex gets a new one with the saved refresh token, updates
+`auth.json` and repeats the request. Processes that share `auth.json`, sub-agents
+and the Codex CLI included, take turns through `auth.lock`, so only the first
+one renews the login and the others use its token. If the login cannot be renewed, the
+error says why; run `microcodex login` again:
+
+```text
+Agent failed: Codex API returned HTTP 401: token expired. Could not renew the login: OAuth token endpoint returned HTTP 400: Log in again
+```
 
 ### `logout`
 
@@ -222,6 +230,7 @@ there was no file.
 | `MICROCODEX_RETAINED_CONTEXT_TOKENS` | `20480` | Token budget for the recent turns kept word for word by compaction. |
 | `MICROCODEX_WORKSPACE_SNAPSHOTS` | on | `0` turns off the [workspace snapshot](#workspace-snapshots) taken before each turn. Any other value leaves them on. |
 | `MICROCODEX_API_ENDPOINT` | `https://chatgpt.com/backend-api/codex/responses` | Responses endpoint. The model catalog is read from the same base URL, with `/responses` replaced by `/models?client_version=0.177.0`. The backend lists only the models that version supports, which includes gpt-6.3-astra and the GPT-6.2 models; any other model prints `Warning: Models API did not return metadata for 'MODEL'. Using built-in context limits.` |
+| `MICROCODEX_OAUTH_ISSUER` | `https://auth.openai.com` | Server that renews the login. Like `MICROCODEX_API_ENDPOINT`, it exists for the test suite. `login` does not use it. |
 | `https_proxy`, `HTTPS_PROXY`, `http_proxy`, `no_proxy`, `NO_PROXY` | unset | An `http://` proxy for HTTPS requests (through a `CONNECT` tunnel) and for plain HTTP requests, and the comma-separated hosts, with their subdomains, that bypass it (`*` for all). The lowercase name wins. Proxies over HTTPS and proxy credentials in the URL are not supported. |
 | `SSL_CERT_FILE` | the system CA bundle | PEM file of the certificate authorities trusted for HTTPS. When set, only this file is used, and a file that cannot be read or holds no certificates is an error that names it. Without it, the first bundle with certificates among `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`, `/etc/ssl/cert.pem` and `/etc/pki/tls/cacert.pem` is used. |
 | `MICROCODEX_SUB_AGENT` | unset | Set to `1` by the `agent` tool for the sub-agents it starts. When it is set to anything but `0`, the `agent` tool is left out, so sub-agents never nest, and a run with `PROMPT` ends its stderr with `[conversation ID]`. Not meant to be set by hand. |
@@ -237,7 +246,8 @@ MICROCODEX_TOOL_EXECUTION_TIMEOUT_SECONDS must be an unsigned integer
 ```
 
 `MICROCODEX_API_ENDPOINT` exists so the test suite can run against a local
-mock server. The endpoint receives the access token, so never point it at a
+mock server. The endpoint receives the access token, and
+`MICROCODEX_OAUTH_ISSUER` the refresh token, so never point either at a
 server you do not trust while you are logged in.
 
 ## Files
@@ -248,9 +258,10 @@ the Codex CLI, so the two share credentials, global instructions and skills.
 | Path | Contents |
 |---|---|
 | `auth.json` | OAuth tokens, written atomically with mode `0600`: `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token","access_token","refresh_token","account_id"},"last_refresh"}`. |
-| `AGENTS.md` | Instructions for every project, read at startup and sent as the first message of every request. At most 32 KiB is used; a longer file ends with a `<truncated>` note to the model. See [the global AGENTS.md](../concepts/turn-lifecycle.md#the-global-agentsmd). |
+| `auth.lock` | Empty. Locked while the login is renewed. The Codex CLI uses the same file. |
+| `AGENTS.md` | Instructions for every project, read at startup and sent in the first message of every request, before those of [the project](../concepts/turn-lifecycle.md#agentsmd-files). At most 32 KiB is used; a longer file ends with a `<truncated>` note to the model. |
 | `AGENTS.override.md` | Used instead of `AGENTS.md` when it exists and is not blank. |
-| `conversations/` | One `<id>.jsonl` file per conversation. The directory has mode `0700` and each file `0600`. Format: [conversation files](conversation-files.md). |
+| `conversations/` | One `<id>.jsonl` file per conversation, and `<id>.jsonl.turn` while [a turn runs](conversation-files.md#the-running-turn). The directory has mode `0700` and each file `0600`. Format: [conversation files](conversation-files.md). |
 | `skills/` | Skills, read at startup. Every `SKILL.md` up to 6 directory levels deep whose YAML front matter has a `name` (at most 128 characters) and a `description` (at most 1024) is listed in the model's instructions with its absolute path. Files over 1 MiB are skipped. |
 
 The `bash` tool also creates one temporary file per process,

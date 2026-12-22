@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Paolo Anzani
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -18,6 +19,7 @@
 #include "event-emitter.h"
 #include "http.h"
 #include "json.h"
+#include "oauth.h"
 #include "response-item.h"
 #include "size-policy.h"
 
@@ -40,6 +42,10 @@ struct StreamState {
     std::string turn_state;
     std::string turn_id;
     CodexEventEmitter* events = nullptr;
+    // From the Retry-After header, when it is a number of seconds.
+    std::size_t retry_after = 0;
+    bool rate_limited = false;
+    bool unauthorized = false;
     bool completed = false;
 };
 
@@ -90,6 +96,7 @@ std::expected<void, std::string> handleResponseCompleted(const std::string_view 
     if (const auto input_tokens = json::valueAt(*response, {"usage", "input_tokens"})) {
         state.response.input_tokens = json::unsignedInteger<std::size_t>(*input_tokens).value_or(0);
     }
+    state.response.unfinished = json::valueAt(*response, {"end_turn"}) == "false";
     state.completed = true;
     return {};
 }
@@ -121,7 +128,10 @@ std::expected<void, std::string> handleEvent(const std::string_view data, Stream
     if (*type == "response.output_text.delta") return handleOutputTextDelta(data, state);
     if (*type == "response.output_item.done") return handleOutputItemDone(data, state);
     if (*type == "response.completed") return handleResponseCompleted(data, state);
-    if (*type == "response.failed") return std::unexpected(responseFailedMessage(data));
+    if (*type == "response.failed") {
+        state.rate_limited = json::stringAt(data, {"response", "error", "code"}) == "rate_limit_exceeded";
+        return std::unexpected(responseFailedMessage(data));
+    }
     if (*type == "response.incomplete") return std::unexpected(responseIncompleteMessage(data));
     if (*type == "error") return std::unexpected(errorEventMessage(data));
 
@@ -185,9 +195,12 @@ std::expected<void, std::string> finishSse(StreamState& state) {
 std::expected<void, std::string> receiveResponseHeader(const std::string_view line, void* user_data) {
     auto& state = *static_cast<StreamState*>(user_data);
     const std::size_t colon = line.find(':');
-    if (colon != std::string_view::npos && equalsIgnoringCase(line.substr(0, colon), "x-codex-turn-state")) {
-        state.turn_state = trim(line.substr(colon + 1));
-    }
+    if (colon == std::string_view::npos) return {};
+    const std::string_view name = line.substr(0, colon);
+    const std::string_view value = trim(line.substr(colon + 1));
+    if (equalsIgnoringCase(name, "x-codex-turn-state")) state.turn_state = value;
+    if (equalsIgnoringCase(name, "retry-after"))
+        state.retry_after = json::unsignedInteger<std::size_t>(value).value_or(0);
     return {};
 }
 
@@ -201,12 +214,19 @@ std::string responseErrorMessage(const std::string_view body, const long status)
 
 std::expected<void, HttpError> receiveModelStream(const HttpRequest& request, StreamState& state) {
     auto response = performHttpRequest(request, receiveResponseBody, receiveResponseHeader, &state);
-    if (!response) return std::unexpected(std::move(response.error()));
+    if (!response) {
+        response.error().retryable |= state.rate_limited;
+        return std::unexpected(std::move(response.error()));
+    }
     if (!response->succeeded()) {
         const long status = response->status;
-        return std::unexpected(
-            HttpError{.message = responseErrorMessage(response->body, status),
-                      .retryable = status == 500 || status == 502 || status == 503 || status == 504});
+        state.unauthorized = status == 401;
+        // A used-up plan or balance does not come back within a retry.
+        const std::string_view body = response->body;
+        state.rate_limited = status == 429 && !body.contains("\"usage_") && !body.contains("\"insufficient_quota\"");
+        return std::unexpected(HttpError{
+            .message = responseErrorMessage(response->body, status),
+            .retryable = state.rate_limited || status == 500 || status == 502 || status == 503 || status == 504});
     }
     auto final_event = finishSse(state);
     if (!final_event) return std::unexpected(HttpError{.message = std::move(final_event.error())});
@@ -219,7 +239,7 @@ std::expected<void, HttpError> receiveModelStream(const HttpRequest& request, St
 std::expected<void, std::string> CodexApi::performRequest(const std::string& request_body,
                                                           const std::stop_token stop_token,
                                                           const std::string_view turn_id, const bool emit_events,
-                                                          ModelResponse& received) const {
+                                                          ModelResponse& received) {
     std::vector<std::string> headers{
         "Authorization: Bearer " + config_.access_token,
         "Content-Type: application/json",
@@ -243,19 +263,31 @@ std::expected<void, std::string> CodexApi::performRequest(const std::string& req
         .maximum_response_bytes = std::size_t{64} * 1024,
         .stop_token = stop_token,
     };
-    constexpr unsigned maximum_retries = 3;
+    bool renewed = false;
     for (unsigned attempt = 0;; ++attempt) {
         if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
         StreamState state{.turn_id = std::string(turn_id), .events = emit_events ? events_ : nullptr};
         auto completed = receiveModelStream(request, state);
+        // An access token expires after some days. Renew it once per request.
+        if (state.unauthorized && !renewed) {
+            renewed = true;
+            const auto renewal = renewAccessToken(config_);
+            if (renewal) {
+                headers.front() = "Authorization: Bearer " + config_.access_token;
+                continue;
+            }
+            completed.error().message += ". Could not renew the login: " + renewal.error();
+        }
         // Retry this sampling round, never the tools that produced its input.
         // Once the stream has produced text or items we cannot replay it transparently.
-        if (!completed && completed.error().retryable && attempt < maximum_retries && state.response.text.empty() &&
-            state.output_items.empty() && !state.completed) {
+        if (!completed && completed.error().retryable && attempt < (state.rate_limited ? 6U : 3U) &&
+            state.response.text.empty() && state.output_items.empty() && !state.completed) {
             std::mutex mutex;
             std::unique_lock lock(mutex);
             std::condition_variable_any wake;
-            wake.wait_for(lock, stop_token, std::chrono::seconds(1U << attempt), [] { return false; });
+            wake.wait_for(lock, stop_token,
+                          std::chrono::seconds(std::clamp<std::size_t>(state.retry_after, 1U << attempt, 60)),
+                          [] { return false; });
             continue;
         }
         received = {.response = std::move(state.response),

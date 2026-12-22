@@ -231,7 +231,7 @@ CodexApiConfig makeCodingAgentConfig(std::string model, const bool interactive) 
     config.model = std::move(model);
     config.instructions = std::string(codingAgentSystemPrompt());
     config.instructions += availableSkillsInstructions();
-    config.user_instructions = loadGlobalInstructions();
+    config.user_instructions = loadInstructions();
     config.tools = makeCodingTools(interactive);
     return config;
 }

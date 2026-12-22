@@ -60,7 +60,7 @@ struct TurnBoundary {
 ```
 
 The only item a request sends that is not in `context_.items` is the
-[global AGENTS.md](turn-lifecycle.md#the-global-agentsmd) message, which comes
+[AGENTS.md](turn-lifecycle.md#agentsmd-files) message, which comes
 first and is never saved.
 
 `context_.items` is a flat list. The turn boundaries are kept next to it rather
@@ -168,7 +168,9 @@ There are five record types:
 A turn record is written once, when its turn ends. The record holds exactly
 the slice `context_.items[turn_start, end)` of that turn, so the file and the
 memory always agree on the items of every saved turn. Each append is followed
-by `fsync()`.
+by `fsync()`. Until then a copy of the turn's items is kept in
+[a file of its own](../reference/conversation-files.md#the-running-turn), in
+case the process is killed.
 
 ### Rebuilding the state on resume
 
@@ -178,7 +180,8 @@ record, and returns a `ResumedConversation`:
 1. Remember where each turn record starts (`RecordSpan`: offset and
    length), in turn order, and keep the last checkpoint. A `rewind` record forgets every
    turn after its `to_turn`, and every checkpoint that summarized one of
-   them, so the next turn is numbered `to_turn + 1` again.
+   them, so the next turn is numbered `to_turn + 1` again. Then save the turn
+   that was running when the last process was killed, if there is one.
 2. If there is a checkpoint, start `context_.items` with its summary item.
 3. Append the items of every turn whose number is at least the checkpoint's
    `keep_from_turn` (all turns when there is no checkpoint), and add a

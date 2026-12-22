@@ -31,11 +31,13 @@ std::vector<SkillMetadata> discoverCodexSkills();
 // or an empty string when no valid skills are installed.
 std::string availableSkillsInstructions();
 
-// The user's instructions for every project: the trimmed text of
-// $CODEX_HOME/AGENTS.override.md, or of $CODEX_HOME/AGENTS.md when the
-// override is missing, unreadable or blank. Empty when neither has any text.
-// A file over 32 KiB is cut, and a <truncated> note with its size and path
-// is appended so the model knows the rest exists.
-std::string loadGlobalInstructions();
+// The user's instructions: those in $CODEX_HOME, for every project, then those
+// of each directory from the root of the git repository down to the working
+// directory, or of the working directory alone outside a repository. A
+// directory's are the trimmed text of its AGENTS.override.md, or of its
+// AGENTS.md when the override is missing, unreadable or blank. A file over
+// 32 KiB is cut, and a <truncated> note with its size and path is appended so
+// the model knows the rest exists.
+std::string loadInstructions();
 
 }  // namespace microcodex

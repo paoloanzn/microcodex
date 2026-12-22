@@ -47,6 +47,10 @@ std::string summaryItem(const std::string_view summary) {
     return userMessageItem(concat({"<conversation_summary>\n", summary, "\n</conversation_summary>"}));
 }
 
+std::string turnAbortedItem(const std::string_view reason) {
+    return userMessageItem(concat({"<turn_aborted>\n", reason, "\n</turn_aborted>"}));
+}
+
 std::string toolOutputItem(const CodexToolOutput& output) {
     return json::object(R"({"type":"function_call_output","call_id":$,"output":$})", output.call_id, output.output);
 }

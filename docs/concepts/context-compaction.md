@@ -51,7 +51,7 @@ size is the larger of two numbers:
 
 - `usage.input_tokens` reported by the last completed request;
 - an estimate of the current items, plus the
-  [global AGENTS.md](turn-lifecycle.md#the-global-agentsmd) message: their
+  [AGENTS.md](turn-lifecycle.md#agentsmd-files) message: their
   total bytes divided by 3, rounded up (`estimateContextTokens()`). Code and JSON use more tokens per byte than
   prose, so this is deliberately cautious, and it needs no tokenizer.
 
@@ -119,13 +119,19 @@ and all completed turns are summarized.
 
 `CodexApi::requestSummary()` sends a separate request to the same endpoint:
 
-- `input` is the items to summarize, followed by the user message
-  "Produce the conversation summary now.";
-- `instructions` is `ContextCompactor::summaryInstructions()`, which asks for
+- `input` is the same as in a normal request, up to the last item to
+  summarize, followed by one more user message;
+- that message is `ContextCompactor::summaryInstructions()`, which asks for
   the user's goal and constraints, decisions, files touched, commands and
   results, open errors, and remaining work;
-- no tools are offered, and no events are emitted, so the UI does not show the
-  summary as an answer.
+- `instructions` and `tools` are those of a normal request, but `tool_choice`
+  is `"none"`, so the model can only answer with text;
+- no events are emitted, so the UI does not show the summary as an answer.
+
+The request starts exactly like the one before it so that the server can
+reuse the prompt it has cached. The conversation is at its longest at this
+point, and other instructions or tools would make the server read all of it
+again.
 
 The answer text becomes the summary. An empty summary is an error. Like Codex,
 there is no size limit on the summary.

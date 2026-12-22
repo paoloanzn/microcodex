@@ -140,6 +140,26 @@ def tool_names(payload)
   payload.fetch("tools").map { |tool| tool["name"] }
 end
 
+# A summary request must repeat the start of a normal one, so that the server
+# can reuse the prompt it cached. Only its last message and tool_choice differ.
+PROMPT_START = {}
+
+def prompt_start(payload)
+  payload.slice("model", "instructions", "tools", "parallel_tool_calls", "reasoning", "prompt_cache_key")
+end
+
+def validate_summary!(payload)
+  validate_coding_tools!(payload)
+  assert(last_user_text(payload).start_with?("Summarize the conversation so far"), "no summary was requested")
+  assert(payload["tool_choice"] == "none", "the summary request allowed tool calls")
+  PROMPT_START[:summary] = prompt_start(payload)
+end
+
+def validate_same_prompt!(payload)
+  assert(payload["tool_choice"] == "auto", "a normal request did not allow tool calls")
+  assert(prompt_start(payload) == PROMPT_START.fetch(:summary), "the summary request changed the cached prompt")
+end
+
 def last_user_text(payload)
   payload.fetch("input").select { |item| item["type"] == "message" && item["role"] == "user" }
          .last&.dig("content", 0, "text")
@@ -318,7 +338,22 @@ def validate_scenario!(scenario, request_number, payload)
     assert(kept.bytesize == 32 * 1024 && kept.end_with?("x"), "AGENTS.override.md was not cut at 32 KiB")
     assert(%r{\AOnly the first 32768 of 40000 bytes of /\S+/AGENTS\.override\.md were loaded\.</truncated>\z}
              .match?(note.to_s), "the cut AGENTS.override.md has no truncation note")
-  when "http-error", "chunked-mixed-case", "long-header-line", "ipv6-host", "hostname-v4", "hostname-v6"
+  when "agents-md-project"
+    text = input_text(payload).delete_prefix("# AGENTS.md instructions\n\n<INSTRUCTIONS>\n")
+    root = text[/\nInstructions for (.+):\n\nRoot rule/, 1]
+    assert(text == "Global rule.\n\nInstructions for #{root}:\n\nRoot rule.\n\n" \
+                   "Instructions for #{root}/a/b:\n\nNested override.\n</INSTRUCTIONS>",
+           "project AGENTS.md files were sent as #{text.inspect}")
+  when "unfinished"
+    assert(payload.fetch("input").length == request_number + 1, "the unfinished answer was not replayed")
+  when "crash"
+    if request_number == 2
+      items = payload.fetch("input").map { |item| item["type"] == "message" ? item.dig("content", 0, "text") : item["type"] }
+      assert(items == ["Create the requested file", "function_call", "function_call_output",
+                       "<turn_aborted>\nMicroCodex stopped before the turn ended\n</turn_aborted>", "Go on"],
+             "the killed turn was resumed as #{items.inspect}")
+    end
+  when "rate-limit", "http-error", "chunked-mixed-case", "long-header-line", "ipv6-host", "hostname-v4", "hostname-v6"
     validate_coding_tools!(payload)
   when "remote-503", "interrupt-retry"
     validate_coding_tools!(payload)
@@ -371,12 +406,11 @@ def validate_scenario!(scenario, request_number, payload)
       assert(input.length == 1 && input_text(payload) == "third",
              "/new did not start a new conversation")
     when 3, 4 # The first manual summary request is interrupted and retried by the user.
-      assert(payload.fetch("tools").empty? && payload.fetch("instructions").include?("Summarize the conversation"),
-             "/compact did not request a tool-free summary")
-      assert(input.map { |item| item.dig("content", 0, "text") } ==
-               ["third", "Command test reply", "Produce the conversation summary now."],
+      validate_summary!(payload)
+      assert(input[0...-1].map { |item| item.dig("content", 0, "text") } == ["third", "Command test reply"],
              "/compact did not summarize exactly the completed conversation")
     when 5
+      validate_same_prompt!(payload)
       assert(input.length == 2 && input_text(payload) == "<conversation_summary>\nThird turn summary\n</conversation_summary>" &&
                last_user_text(payload) == "after compact", "next turn did not use the manual summary")
     when 6
@@ -676,14 +710,13 @@ def validate_scenario!(scenario, request_number, payload)
   when "compaction-resume"
     assert(payload["model"] == "test-model", "compaction resume did not restore the saved model")
     if request_number.zero?
-      assert(payload.fetch("tools").empty?, "summary request unexpectedly advertised tools")
-      assert(payload.fetch("instructions").include?("Summarize the conversation"),
-             "summary request did not use compaction instructions")
+      validate_summary!(payload)
       assert(payload.fetch("input").any? do |item|
                item.dig("content", 0, "text") == "Seed compactable context"
              end, "summary request did not contain the old conversation")
     else
       validate_coding_tools!(payload)
+      validate_same_prompt!(payload)
       input = payload.fetch("input")
       summary = input.first.dig("content", 0, "text")
       assert(summary.include?("<conversation_summary>"),
@@ -697,15 +730,14 @@ def validate_scenario!(scenario, request_number, payload)
     end
   when "context-error-retry"
     if request_number == 1
-      assert(payload.fetch("tools").empty?, "context-error summary advertised tools")
-      assert(payload.fetch("instructions").include?("Summarize the conversation"),
-             "context-error retry did not request a summary")
+      validate_summary!(payload)
     else
       validate_coding_tools!(payload)
       input = payload.fetch("input")
       assert(input.last.dig("content", 0, "text") == "Recover from context error",
              "context-error retry lost the active user message")
       if request_number == 2
+        validate_same_prompt!(payload)
         assert(input.first.dig("content", 0, "text").include?("<conversation_summary>"),
                "context-error retry did not install the summary")
       end
@@ -931,9 +963,30 @@ def response_for(scenario, request_number)
     else [200, "OK", "text/event-stream", message_response("Forked reply")]
     end
   when "model-resume" then [200, "OK", "text/event-stream", message_response("Resumed with the new model")]
-  when "http-error"
+  when "http-error" # A used-up plan, which a retry cannot help.
     [429, "Too Many Requests", "application/json",
-     JSON.generate(error: {message: "rate limited"})]
+     JSON.generate(error: {type: "usage_limit_reached", message: "rate limited"})]
+  when "rate-limit"
+    case request_number
+    when 0
+      [429, "Too Many Requests", "application/json", JSON.generate(error: {message: "slow down"}), "Retry-After: 2\r\n"]
+    when 1
+      [200, "OK", "text/event-stream",
+       sse({type: "response.failed", response: {error: {code: "rate_limit_exceeded", message: "tokens per minute"}}})]
+    else [200, "OK", "text/event-stream", message_response("Allowed again")]
+    end
+  when "agents-md-project" then [200, "OK", "text/event-stream", message_response("Instructions received")]
+  when "unfinished"
+    final = completed
+    final[:response][:end_turn] = !request_number.zero?
+    text = request_number.zero? ? "Still working. " : "Done."
+    [200, "OK", "text/event-stream",
+     sse({type: "response.output_text.delta", delta: text},
+         {type: "response.output_item.done",
+          item: {type: "message", role: "assistant", content: [{type: "output_text", text: text}]}}, final)]
+  when "crash"
+    # The test kills the client when it sees the file, during its second request.
+    [200, "OK", "text/event-stream", request_number.zero? ? tool_call_response : message_response("Resumed")]
   when "remote-503", "interrupt-retry" then service_unavailable
   when "remote-continue"
     [200, "OK", "text/event-stream", message_response("Continued after remote failure")]
@@ -1110,10 +1163,10 @@ def send_chunked_response(socket, status, reason, content_type, body)
   )
 end
 
-def send_response(socket, status, reason, content_type, body)
+def send_response(socket, status, reason, content_type, body, headers = "")
   socket.write(
     "HTTP/1.1 #{status} #{reason}\r\n" \
-    "Content-Type: #{content_type}\r\n" \
+    "Content-Type: #{content_type}\r\n#{headers}" \
     "Connection: close\r\n" \
     "Content-Length: #{body.bytesize}\r\n\r\n#{body}"
   )
@@ -1122,7 +1175,7 @@ end
 abort "usage: mock-server.rb SCENARIO PORT_FILE REQUEST_DIR" unless ARGV.length == 3
 
 scenario, port_file, request_directory = ARGV
-expected_requests = if %w[context-error-retry hooks keybindings steer background-serve].include?(scenario)
+expected_requests = if %w[context-error-retry hooks keybindings steer background-serve rate-limit crash].include?(scenario)
                       3
                     elsif %w[remote-503 tool-write-retry].include?(scenario)
                       4
@@ -1142,7 +1195,7 @@ expected_requests = if %w[context-error-retry hooks keybindings steer background
                       TOOL_ROUND_LIMIT + 2
                     elsif scenario == "sub-agent-interrupt"
                       2
-                    elsif %w[tool-write tool-edit tool-shell-env tool-bash-denied tool-bash-denied-args tool-timeout tool-timeout-batch tool-finish-order tool-read-binary compaction-resume incomplete-output interrupt-output interrupt-tool].include?(scenario)
+                    elsif %w[tool-write tool-edit tool-shell-env tool-bash-denied tool-bash-denied-args tool-timeout tool-timeout-batch tool-finish-order tool-read-binary compaction-resume incomplete-output interrupt-output interrupt-tool unfinished].include?(scenario)
                       2
                     else
                       1
@@ -1155,6 +1208,58 @@ url_host = host.include?(":") ? "[#{host}]" : host
 url_host = "localhost." if scenario.start_with?("hostname-")
 File.write(port_file, "#{server.addr[1]}\n#{url_host}\n")
 expected_host_header = "#{url_host}:#{server.addr[1]}"
+
+# The login scenarios play the login server too. "login-renewal" refuses the
+# saved token at startup and its replacement during the turn. "login-shared"
+# serves two processes, which must get one new token between them.
+def serve_login(server, scenario)
+  valid = scenario == "login-renewal" ? %w[second third] : %w[second]
+  refresh_tokens = %w[test-refresh-token second-refresh]
+  token = nil
+  answers_left = {"login-shared" => 2, "login-ended" => 0}.fetch(scenario, 1)
+  renewals = 0
+  loop do
+    socket = server.accept
+    request_line, headers, _body, payload = read_request(socket)
+    if request_line == "POST /oauth/token HTTP/1.1"
+      if scenario == "login-ended"
+        send_response(socket, 400, "Bad Request", "application/json",
+                      JSON.generate(error: "invalid_grant", error_description: "Log in again"))
+        renewals += 1
+        socket.close
+        break if renewals == 2 # One for the models request, one for the turn.
+
+        next
+      end
+      assert(payload == {"client_id" => "app_EMoamEEZ73f0CkXaXp7hrann", "grant_type" => "refresh_token",
+                         "refresh_token" => refresh_tokens.shift}, "wrong renewal request: #{payload}")
+      token = valid.shift
+      assert(token, "the login was renewed too often")
+      send_response(socket, 200, "OK", "application/json",
+                    JSON.generate(access_token: token, id_token: nil, refresh_token: refresh_tokens.first))
+    elsif token.nil? || headers["authorization"] != "Bearer #{token}" ||
+          (scenario == "login-renewal" && token == "second" && request_line.start_with?("POST"))
+      send_response(socket, 401, "Unauthorized", "application/json", JSON.generate(error: {message: "token expired"}))
+    elsif request_line.start_with?("GET")
+      send_response(socket, 200, "OK", "application/json", models_response(scenario))
+    else
+      send_response(socket, 200, "OK", "text/event-stream", message_response("Renewed"))
+      answers_left -= 1
+    end
+    socket.close
+    break if answers_left.zero? && scenario != "login-ended"
+  end
+  assert(valid.empty? || scenario == "login-ended", "the login was not renewed")
+end
+
+if scenario.start_with?("login-")
+  begin
+    Timeout.timeout(REQUEST_TIMEOUT) { serve_login(server, scenario) }
+  rescue StandardError => error
+    abort "mock server: #{error.message}"
+  end
+  exit
+end
 
 request_number = 0
 last_attempt_at = nil
@@ -1170,7 +1275,7 @@ while request_number < expected_requests
       FileUtils.mkdir_p(request_directory)
       if request_line.start_with?("GET ")
         # Every MicroCodex process queries it once, and a sub-agent is another process.
-        assert(!models_requested || scenario.start_with?("sub-agent"), "models endpoint was queried more than once")
+        assert(!models_requested || scenario.start_with?("sub-agent", "crash"), "models endpoint was queried more than once")
         validate_models_request!(request_line, headers)
         models_requested = true
         File.binwrite(File.join(request_directory, "models-request.txt"),
@@ -1189,6 +1294,10 @@ while request_number < expected_requests
       if scenario == "tool-write-retry" && request_number >= 2
         assert(record.b == File.binread(File.join(request_directory, "request-2.txt")),
                "retry changed the post-tool request")
+      elsif scenario == "rate-limit"
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        assert(request_number.zero? || now - last_attempt_at >= 1.95, "retry arrived too soon")
+        last_attempt_at = now
       elsif scenario == "remote-503"
         now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         if last_attempt_at
@@ -1247,8 +1356,13 @@ while request_number < expected_requests
         # Keep the first slash-command turn running long enough for the UI
         # test to try a command that is unavailable during a turn.
         sleep 1 if scenario == "slash-commands" && request_number.zero?
-        reply = response_for(scenario, request_number)
-        send_response(socket, *reply) if reply
+        if scenario == "crash" && request_number == 1
+          File.write(File.join(request_directory, "crash-ready"), "ready\n")
+          socket.read(1) # Returns once the killed client's connection closes.
+        else
+          reply = response_for(scenario, request_number)
+          send_response(socket, *reply) if reply
+        end
         expected_requests = 0 if scenario == "background-prompt" && !BACKGROUND_STARTED.empty?
         if scenario == "interrupt-retry" && request_number == 1
           File.write(File.join(request_directory, "interrupt-ready"), "ready\n")

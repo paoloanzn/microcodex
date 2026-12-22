@@ -4,6 +4,7 @@
 #include "conversation.h"
 
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -13,7 +14,6 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
-#include <iterator>
 #include <optional>
 #include <span>
 #include <string>
@@ -331,6 +331,66 @@ std::expected<void, std::string> ConversationFile::appendTurn(const std::uint64_
     const std::uint64_t offset = file_size_;
     TRY_VOID(appendRecord(turnRecord(number, id, items, snapshot)));
     turns_.push_back({.offset = offset, .length = file_size_ - offset});
+    dropRunningTurn();
+    return {};
+}
+
+namespace {
+
+// The copy of a turn in progress. No file when a process still runs the turn.
+io::File openRunningTurn(const std::string& conversation, const int flags) {
+    io::File file(conversation + ".turn", flags, 0600);
+    if (file && ::flock(file.get(), LOCK_EX | LOCK_NB) != 0) return {};
+    return file;
+}
+
+}  // namespace
+
+void ConversationFile::keepRunningTurn(const std::uint64_t number, const std::string_view id,
+                                       const std::span<const std::string> items, const std::string_view snapshot) {
+    if (!running_turn_) {
+        running_turn_ = openRunningTurn(path_.native(), O_WRONLY | O_CREAT | O_APPEND);
+        kept_items_ = 0;
+        if (!running_turn_ || ::ftruncate(running_turn_.get(), 0) != 0) return;
+    }
+    if (kept_items_ == items.size()) return;
+    // After a failed write the next line continues a broken one, and
+    // recoverRunningTurn() stops there.
+    const std::string record = turnRecord(number, id, items.subspan(kept_items_), snapshot);
+    if (io::writeAll(running_turn_.get(), record) && io::writeAll(running_turn_.get(), "\n") &&
+        ::fsync(running_turn_.get()) == 0) {
+        kept_items_ = items.size();
+    }
+}
+
+void ConversationFile::dropRunningTurn() {
+    if (!running_turn_) return;
+    ::unlink((path_.native() + ".turn").c_str());
+    running_turn_ = io::File();
+}
+
+std::expected<void, std::string> ConversationFile::recoverRunningTurn() {
+    running_turn_ = openRunningTurn(path_.native(), O_RDONLY);
+    io::LineReader records(io::File::borrow(running_turn_.get()));
+    SavedTurn turn{};
+    // The whole turn must fit in one record, with room for the last item.
+    std::size_t size = 1024;
+    for (std::string line; records.getline(line);) {
+        size += line.size();
+        if (size > maximum_record_bytes) break;
+        auto part = parseTurn(line);
+        // The copy of a turn that was saved after all has an older number.
+        if (!part || part->number != turns_.size() + 1) break;
+        for (std::string& item : part->items) turn.items.push_back(std::move(item));
+        turn.number = part->number;
+        turn.id = std::move(part->id);
+        turn.snapshot = std::move(part->snapshot);
+    }
+    if (!turn.items.empty()) {
+        turn.items.push_back(turnAbortedItem("MicroCodex stopped before the turn ended"));
+        return appendTurn(turn.number, turn.id, turn.items, turn.snapshot);
+    }
+    dropRunningTurn();
     return {};
 }
 
@@ -385,6 +445,7 @@ std::expected<ResumedConversation, std::string> ConversationFile::resume() {
     }
     if (!scan.metadata) return std::unexpected("Conversation file is empty");
     turns_ = std::move(scan.turns);
+    if (output_) TRY_VOID(recoverRunningTurn());
     TRY(checkpoint, scan.activeCheckpoint(path_));
 
     ResumedConversation resumed;
@@ -399,7 +460,7 @@ std::expected<ResumedConversation, std::string> ConversationFile::resume() {
     const std::uint64_t first_turn = checkpoint ? checkpoint->keep_from_turn : 1;
     for (std::uint64_t number = first_turn; number <= turns_.size(); ++number) {
         TRY(turn, readTurn(turns_[number - 1]));
-        std::ranges::move(turn.items, std::back_inserter(resumed.input_items));
+        for (std::string& item : turn.items) resumed.input_items.push_back(std::move(item));
         resumed.completed_turns.push_back({.number = number, .end = resumed.input_items.size()});
     }
     return resumed;
@@ -481,6 +542,10 @@ std::expected<ConversationList, std::string> listConversations(const bool recent
         if (recent) {
             if (metadata->sub_agent || metadata->working_directory != working_directory) continue;
             message = firstMessage(records);
+            if (message.empty()) {
+                io::LineReader running(openRunningTurn(entries->path().native(), O_RDONLY));
+                message = firstMessage(running);
+            }
             if (message.empty() || ::stat(entries->path().c_str(), &info) != 0) continue;
             // Every time from 2001 to 2286 has 10 digits, so the text sorts like the number.
             key = std::to_string(info.st_mtime);

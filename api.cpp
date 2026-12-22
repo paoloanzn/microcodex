@@ -72,9 +72,6 @@ std::string_view wireReasoningEffort(const std::string_view effort) {
 }
 constexpr std::string_view turn_usage_limit_error = "The Codex response was incomplete: max_output_tokens";
 constexpr std::string_view tool_round_limit_error = "Codex exceeded the maximum number of tool rounds";
-std::string turnAbortedItem(const std::string_view error) {
-    return userMessageItem(concat({"<turn_aborted>\n", error, "\n</turn_aborted>"}));
-}
 
 std::string makeUuid() {
     std::array<unsigned char, 16> bytes{};
@@ -121,13 +118,14 @@ bool isContextLimitError(const std::string_view error) {
 }
 
 // Remote/transport failures (HTTP 5xx, connection and transfer errors) and
-// usage limits are resumable like interruptions: the turn keeps whatever
+// rate and usage limits are resumable like interruptions: the turn keeps whatever
 // partial output arrived before the failure, gains a <turn_aborted>
-// marker, and the user can continue from there. 4xx responses and
+// marker, and the user can continue from there. Other 4xx responses and
 // terminal stream verdicts stay transactional.
 bool isResumableError(const std::string_view error) {
     return error == turn_usage_limit_error || error == tool_round_limit_error ||
-           error.starts_with("HTTP request failed: ") || error.starts_with("Codex API returned HTTP 5");
+           error.starts_with("HTTP request failed: ") || error.starts_with("Codex API returned HTTP 5") ||
+           error.starts_with("Codex API returned HTTP 429");
 }
 
 // A turn or manual compaction installs one stop source for its lifetime.
@@ -203,7 +201,7 @@ void appendInputItems(std::string& body, const std::string_view leading_item, co
     if (!final_item.empty()) append(final_item);
 }
 
-// The global AGENTS.md text, wrapped the way the model expects user
+// The text of the AGENTS.md files, wrapped the way the model expects user
 // instructions.
 std::string userInstructionsItem(const std::string_view text) {
     if (text.empty()) return {};
@@ -455,6 +453,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
     const auto roll_back = [&](std::string error) {
         context_.items.resize(turn_start);
         --context_.turn_number;
+        if (conversation_file_) conversation_file_->dropRunningTurn();
         emitEvent(CodexEventType::Error, turn_id, error);
         return std::unexpected(std::move(error));
     };
@@ -469,7 +468,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
     compacted = compactContext(stop, turn_start, false);
     if (!compacted) return roll_back(std::move(compacted.error()));
 
-    auto response = requestWithToolExecution(stop, turn_id, turn_start);
+    auto response = requestWithToolExecution(stop, turn_id, turn_start, snapshot);
     if (!response) {
         if (!stop.stop_requested() && !isResumableError(response.error())) {
             return roll_back(std::move(response.error()));
@@ -663,23 +662,19 @@ ContextUsage CodexApi::contextUsage() const {
 }
 
 std::expected<std::string, std::string> CodexApi::buildRequestBody(const std::span<const std::string> items,
-                                                                   const std::string_view instructions,
-                                                                   const bool include_tools,
-                                                                   const std::string_view leading_item,
                                                                    const std::string_view final_item) const {
     TRY_VOID(validateRequestConfig(config_));
-    if (items.empty() && final_item.empty()) return std::unexpected("Conversation has no input");
-    if (include_tools) TRY_VOID(validateRequestTools(config_.tools));
+    if (items.empty()) return std::unexpected("Conversation has no input");
+    TRY_VOID(validateRequestTools(config_.tools));
 
     std::string body;
-    json::append(body, R"({"model":$,"instructions":$,"input":[)", config_.model, instructions);
-    appendInputItems(body, leading_item, items, final_item);
+    json::append(body, R"({"model":$,"instructions":$,"input":[)", config_.model, config_.instructions);
+    appendInputItems(body, user_instructions_item_, items, final_item);
     body += R"(],"tools":[)";
-    if (include_tools) appendToolDefinitions(body, config_.tools);
-    body += ']';
-    if (include_tools) body += R"(,"tool_choice":"auto","parallel_tool_calls":true)";
+    appendToolDefinitions(body, config_.tools);
+    body += final_item.empty() ? R"(],"tool_choice":"auto")" : R"(],"tool_choice":"none")";
     json::append(body,
-                 R"(,"reasoning":{"effort":$},"store":false,"stream":true,)"
+                 R"(,"parallel_tool_calls":true,"reasoning":{"effort":$},"store":false,"stream":true,)"
                  R"("include":["reasoning.encrypted_content"],"prompt_cache_key":$,)"
                  R"("client_metadata":{"x-codex-installation-id":$,"session_id":$,"thread_id":$,)"
                  R"("x-codex-window-id":$}})",
@@ -711,15 +706,15 @@ std::expected<void, std::string> executeBatch(const CodexApiConfig& config, Hook
     return {};
 }
 
-// A blocked Stop and a batch of tool calls both need another model
-// request. Count them together so a hook cannot create an unbounded turn.
+// A blocked Stop, an unfinished response and a batch of tool calls all need
+// another model request. Count them together so the turn stays bounded.
 struct TurnRounds {
     std::size_t used = 0;
     bool stop_active = false;
 
     std::expected<bool, std::string> advance(const CodexApiConfig& config, Hooks& hooks, const HookTurn& turn,
                                              CodexApiResponse& response, std::vector<std::string>& items) {
-        if (response.tool_calls.empty()) {
+        if (response.tool_calls.empty() && !response.unfinished) {
             if (!hooks.continueAfterStop(turn, response.text, stop_active, items)) return false;
             stop_active = true;
         }
@@ -736,7 +731,8 @@ struct TurnRounds {
 
 std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(const std::stop_token stop_token,
                                                                                 const std::string_view turn_id,
-                                                                                std::size_t& turn_start) {
+                                                                                std::size_t& turn_start,
+                                                                                const std::string_view snapshot) {
     CodexApiResponse complete_response;
     TurnRounds rounds;
     bool retried_context_limit = false;
@@ -748,6 +744,12 @@ std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(
         }
 
         if (hooks_.configured()) hooks_.appendContext(turn, context_.items);
+        // Every call in the turn has its output here, so a crash from now on
+        // leaves a turn that can be continued.
+        if (conversation_file_) {
+            const auto turn_items = std::span<const std::string>(context_.items).subspan(turn_start);
+            conversation_file_->keepRunningTurn(context_.turn_number, turn_id, turn_items, snapshot);
+        }
         auto response = request(stop_token, turn_id);
         if (!response && !retried_context_limit && isContextLimitError(response.error())) {
             TRY_VOID(compactContext(stop_token, turn_start, true));
@@ -761,7 +763,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(
         complete_response.tool_calls.insert(complete_response.tool_calls.end(), response->tool_calls.begin(),
                                             response->tool_calls.end());
         // A final answer wins a concurrent interrupt unless a Stop hook still has work to do.
-        if (response->tool_calls.empty() && !hooks_.configured()) return complete_response;
+        if (response->tool_calls.empty() && !response->unfinished && !hooks_.configured()) return complete_response;
         TRY(more, rounds.advance(config_, hooks_, turn, *response, context_.items));
         if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
         if (!more) return complete_response;
@@ -773,7 +775,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(
 
 std::expected<CodexApiResponse, std::string> CodexApi::request(const std::stop_token stop_token,
                                                                const std::string_view turn_id) {
-    TRY(request_body, buildRequestBody(context_.items, config_.instructions, true, user_instructions_item_));
+    TRY(request_body, buildRequestBody(context_.items));
 
     ModelResponse received;
     auto completed = performRequest(request_body, stop_token, turn_id, true, received);
@@ -799,10 +801,9 @@ std::expected<CodexApiResponse, std::string> CodexApi::request(const std::stop_t
 
 std::expected<std::string, std::string> CodexApi::requestSummary(const std::span<const std::string> items,
                                                                  const std::stop_token stop_token) {
-    const std::string prompt = userMessageItem("Produce the conversation summary now.");
-    TRY(body, buildRequestBody(items, ContextCompactor::summaryInstructions(), false, {}, prompt));
+    TRY(body, buildRequestBody(items, userMessageItem(ContextCompactor::summaryInstructions())));
     ModelResponse received;
-    TRY_VOID(performRequest(body, stop_token, makeUuid(), false, received));
+    TRY_VOID(performRequest(body, stop_token, {}, false, received));
     if (received.response.text.empty()) return std::unexpected("Compaction returned no summary text");
     return std::move(received.response.text);
 }

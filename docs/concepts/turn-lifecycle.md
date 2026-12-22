@@ -63,7 +63,7 @@ The body is built by `CodexApi::buildRequestBody()`:
 |---|---|
 | `model` | `CodexApiConfig::model`, for example `gpt-6.3-astra`. |
 | `instructions` | The system prompt plus the skills catalog. |
-| `input` | The [global AGENTS.md](#the-global-agentsmd) message when there is one, then every item in `context_.items`, in order. |
+| `input` | The [AGENTS.md](#agentsmd-files) message when there is one, then every item in `context_.items`, in order. |
 | `tools`, `tool_choice`, `parallel_tool_calls` | The tool definitions, `"auto"` and `true`. |
 | `reasoning` | `{"effort": …}`. The value `persistent` is sent as `disabled`, and `ultra` as `max`. |
 | `store` | `false`: the server keeps nothing, so every request carries the full conversation. |
@@ -72,20 +72,31 @@ The body is built by `CodexApi::buildRequestBody()`:
 | `prompt_cache_key` | The session ID, which is the conversation ID. |
 | `client_metadata` | Installation, session, thread and window IDs. The window ID is `<session>:<compaction generation>`. |
 
-### The global AGENTS.md
+### AGENTS.md files
 
-At startup `makeCodingAgentConfig()` calls `loadGlobalInstructions()`
-(`skills.cpp`), which reads `$CODEX_HOME/AGENTS.override.md`, or
-`$CODEX_HOME/AGENTS.md` when the override is missing, unreadable or blank.
-A file that cannot be read is skipped without a message. The text is trimmed and stored in
-`CodexApiConfig::user_instructions`. Every sampling request then starts its
-`input` with it as a user message:
+At startup `makeCodingAgentConfig()` calls `loadInstructions()`
+(`skills.cpp`), which looks for instructions in these directories, in order:
+
+1. `$CODEX_HOME`, for every project.
+2. Each directory from the root of the git repository, the nearest one that
+   holds a `.git` entry, down to the working directory. Outside a repository,
+   only the working directory.
+
+In each of them it reads `AGENTS.override.md`, or `AGENTS.md` when the
+override is missing, unreadable or blank. A file that cannot be read is
+skipped without a message. The trimmed texts are joined and stored in
+`CodexApiConfig::user_instructions`. Every request then starts its `input`
+with them as one user message:
 
 ```text
 # AGENTS.md instructions
 
 <INSTRUCTIONS>
 Answer tersely.
+
+Instructions for /home/user/project:
+
+Run make test before you finish.
 </INSTRUCTIONS>
 ```
 
@@ -93,14 +104,13 @@ The message is built once, when `CodexApi` is created, and is never added to
 `context_.items`. As a result:
 
 - it is not saved in the conversation file, so `resume` and `show` never see
-  an old copy, and a resumed conversation uses the file as it is now;
-- compaction never summarizes or drops it;
-- summary requests do not include it.
+  an old copy, and a resumed conversation uses the files as they are now;
+- compaction never drops it, and the summary is told to leave it out.
 
 The context size that compaction compares against its threshold includes the
 message.
 
-Only the first 32 KiB of the file is used, cut at a character boundary.
+Only the first 32 KiB of each file is used, cut at a character boundary.
 Nothing is printed when a file is cut. Instead, a note is appended inside the
 block, so the model knows that the rest exists and where to read it:
 
@@ -119,11 +129,21 @@ one byte per second for that many seconds. There is no total time limit.
 If a connection fails before the request produces text or a complete output
 item, MicroCodex retries transient errors (such as DNS failures, timeouts,
 connection drops, and HTTP 500, 502, 503 or 504). It waits 1, 2 and 4 seconds
-before retrying, then reports the last error if all four attempts fail. An
-interrupt cancels the wait. Only the current request is repeated: earlier
+before retrying, then reports the last error if all four attempts fail.
+
+A rate limit, which is HTTP 429 or a `response.failed` event with the code
+`rate_limit_exceeded`, is retried up to six times. Each wait is at least as
+long as the `Retry-After` header asks, but never over 60 seconds. A 429
+because the plan or the balance is used up is not retried, since waiting does
+not help.
+
+When the server refuses the access token with HTTP 401, MicroCodex
+[renews the login](../reference/cli.md#login) and repeats the request once.
+
+An interrupt cancels the wait. Only the current request is repeated: earlier
 tools do not run again, and a successful retry adds no error or extra user
 message to the conversation. Once output has started, a transport failure
-keeps the partial reply for manual continuation. HTTP 4xx responses and
+keeps the partial reply for manual continuation. Other HTTP 4xx responses and
 terminal stream errors do not trigger this backoff.
 
 ### Streaming the reply
@@ -135,7 +155,7 @@ blank line ends the event. `handleEvent()` then acts on the event type:
 |---|---|
 | `response.output_text.delta` | Appends the delta to the answer text and emits `TextDelta`. |
 | `response.output_item.done` | Stores the item's JSON exactly as received. A `function_call` item is also parsed into a `CodexToolCall`. |
-| `response.completed` | Reads `usage.input_tokens` and marks the stream complete. If no deltas arrived, the text of the final message items is emitted as one `TextDelta`. |
+| `response.completed` | Reads `usage.input_tokens` and `end_turn`, and marks the stream complete. If no deltas arrived, the text of the final message items is emitted as one `TextDelta`. |
 | `response.failed`, `response.incomplete`, `error` | Ends the round with the error message from the event. |
 | anything else | Ignored. |
 
@@ -149,6 +169,10 @@ When the round succeeds, every stored output item is appended to
 made the calls. Each call is always followed by an output, even an error
 output, so the conversation stays valid input for the next request.
 
+A response with `"end_turn": false` and no function calls is not the end of
+the turn: the model has more to say, so MicroCodex sends another request. It
+counts toward the limit of 128 rounds.
+
 ## Ending a turn
 
 A turn ends in one of three ways. Which one depends on whether the work done
@@ -156,9 +180,9 @@ so far is still useful to the model.
 
 | Outcome | Caused by | `context_.items` | File | Event |
 |---|---|---|---|---|
-| **Completed** | A reply with no function calls. | Keeps the turn. | Turn appended. | `TurnCompleted` |
-| **Interrupted** | `interrupt()`; `response.incomplete` with reason `max_output_tokens`; more than 128 tool rounds; a transport failure; an HTTP 5xx response. | Keeps every complete item and any partial text, plus a `<turn_aborted>` marker. | Turn appended. | `TurnInterrupted` |
-| **Failed** | Anything else: an HTTP 4xx response, `response.failed`, an `error` event, more than 32 calls in one reply, a compaction or save failure. | Truncated back to `turn_start`. | No turn record. A compaction checkpoint written earlier in the turn stays. | `Error` |
+| **Completed** | A reply with no function calls, unless it says `"end_turn": false`. | Keeps the turn. | Turn appended. | `TurnCompleted` |
+| **Interrupted** | `interrupt()`; `response.incomplete` with reason `max_output_tokens`; more than 128 tool rounds; a transport failure; an HTTP 5xx or 429 response. | Keeps every complete item and any partial text, plus a `<turn_aborted>` marker. | Turn appended. | `TurnInterrupted` |
+| **Failed** | Anything else: another HTTP 4xx response, `response.failed`, an `error` event, more than 32 calls in one reply, a compaction or save failure. | Truncated back to `turn_start`. | No turn record. A compaction checkpoint written earlier in the turn stays. | `Error` |
 
 In the interrupted and failed cases `sendUserMessage()` still returns the
 error, so a one-shot run exits with status 1.
@@ -184,6 +208,10 @@ If the stream stopped after text deltas but before the final message item,
 `request()` adds an assistant message built from the streamed text, so the
 partial answer is not lost. When the tool round limit is hit, the calls of the
 last reply are paired with outputs that say they were not executed.
+
+A turn whose process is killed is saved as an interrupted one too, by the
+next `resume`. See
+[the running turn](../reference/conversation-files.md#the-running-turn).
 
 A failed turn is rolled back because there is nothing safe to keep. The
 conversation goes back to how it was after the previous turn, even when

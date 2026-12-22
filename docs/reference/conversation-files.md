@@ -159,6 +159,25 @@ checkpoint, `/model` only adds a `model` record, and `/rewind` only adds a
 its own `conversation` record, copies every later record into it, and adds a
 `rewind` record there.
 
+### The running turn
+
+While a turn runs, its items so far are also kept in `<id>.jsonl.turn`, next
+to the conversation file. Before each model request MicroCodex appends one
+line with the items added since the last one, in the format of a `turn`
+record, and calls `fsync()`. The file is deleted when the turn ends, however
+it ends.
+
+If the process is killed, the file stays. The next `resume`, `--continue` or
+`/resume` of the conversation joins its lines into one `turn` record, adds the
+`<turn_aborted>` marker with the text `MicroCodex stopped before the turn
+ended`, saves it in the conversation file and deletes the copy. Only what
+happened after the last model request started is lost. `show` and `list` do
+not read the copy.
+
+The process that runs the turn holds a lock (`flock`) on the file, so another
+process that opens the same conversation leaves it alone. An error while
+writing the copy never fails the turn.
+
 ## Damaged files
 
 A crash during a write can leave a last line without its newline. Such a line

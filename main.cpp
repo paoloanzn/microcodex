@@ -459,10 +459,17 @@ std::expected<void, std::string> applyEnvironment(CodexApiConfig& config) {
 }
 
 std::expected<void, std::string> applyModelContextLimits(CodexApiConfig& config) {
-    TRY(models, fetchModelContextLimits(config.endpoint, config.access_token, config.account_id));
-    // Kept even when it does not list the starting model, so /model can
-    // still switch to a model it does list.
-    config.models = std::move(models);
+    for (bool renewed = false;; renewed = true) {
+        auto models = fetchModelContextLimits(config.endpoint, config.access_token, config.account_id);
+        if (models) {
+            // Kept even when it does not list the starting model, so /model can
+            // still switch to a model it does list.
+            config.models = std::move(*models);
+            break;
+        }
+        const bool expired = !renewed && models.error().contains("HTTP 401");
+        if (!expired || !renewAccessToken(config)) return std::unexpected(std::move(models.error()));
+    }
     const ModelContextLimits* model = findModelContextLimits(config.models, config.model);
     if (model == nullptr)
         return std::unexpected(concat({"Models API did not return metadata for '", config.model, "'"}));
