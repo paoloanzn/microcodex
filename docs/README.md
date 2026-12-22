@@ -17,9 +17,9 @@ assumes.
 |---|---|
 | [Architecture](concepts/architecture.md) | The modules and their layers, the threads that run at the same time, and the design rules that hold across the code. |
 | [Turn lifecycle](concepts/turn-lifecycle.md) | What `CodexApi::sendUserMessage()` does: sampling requests, tool rounds, streaming, and the three ways a turn can end. |
-| [Conversation state](concepts/conversation-state.md) | Response items, the in-memory `input_items_` array with its turn boundaries, and how that state maps to the file on disk. |
+| [Conversation state](concepts/conversation-state.md) | Response items, the in-memory `context_.items` array with its turn boundaries, and how that state maps to the file on disk. |
 | [Context compaction](concepts/context-compaction.md) | When the context is summarized, which turns are kept word for word, and how the summary is saved without rewriting history. |
-| [Tools](concepts/tools.md) | How a C++ function becomes a tool the model can call: the function, adapter and `builtin::Definition`, and the `ToolBase` interface `CodexApi` sees. Then parallel execution, output limits, timeouts and cancellation. |
+| [Tools](concepts/tools.md) | How a C++ function becomes a tool the model can call: the function, its parameters and `builtin::Definition`, and the `ToolBase` interface `CodexApi` sees. Then parallel execution, output limits, timeouts and cancellation. |
 | [Terminal UI](concepts/terminal-ui.md) | The state-reducer model the UI is built on, the event queue between the agent and the UI, the main loop, how transcript entries become terminal rows, and how slash commands work. |
 
 ## Reference

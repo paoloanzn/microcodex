@@ -83,7 +83,7 @@ Here is the no-argument branch of `effortCommand()`:
 ```cpp
 if (arguments.empty()) {
     const std::string_view current = snapshot.agent ? snapshot.agent->reasoning_effort : std::string_view{};
-    microcodex::OpenPicker picker{.title = "Reasoning effort", .options = {}, .selected = 0};
+    microcodex::OpenPicker picker{.title = "Reasoning effort"};
     for (const std::string_view level : microcodex::reasoningEffortValues()) {
         if (level == current) picker.selected = picker.options.size();
         picker.options.push_back({
@@ -105,8 +105,8 @@ and returns `ShowError` if status or the catalog is unavailable. An empty
 
 Once the picker opens, the command's job is done until the user chooses:
 
-1. In [`ui.cpp`](../../ui.cpp), `applyCommandEffect()` stores the picker in
-   `UiState::picker`. `overlayLines()` reads it to draw the rows.
+1. In [`ui.cpp`](../../ui.cpp), `Session::apply(OpenPicker&)` stores the picker in
+   `picker_`. `overlayLines()` reads it to draw the rows.
 2. `handlePickerKey()` moves the selection with Up/Down. Esc or Ctrl-C
    closes the picker without applying anything. Enter takes the selected
    line, closes the picker, and passes the line to `runCommand()` with a
@@ -135,15 +135,16 @@ the command name is `tags`. Use the existing picker as a map for the change:
    as `OpenChecklist` holding a title, choices and initial selections. Add it
    to the `CommandEffect` variant. Have `/tags` return that effect. Keep
    termbox keys, drawing code and live UI state out of the command.
-2. **Give the UI ownership.** In `ui.cpp`, add state to `UiState` for the
-   active checklist, focused row and checked rows. Add a case to the
-   `std::visit` in `applyCommandEffect()` that initializes this state. Decide
+2. **Give the UI ownership.** In `ui.cpp`, add members to `Session` for the
+   active checklist, focused row and checked rows. Add a
+   `Session::apply(OpenChecklist&)` that initializes them; the build fails
+   without one. Decide
    how to handle an empty list and an out-of-range initial selection before
    any key handler indexes it. Only one modal should own input at a time.
 3. **Draw from state.** Extend `overlayLines()` to return `StyledLine` rows
    for focus and check marks. Let `render()` place them in the available
-   space and update `Overlay` and `footerLine()` so the advertised keys match
-   the interaction. Key handlers change state and mark it `dirty`; they
+   space and update `footerLine()` so the advertised keys match
+   the interaction. Key handlers change state; they
    don't draw directly.
 4. **Route keys and commit once.** In `handleKey()`, give the active modal
    first chance at keys, before the completion menu or composer. Follow
