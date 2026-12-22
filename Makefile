@@ -99,10 +99,10 @@ UNSTRIPPED_TARGET := $(BUILD_DIR)/microcodex.unstripped
 STRIP ?= strip
 
 # Code is laid out in link order, and the kernel loads it 64 KiB at a time. The
-# terminal UI goes last, next to the Markdown and TLS libraries, so that a
-# one-shot prompt or a sub-agent, which runs none of it, does not load it along
-# with code it needs.
-UI_SOURCES  := builtin-commands.cpp slash-command.cpp composer.cpp shell-highlight.cpp styled-text.cpp \
+# interactive session goes last, next to the Markdown and TLS libraries, so that
+# a one-shot prompt or a sub-agent, which runs none of it, does not load it
+# along with code it needs.
+UI_SOURCES  := serve.cpp session.cpp builtin-commands.cpp slash-command.cpp composer.cpp shell-highlight.cpp styled-text.cpp \
 	termbox.cpp ui.cpp markdown.cpp
 CPP_SOURCES := $(filter-out $(UI_SOURCES),$(wildcard *.cpp)) $(UI_SOURCES)
 HEADERS     := $(wildcard *.h)

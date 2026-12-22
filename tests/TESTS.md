@@ -76,7 +76,10 @@ runs inside this repository, so `tests/run.sh` sets
 Serve scenarios drive `microcodex serve` through stdin and compare its JSON
 event lines: a tool turn with edit display data, rejected commands, an
 interrupt sent on stdin followed by a turn that continues the conversation, and
-steering messages read after a tool call or sent as the next turn.
+steering messages read after a tool call or sent as the next turn. One case
+sends the requests of the terminal UI's slash command case through `serve`:
+the mock server's `slash-commands` scenario checks both, so the two front ends
+cannot drift apart.
 Background command scenarios cover all three modes: a one-shot turn that hears
 that a command ended, `serve` and the terminal UI starting a turn for one that
 ends while they are idle, `/ps` stopping one, and no command or output file

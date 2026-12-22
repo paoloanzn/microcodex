@@ -4,7 +4,8 @@ This guide adds a command named `/draft` that puts text in the composer
 without sending it. Read
 [slash commands](../concepts/terminal-ui.md#slash-commands) first: a command
 is a function that returns an **effect**, a plain value that says what should
-happen, and the UI carries it out. Steps 1 to 3 below choose the effect,
+happen, and `Session` carries it out, for the terminal UI and for
+[`serve`](../reference/cli.md#serve). Steps 1 to 3 below choose the effect,
 write the function and register it. Step 4 tests the command in the real UI.
 
 ## Before you start
@@ -14,13 +15,13 @@ write the function and register it. Step 4 tests the command in the real UI.
 - Ruby, which the test suite's mock server and UI drivers need.
 
 Check that a slash command is what you need. It is for something the **user**
-asks the interactive UI to do. For something the **model** should be able to
+asks an interactive session to do. For something the **model** should be able to
 do during a turn, [add a tool](adding-a-tool.md) instead.
 
 A command must follow these rules. The reasons are in
 [rules for commands](../concepts/terminal-ui.md#rules-for-commands):
 
-- **It changes nothing itself.** It returns an effect, and only the UI acts
+- **It changes nothing itself.** It returns an effect, and only `Session` acts
   on it. The command never draws and keeps no state between calls.
 - **It is quick.** It runs between two frames, so reading a file or calling
   the network would freeze the screen.
@@ -37,7 +38,7 @@ two:
 | `/draft review the diff` | The composer holds `review the diff`, ready to edit. | `SetComposerText` |
 | `/draft` | An error shows how to use the command. | `ShowError` |
 
-Both effects already exist, so the UI needs no change. These cover most
+Both effects already exist, so nothing else needs a change. These cover most
 commands:
 
 | To do this | Return | Used by |
@@ -262,38 +263,43 @@ Also test that closing the picker with Ctrl-C (`\x03`) changes nothing.
 
 Set `.during_turn = true`, as `/ps` and `/quit` do. Otherwise the command is
 refused with `'/draft' is not available while a turn is running`. Only do so
-if the command makes sense then: `snapshot.agent` is empty, and the UI refuses
+if the command makes sense then: `snapshot.agent` is empty, and `Session` refuses
 `UpdateApi` until the turn ends.
 
 ### A new kind of effect
 
-Add an effect when the UI has to do something it cannot do yet. Do not make
-`ui.cpp` check for a command's name.
+Add an effect when a session has to do something it cannot do yet. Do not make
+`session.cpp` or a front end check for a command's name.
 
 1. In [`slash-command.h`](../../slash-command.h), define a struct with the
-   data the UI needs, and add it to the `CommandEffect` variant.
-2. In [`ui.cpp`](../../ui.cpp), add a `Session::apply()` for the struct. The
+   data it needs, and add it to the `CommandEffect` variant.
+2. In [`session.cpp`](../../session.cpp), add a `Session::apply()` for the struct. The
    build fails until you do. `apply(const StopBackgroundCommand&)` is a short
    one to copy.
-3. If it needs the agent to be idle, start with `refuseWhileActive()`. If it
-   is slow, run it on the worker thread, as `CompactConversation` does.
+3. If it needs the agent to be idle, leave the command's `.during_turn` unset.
+   If it is slow, run it on the worker thread, as `CompactConversation` does.
+4. Show the result with an event that both front ends already draw, such as
+   `Notice`, `Error` or `Draft`, or with `openPicker()`.
 
 ### A new kind of dialog
 
 A picker chooses one row. Suppose a `/tags` command should let the user tick
 several rows with Space and apply them with Enter. That is a new effect, such
-as `OpenChecklist`, that also needs its own keys and drawing. Follow
-`picker_` through `ui.cpp` and handle the new dialog in the same places:
+as `OpenChecklist`, that every front end has to show. Give `SessionView` a
+function for it next to `openPicker()`. In `serve.cpp`, that function prints
+an event with the rows, and the client sends the full line back. In `ui.cpp`,
+the dialog also needs its own keys and drawing. Follow `picker_` and handle
+the new dialog in the same places:
 
-| Place in `Session` | What to add |
+| Place in `TerminalUi` | What to add |
 |---|---|
 | Members | The open dialog, as a `std::optional` like `picker_`: its rows, the selected row and the ticks. |
-| `apply()` | Open it. Handle an empty list and a selected row that is out of range here, before any key can use them. |
+| The `SessionView` function, like `openPicker()` | Open it. Handle an empty list and a selected row that is out of range here, before any key can use them. |
 | `handleKey()` | Send it every key while it is open, except the ones that quit, redraw or scroll. |
 | A key handler, like `handlePickerKey()` | Change the selected row and the ticks. Esc closes the dialog without applying anything. Enter closes it and calls `runCommand()` with the full line, such as `/tags docs tests`. |
 | `overlayLines()` | Return the rows to draw. |
 | `footerLine()` | Show the keys that work in the dialog. |
-| `reportEndedCommand()` | Do nothing while the dialog is open. Otherwise a background command that ends would start a turn under it. |
+| `loop()` | Pass `false` to `session_.update()` while the dialog is open. Otherwise a background command that ends would start a turn under it. |
 
 As with a picker, the command itself still checks the values and returns the
 effect that applies them. Key handlers only change state, and `render()` draws

@@ -22,9 +22,10 @@
 namespace microcodex {
 
 // Slash commands never change the UI or the agent themselves. A command
-// returns effects, plain descriptions of what should happen, and the
-// interactive UI is the only place that carries them out. New commands
-// combine the effects below; only a new kind of effect needs UI changes.
+// returns effects, plain descriptions of what should happen, and Session is
+// the only place that carries them out, for the terminal UI and for `serve`.
+// New commands combine the effects below; only a new kind of effect needs
+// changes there.
 
 struct ShowNotice {
     std::string text;

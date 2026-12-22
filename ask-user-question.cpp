@@ -25,8 +25,7 @@ namespace {
 
 constexpr std::size_t minimum_options = 2;
 constexpr std::size_t maximum_options = 4;
-// Well under the terminal UI's 16 KiB tool preview, which must hold the whole
-// call for the UI to show the questions.
+// Far more than questions a user can read at a glance need.
 constexpr std::size_t maximum_question_bytes = std::size_t{8} * 1024;
 
 // One option per line, "Label: description". A line without ": " is a label
@@ -115,8 +114,8 @@ constexpr std::array ask_user_question_parameters{
     optionalText("options_4"),
 };
 
-// readUserQuestions() reads the arguments, so that the terminal UI, which
-// shows the questions, reads them the same way.
+// readUserQuestions() reads the arguments, so that the session, which
+// asks the questions, reads them the same way.
 Result executeAskUserQuestion(const ToolArguments& arguments, const std::stop_token stop_token) {
     TRY(questions, readUserQuestions(arguments));
     if (stop_token.stop_requested()) return std::unexpected("Tool execution interrupted");

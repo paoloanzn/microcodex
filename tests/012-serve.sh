@@ -4,7 +4,9 @@
 # Plays one serve session. Each step is a command line for its stdin, or
 # "FILE TEXT", which waits until FILE contains TEXT before the next step.
 # The session's stdout is printed with every UUID replaced by ID, and a
-# background command's process ID and output file by PID and OUTPUT.
+# background command's process ID and output file by PID and OUTPUT. The
+# status lines are left out, and the commands line unless SERVE_COMMANDS is
+# set. SERVE_RESUME is a conversation to resume.
 # shellcheck disable=SC2016 # The script is expanded by the child shell.
 serve_session='
 log=$1
@@ -21,9 +23,12 @@ for step in "$@"; do
             done
             ;;
     esac
-done | microcodex serve > "$log"
+done | microcodex serve ${SERVE_RESUME:+resume "$SERVE_RESUME"} > "$log"
 status=$?
-sed -E "s/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/ID/g; s/(pid[^0-9]*|Process )[0-9]+/\1PID/
+[ -n "$SERVE_COMMANDS" ] || drop="/\"event\":\"commands\"/d"
+sed -E "$drop
+    /\"event\":\"status\"/d
+    s/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/ID/g; s/(pid[^0-9]*|Process )[0-9]+/\1PID/
     s#/[^ ]*/microcodex-output\.[A-Za-z0-9]+#OUTPUT#" "$log"
 exit "$status"
 '
@@ -38,13 +43,15 @@ case_cwd=$serve_project
 
 log=$TEST_WORKDIR/serve-edit.log
 expect_process "T12.1: serve streams a tool turn as JSON lines and rejects bad commands" 0 \
-    run_with_mock tool-edit env CODEX_HOME="$serve_home" PATH="$TEST_BIN_DIR:$PATH" \
+    run_with_mock tool-edit env CODEX_HOME="$serve_home" SERVE_COMMANDS=1 PATH="$TEST_BIN_DIR:$PATH" \
         sh -c "$serve_session" serve-session "$log" \
         '{not json' '{"op":"bogus","id":"a"}' '{"op":"send","text":"Edit the requested file"}' \
         "$log turn_completed" <<'STDOUT' 3<<'STDERR'
+{"event":"commands","commands":[{"name":"model","description":"Choose the model for the next turns","arguments":"[name]","during_turn":false},{"name":"effort","description":"Choose how hard the model thinks","arguments":"[level]","during_turn":false},{"name":"compact","description":"Summarize the conversation context now","during_turn":false},{"name":"rewind","description":"Go back to an earlier message and edit it","arguments":"[turn] [files|chat]","during_turn":false},{"name":"fork","description":"Start a new conversation from an earlier message","arguments":"[turn] [files|chat]","during_turn":false},{"name":"resume","description":"Continue an earlier conversation of this directory","arguments":"[id]","during_turn":false},{"name":"new","description":"Start a new conversation","during_turn":false},{"name":"status","description":"Show the model, effort and context usage","during_turn":false},{"name":"ps","description":"List background commands and stop one","arguments":"[stop pid]","during_turn":true},{"name":"quit","description":"Exit MicroCodex","during_turn":true}]}
 {"event":"conversation","id":"ID"}
 {"event":"error","message":"Invalid command: Expected a JSON string"}
-{"event":"error","id":"a","message":"Expected {\"op\":\"send\",\"text\":\"...\"} or {\"op\":\"interrupt\"}"}
+{"event":"error","id":"a","message":"Expected the op send with a text, command, answer or interrupt"}
+{"event":"user_message","text":"Edit the requested file"}
 {"event":"turn_started","turn":"ID"}
 {"event":"tool_started","turn":"ID","call":"call_edit","tool":"edit","args":"{\"path\":\"edit-target.txt\",\"old_content\":\"line two\",\"new_content\":\"line two changed\"}"}
 {"event":"tool_finished","turn":"ID","call":"call_edit","tool":"edit","output":"Edited edit-target.txt","ok":true,"edit":{"path":"edit-target.txt","hunks":[{"old_start":2,"new_start":2,"lines":[" line one","-line two","+line two changed"," line three"]}]}}
@@ -52,6 +59,8 @@ expect_process "T12.1: serve streams a tool turn as JSON lines and rejects bad c
 {"event":"turn_completed","turn":"ID","text":"Edited edit-target.txt"}
 STDOUT
 STDERR
+
+edited_id=$(basename "$serve_home"/conversations/*.jsonl .jsonl)
 
 # expect_process increments tests_run before run_with_mock allocates its fixture.
 mock_dir=$TEST_WORKDIR/mock-$((tests_run + 2))
@@ -63,9 +72,11 @@ expect_process "T12.2: serve interrupts a turn from stdin and continues the conv
         '{"op":"interrupt"}' "$log turn_interrupted" \
         '{"op":"send","text":"continue"}' "$log turn_completed" <<'STDOUT' 3<<'STDERR'
 {"event":"conversation","id":"ID"}
+{"event":"user_message","text":"Start interrupt test"}
 {"event":"turn_started","turn":"ID"}
 {"event":"text_delta","turn":"ID","text":"Partial answer"}
 {"event":"turn_interrupted","turn":"ID","reason":"Codex turn was interrupted"}
+{"event":"user_message","text":"continue"}
 {"event":"turn_started","turn":"ID"}
 {"event":"text_delta","turn":"ID","text":"Continued partial answer"}
 {"event":"turn_completed","turn":"ID","text":"Continued partial answer"}
@@ -80,6 +91,7 @@ expect_process "T12.3: interrupt during retry backoff ends the same turn" 0 \
         '{"op":"send","text":"Interrupt the retry"}' "$mock_dir/interrupt-ready ready" \
         '{"op":"interrupt"}' "$log turn_interrupted" <<'STDOUT' 3<<'STDERR'
 {"event":"conversation","id":"ID"}
+{"event":"user_message","text":"Interrupt the retry"}
 {"event":"turn_started","turn":"ID"}
 {"event":"turn_interrupted","turn":"ID","reason":"Codex turn was interrupted"}
 STDOUT
@@ -93,10 +105,11 @@ expect_process "T12.4: an interrupt sends an unread steering message as the next
         '{"op":"send","text":"Start interrupt test"}' "$mock_dir/interrupt-ready ready" \
         '{"op":"send","text":"continue"}' '{"op":"interrupt"}' "$log turn_completed" <<'STDOUT' 3<<'STDERR'
 {"event":"conversation","id":"ID"}
+{"event":"user_message","text":"Start interrupt test"}
 {"event":"turn_started","turn":"ID"}
 {"event":"text_delta","turn":"ID","text":"Partial answer"}
 {"event":"turn_interrupted","turn":"ID","reason":"Codex turn was interrupted"}
-{"event":"steered","text":"continue"}
+{"event":"user_message","text":"continue"}
 {"event":"turn_started","turn":"ID"}
 {"event":"text_delta","turn":"ID","text":"Continued partial answer"}
 {"event":"turn_completed","turn":"ID","text":"Continued partial answer"}
@@ -110,19 +123,20 @@ expect_process "T12.5: the model reads joined steering messages after a tool cal
     run_with_mock steer env CODEX_HOME="$serve_home" STEER_LOG="$log" PATH="$TEST_BIN_DIR:$PATH" \
         sh -c "$serve_session" serve-session "$log" \
         '{"op":"send","text":"Start steering test"}' "$log tool_started" \
-        '{"op":"send","text":"first"}' '{"op":"send","text":"second"}' '{"op":"tool may end"}' "$log steered" \
+        '{"op":"send","text":"first"}' '{"op":"send","text":"second"}' '{"op":"tool may end"}' "$log first.n.nsecond" \
         '{"op":"send","text":"third"}' '{"op":"answer may end"}' "$log completed.*Third" \
         <<'STDOUT' 3<<'STDERR'
 {"event":"conversation","id":"ID"}
+{"event":"user_message","text":"Start steering test"}
 {"event":"turn_started","turn":"ID"}
 {"event":"tool_started","turn":"ID","call":"call_wait","tool":"bash","args":"{\"command\":\"until grep -q Expec[t]ed \\\"$STEER_LOG\\\"; do sleep 0.01; done\"}"}
-{"event":"error","message":"Expected {\"op\":\"send\",\"text\":\"...\"} or {\"op\":\"interrupt\"}"}
+{"event":"error","message":"Expected the op send with a text, command, answer or interrupt"}
 {"event":"tool_finished","turn":"ID","call":"call_wait","tool":"bash","output":"{\"stdout\":\"\",\"stderr\":\"\",\"exit_code\":0}","ok":true}
-{"event":"steered","turn":"ID","text":"first\n\nsecond"}
-{"event":"error","message":"Expected {\"op\":\"send\",\"text\":\"...\"} or {\"op\":\"interrupt\"}"}
+{"event":"user_message","turn":"ID","text":"first\n\nsecond"}
+{"event":"error","message":"Expected the op send with a text, command, answer or interrupt"}
 {"event":"text_delta","turn":"ID","text":"First answer"}
 {"event":"turn_completed","turn":"ID","text":"First answer"}
-{"event":"steered","text":"third"}
+{"event":"user_message","text":"third"}
 {"event":"turn_started","turn":"ID"}
 {"event":"text_delta","turn":"ID","text":"Third answer"}
 {"event":"turn_completed","turn":"ID","text":"Third answer"}
@@ -136,14 +150,182 @@ expect_process "T12.6: a background command that ends while serve is idle starts
         sh -c "$serve_session" serve-session "$log" \
         '{"op":"send","text":"Wait in the background"}' "$log completed.*ended" <<'STDOUT' 3<<'STDERR'
 {"event":"conversation","id":"ID"}
+{"event":"user_message","text":"Wait in the background"}
 {"event":"turn_started","turn":"ID"}
 {"event":"tool_started","turn":"ID","call":"call_0","tool":"bash","args":"{\"command\":\"until grep -q turn_comp[l]eted \\\"$SERVE_LOG\\\"; do sleep 0.01; done\",\"background\":true}"}
 {"event":"tool_finished","turn":"ID","call":"call_0","tool":"bash","output":"{\"pid\":PID,\"output_file\":\"OUTPUT\"}","ok":true}
 {"event":"text_delta","turn":"ID","text":"Waiting"}
 {"event":"turn_completed","turn":"ID","text":"Waiting"}
-{"event":"steered","text":"<background_command>\nProcess PID ended with exit code 0: until grep -q turn_comp[l]eted \"$SERVE_LOG\"; do sleep 0.01; done\nOutput: OUTPUT\n</background_command>"}
+{"event":"notice","message":"Process PID ended with exit code 0: until grep -q turn_comp[l]eted \"$SERVE_LOG\"; do sleep 0.01; done\nOutput: OUTPUT"}
 {"event":"turn_started","turn":"ID"}
 {"event":"text_delta","turn":"ID","text":"It ended"}
 {"event":"turn_completed","turn":"ID","text":"It ended"}
+STDOUT
+STDERR
+
+# Does through serve what T11.1 does in the terminal UI, against the same mock
+# scenario, so both must send the same requests. Prints what a client shows.
+serve_driver=$(cat <<'RUBY'
+require "json"
+require "timeout"
+
+mock_dir = ARGV.fetch(0)
+serve = IO.popen(["microcodex", "serve"], "r+")
+send = ->(op, **members) { serve.puts(JSON.generate({op: op, **members})) }
+run = ->(line) { send.call("command", text: line) }
+# The next event of that name, and optionally with those members. Skipped
+# errors would hide a failure, so they end the test.
+wait = lambda do |name, **members|
+  Timeout.timeout(10) do
+    loop do
+      event = JSON.parse(serve.readline, symbolize_names: true)
+      return event if event[:event] == name && members.all? { |key, value| event[key] == value }
+      abort "unexpected error: #{event[:message]}" if event[:event] == "error"
+    end
+  end
+end
+exists = ->(file) { Timeout.timeout(10) { sleep 0.01 until File.exist?(File.join(mock_dir, file)) } }
+fails = -> { puts "error: #{wait.call("error")[:message]}" }
+says = -> { puts wait.call("notice")[:message] }
+ends = lambda do
+  wait.call("status", busy: true)
+  wait.call("status", busy: false)
+end
+# Opens a picker and chooses the option `step` rows from the selected one.
+pick = lambda do |line, step|
+  run.call(line)
+  picker = wait.call("picker")
+  option = picker[:options].fetch(picker[:selected] + step)
+  puts "#{picker[:title]}: #{option[:label]}"
+  run.call(option[:command])
+end
+
+run.call("/compact extra")
+fails.call
+run.call("/compact")
+fails.call
+run.call("/status")
+says.call
+pick.call("/effort", 1)
+says.call
+run.call("/etc/hosts is fine") # Not a command, so a client sends it.
+fails.call
+send.call("send", text: "/etc/hosts is fine")
+exists.call("request-1.txt")
+run.call("/new")
+fails.call
+send.call("send", text: "second")
+puts "#{ends.call[:context_percent]}% context"
+run.call("/effort low")
+says.call
+run.call("/model nope")
+fails.call
+pick.call("/model", 1)
+says.call
+run.call("/new")
+send.call("send", text: "third")
+ends.call
+
+run.call("/compact")
+exists.call("interrupt-ready")
+send.call("send", text: "too early")
+fails.call
+send.call("interrupt")
+fails.call
+run.call("/compact")
+says.call
+send.call("send", text: "after compact")
+ends.call
+run.call("/rewind 9")
+fails.call
+pick.call("/rewind", -1)
+send.call("send", text: "#{wait.call("draft")[:text]} again")
+ends.call
+
+send.call("answer", answers: ["None"])
+fails.call
+run.call("/new")
+send.call("send", text: "Ask me")
+puts JSON.generate(wait.call("questions")[:questions])
+send.call("answer", answers: ["Flat JSON files"])
+fails.call
+send.call("answer", answers: ["Flat JSON files", "Linux, macOS, BSD"])
+puts wait.call("user_message")[:text]
+puts wait.call("questions")[:questions].first[:question]
+run.call("/model gpt-6.3-astra")
+says.call
+run.call("/resume nope")
+fails.call
+send.call("send", text: "kept")
+ends.call
+run.call("/resume")
+# Conversations used in the same second are listed in any order.
+option = wait.call("picker")[:options].find { |choice| choice[:description] == "/etc/hosts is fine" }
+run.call(option[:command])
+wait.call("conversation")
+until (event = JSON.parse(serve.readline))["event"] == "notice"
+  puts "#{event["event"]}: #{event["text"]}".rstrip
+end
+send.call("send", text: "fourth")
+ends.call
+run.call("/quit")
+Timeout.timeout(5) { serve.read }
+serve.close
+exit($?.exitstatus || 1)
+RUBY
+)
+
+mock_dir=$TEST_WORKDIR/mock-$((tests_run + 2))
+expect_process "T12.7: serve has the terminal UI's commands, pickers, questions and history" 0 \
+    run_with_mock slash-commands env CODEX_HOME="$serve_home" PATH="$TEST_BIN_DIR:$PATH" MICROCODEX_COMPACT_AT_TOKENS=0 \
+        "$RUBY" -e "$serve_driver" "$mock_dir" <<'STDOUT' 3<<'STDERR'
+error: '/compact' takes no arguments
+error: Could not compact context: There are no completed turns to compact
+Model: gpt-6.3-astra
+Reasoning effort: medium
+Saved turns: 0
+Context: 0 of 258,400 tokens (0.0%), automatic compaction off
+Reasoning effort: high
+Reasoning effort set to high
+error: Unknown command '/etc/hosts is fine'
+error: '/new' is not available while a turn is running
+46% context
+Reasoning effort set to low
+error: /model: unsupported model 'nope' (expected one of: gpt-6.3-astra, gpt-6.2-sol, gpt-6.2-astra, gpt-6-sol, gpt-6-astra, gpt-6-luna, gpt-5.6-sol, test-model)
+Model: gpt-6.2-sol
+Model set to gpt-6.2-sol
+error: The message cannot be sent while a command is running
+error: Context compaction interrupted
+Context compacted
+error: There is no saved turn 9
+Rewind to: third
+error: There are no questions to answer
+[{"question":"Which storage should the cache use?","header":"Storage","multi_select":false,"options":[{"label":"SQLite","description":"One file"},{"label":"Flat JSON files","description":"No dependency"}]},{"question":"Which platforms must it support?","header":"Platforms","multi_select":true,"options":[{"label":"Linux","description":"x86_64 and arm64"},{"label":"macOS","description":"arm64"},{"label":"Windows","description":"x86_64"}]}]
+error: Expected 2 answers
+My answers to your questions:
+- Which storage should the cache use? Flat JSON files
+- Which platforms must it support? Linux, macOS, BSD
+Anything else?
+Model set to gpt-6.3-astra
+error: Conversation 'nope' was not found
+user_message: /etc/hosts is fine
+text_delta: Command test reply
+turn_completed:
+user_message: second
+text_delta: Command test reply
+turn_completed:
+STDOUT
+STDERR
+
+log=$TEST_WORKDIR/serve-resume.log
+expect_process "T12.8: serve shows a resumed conversation as the events its turns had" 0 \
+    run_with_mock hooks-models-only env CODEX_HOME="$serve_home" SERVE_RESUME="$edited_id" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -c "$serve_session" serve-session "$log" "$log status" <<'STDOUT' 3<<'STDERR'
+{"event":"conversation","id":"ID"}
+{"event":"user_message","turn":"ID","text":"Edit the requested file"}
+{"event":"tool_started","turn":"ID","call":"call_edit","tool":"edit","args":"{\"path\":\"edit-target.txt\",\"old_content\":\"line two\",\"new_content\":\"line two changed\"}"}
+{"event":"tool_finished","turn":"ID","call":"call_edit","output":"Edited edit-target.txt","ok":true}
+{"event":"text_delta","turn":"ID","text":"Edited edit-target.txt"}
+{"event":"turn_completed","turn":"ID"}
 STDOUT
 STDERR

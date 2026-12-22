@@ -232,7 +232,7 @@ TextDelta …
 TurnCompleted          (text = the full answer)
 ```
 
-`Steered` reports a [steering message](#steering) when it is read.
+`UserMessage` reports a [steering message](#steering) when it is read.
 
 With [command hooks](../reference/cli.md#command-hooks), a `HookMessage`
 event reports hook status or feedback. Session and prompt hooks can reject
@@ -273,10 +273,10 @@ into one, separated by a blank line. The `UserPromptSubmit` hooks check the
 message, and one that they block is dropped while the turn goes on.
 
 A turn can end before it reads the message, with a final answer, an interrupt
-or an error. `TurnWorker` then sends the message as the next turn. This is how
+or an error. `Session` then sends the message as the next turn. This is how
 Esc delivers a waiting message right away.
 
-`Steered` carries the message once it is read. Its `turn_id` is empty when the
+`UserMessage` carries the message once it is read. Its `turn_id` is empty when the
 message starts the next turn, and `TurnStarted` follows. Quitting drops a
 message that was not read. One-shot mode and manual compaction take none.
 
@@ -286,12 +286,11 @@ The end of a [background command](../reference/built-in-tools.md#background-comm
 reaches the model the same way. No thread watches the commands: `bash.cpp`
 keeps a table of them, and `takeSteer()` asks it for one that has ended when no
 steering message is waiting. The turn calls it after each batch of tool calls.
-While no turn runs, the main loop of the terminal UI or of `serve` calls it
-about four times a second, and starts a turn with the message it gets.
+While no turn runs, `Session::update()` calls it about four times a second, and starts a turn with the message it gets.
 
 The message is a user message in `<background_command>` tags, so it is saved,
-checked by the `UserPromptSubmit` hooks and reported by `Steered` like any
-other. After an interrupt, the news waits until the user's next turn, so that
+checked by the `UserPromptSubmit` hooks and reported like any other, though as
+a `Notice` event, because the user did not write it. After an interrupt, the news waits until the user's next turn, so that
 Esc does not lead to more work.
 
 ## Controlling a running turn

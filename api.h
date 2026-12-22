@@ -159,7 +159,6 @@ public:
     // while a turn is running.
     std::expected<void, std::string> resumeConversation(std::string_view id);
 
-    [[nodiscard]] bool hasHooks() const { return hooks_.configured(); }
     std::expected<std::string, std::string> reviewHooks(std::string_view arguments);
 
     // Interrupts an active turn or manual compaction.

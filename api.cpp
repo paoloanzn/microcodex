@@ -428,7 +428,12 @@ std::expected<void, std::string> CodexApi::compactConversation() {
 
 std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std::string_view message) {
     if (message.empty()) return std::unexpected("User message cannot be empty");
-    TRY(stop, beginOperation());
+    const auto begun = beginOperation();
+    if (!begun) {
+        emitEvent(CodexEventType::Error, {}, begun.error());
+        return std::unexpected(begun.error());
+    }
+    const std::stop_token& stop = *begun;
     const RunningTurnGuard running_turn(turn_mutex_, turn_running_, active_turn_stop_);
     const std::string turn_id = makeUuid();
 
@@ -516,7 +521,7 @@ std::string CodexApi::takeSteer(const std::string_view turn_id, const bool ended
         if (message.empty() && ended_commands && !interrupted_) message = takeEndedCommand();
         steerable_ = turn_running_ || !message.empty();
     }
-    if (!message.empty()) emitEvent(CodexEventType::Steered, turn_id, message);
+    if (!message.empty() && events_ != nullptr) events_->emit(userMessageEvent(turn_id, message));
     return message;
 }
 

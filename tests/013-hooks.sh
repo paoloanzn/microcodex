@@ -160,9 +160,9 @@ expect_process "T13.8: a steering message passes through the prompt hook" 0 \
             echo "{}"
             wait_for turn_completed
         } | microcodex serve > serve.log
-        sed -E "/steered|hook|turn_completed/!d; s/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/ID/g" serve.log
+        sed -E "/rejected|\"hook\"|turn_completed/!d; s/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/ID/g" serve.log
     ' <<'STDOUT' 3<<'STDERR'
-{"event":"steered","turn":"ID","text":"rejected"}
+{"event":"user_message","turn":"ID","text":"rejected"}
 {"event":"hook","turn":"ID","message":"veto"}
 {"event":"turn_completed","turn":"ID","text":"First"}
 STDOUT

@@ -418,7 +418,7 @@ def validate_scenario!(scenario, request_number, payload)
              "/rewind did not drop the later turns and the summary that covered them")
     when 7
       assert(tool_names(payload).include?("ask_user_question"),
-             "the terminal UI did not offer the ask_user_question tool")
+             "an interactive session did not offer the ask_user_question tool")
       assert(input.length == 1 && input_text(payload) == "Ask me", "the question turn did not receive its prompt")
     when 8, 10
       output = input.last
