@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Paolo Anzani
 // SPDX-License-Identifier: Apache-2.0
 
-#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -27,10 +26,7 @@ MICROCODEX_SIZE_BEGIN
 namespace {
 
 using microcodex::concat;
-
-using microcodex::json::findJsonMember;
-using microcodex::json::jsonStringMember;
-using microcodex::json::requiredJsonString;
+namespace json = microcodex::json;
 
 constexpr std::string_view incomplete_response_prefix = "The Codex response was incomplete: ";
 
@@ -62,95 +58,32 @@ void emitTextDelta(StreamState& state, const std::string_view text) {
     });
 }
 
-// Returns object[key], or nullopt when the member is missing or the object
-// cannot be parsed. Used where a missing value only selects a fallback.
-std::optional<std::string_view> optionalMember(const std::string_view object, const std::string_view key) {
-    auto member = findJsonMember(object, key);
-    if (!member) return std::nullopt;
-    return *member;
-}
-
-// Returns the string object[key], or nullopt when it is missing or invalid.
-std::optional<std::string> optionalStringMember(const std::string_view object, const std::string_view key) {
-    auto member = jsonStringMember(object, key);
-    if (!member) return std::nullopt;
-    return std::move(*member);
-}
-
-// Names a string member of a nested object: object[outer][key].
-struct NestedMember {
-    std::string_view outer;
-    std::string_view key;
-};
-
-// Returns object[outer][key] as a string when every level is present.
-std::optional<std::string> nestedStringMember(const std::string_view object, const NestedMember& member) {
-    const std::optional<std::string_view> nested = optionalMember(object, member.outer);
-    if (!nested) return std::nullopt;
-    return optionalStringMember(*nested, member.key);
-}
-
 std::expected<void, std::string> handleOutputTextDelta(const std::string_view data, StreamState& state) {
-    auto delta = requiredJsonString(data, "delta");
-    if (!delta) {
-        return std::unexpected(delta.error());
-    }
-    state.response.text += *delta;
-    emitTextDelta(state, *delta);
+    TRY(delta, json::requiredJsonString(data, "delta"));
+    state.response.text += delta;
+    emitTextDelta(state, delta);
     return {};
 }
 
 std::expected<void, std::string> handleOutputItemDone(const std::string_view data, StreamState& state) {
-    auto item = findJsonMember(data, "item");
-    if (!item) {
-        return std::unexpected(item.error());
-    }
-    const std::optional<std::string_view>& item_member = *item;
-    if (!item_member) {
-        return std::unexpected("response.output_item.done has no item");
-    }
+    TRY(item, json::findJsonMember(data, "item"));
+    if (!item) return std::unexpected("response.output_item.done has no item");
 
     // Keep the exact response item. Since requests use store=false, the
     // next sampling request must replay model messages, reasoning, and
     // function calls exactly as the server returned them.
-    const std::string_view item_json = *item_member;
-    state.output_items.emplace_back(item_json);
+    state.output_items.emplace_back(*item);
 
-    auto item_type = requiredJsonString(item_json, "type");
-    if (!item_type) {
-        return std::unexpected(item_type.error());
-    }
-    if (*item_type == "function_call") {
-        auto call_id = requiredJsonString(item_json, "call_id");
-        auto name = requiredJsonString(item_json, "name");
-        auto arguments = requiredJsonString(item_json, "arguments");
-        if (!call_id || !name || !arguments) {
-            return std::unexpected("Invalid function_call response item");
-        }
-        state.response.tool_calls.push_back(
-            {.call_id = std::move(*call_id), .name = std::move(*name), .arguments = std::move(*arguments)});
-    } else if (*item_type == "message") {
-        auto message = microcodex::responseMessage(item_json);
-        if (!message) {
-            return std::unexpected(message.error());
-        }
-        const auto& message_value = *message;
-        if (message_value) {
-            state.fallback_text += message_value->text;
-        }
-    }
+    TRY(call, microcodex::responseToolCall(*item));
+    if (call) state.response.tool_calls.push_back(std::move(*call));
+    TRY(message, microcodex::responseMessage(*item));
+    if (message) state.fallback_text += message->text;
     return {};
 }
 
 std::expected<void, std::string> handleResponseCompleted(const std::string_view data, StreamState& state) {
-    auto response = findJsonMember(data, "response");
-    if (!response) {
-        return std::unexpected(response.error());
-    }
-    const std::optional<std::string_view>& response_json = *response;
-    if (!response_json) {
-        return std::unexpected("response.completed has no response");
-    }
+    TRY(response, json::findJsonMember(data, "response"));
+    if (!response) return std::unexpected("response.completed has no response");
 
     // Some compatible endpoints omit output_text.delta and provide
     // only the final message item. Emit that fallback exactly once.
@@ -158,43 +91,25 @@ std::expected<void, std::string> handleResponseCompleted(const std::string_view 
         state.response.text = state.fallback_text;
         emitTextDelta(state, state.fallback_text);
     }
-    if (const std::optional<std::string_view> usage = optionalMember(*response_json, "usage")) {
-        if (const std::optional<std::string_view> input_tokens = optionalMember(*usage, "input_tokens")) {
-            state.response.input_tokens = microcodex::json::unsignedInteger<std::size_t>(*input_tokens).value_or(0);
-        }
+    if (const auto input_tokens = json::valueAt(*response, {"usage", "input_tokens"})) {
+        state.response.input_tokens = json::unsignedInteger<std::size_t>(*input_tokens).value_or(0);
     }
     state.completed = true;
     return {};
 }
 
 std::string responseFailedMessage(const std::string_view data) {
-    if (const std::optional<std::string_view> response = optionalMember(data, "response")) {
-        if (std::optional<std::string> message = nestedStringMember(*response, {.outer = "error", .key = "message"})) {
-            return std::move(*message);
-        }
-    }
-    return "The Codex response failed";
+    return json::stringAt(data, {"response", "error", "message"}).value_or("The Codex response failed");
 }
 
 std::string responseIncompleteMessage(const std::string_view data) {
-    std::string reason = "unknown reason";
-    if (const std::optional<std::string_view> response = optionalMember(data, "response")) {
-        if (std::optional<std::string> value =
-                nestedStringMember(*response, {.outer = "incomplete_details", .key = "reason"})) {
-            reason = std::move(*value);
-        }
-    }
-    return std::string(incomplete_response_prefix) + reason;
+    return concat({incomplete_response_prefix,
+                   json::stringAt(data, {"response", "incomplete_details", "reason"}).value_or("unknown reason")});
 }
 
 std::string errorEventMessage(const std::string_view data) {
-    if (std::optional<std::string> message = nestedStringMember(data, {.outer = "error", .key = "message"})) {
-        return std::move(*message);
-    }
-    if (std::optional<std::string> message = optionalStringMember(data, "message")) {
-        return std::move(*message);
-    }
-    return "The Codex API returned an error event";
+    if (std::optional<std::string> message = json::stringAt(data, {"error", "message"})) return std::move(*message);
+    return json::stringAt(data, {"message"}).value_or("The Codex API returned an error event");
 }
 
 std::expected<void, std::string> handleEvent(const std::string_view data, StreamState& state) {
@@ -202,7 +117,7 @@ std::expected<void, std::string> handleEvent(const std::string_view data, Stream
         return {};
     }
 
-    auto type = requiredJsonString(data, "type");
+    auto type = json::requiredJsonString(data, "type");
     if (!type) {
         return std::unexpected("Invalid Responses API event: " + type.error());
     }
@@ -254,9 +169,9 @@ std::expected<void, std::string> receiveResponseBody(std::string_view bytes, voi
         const std::size_t newline = bytes.find('\n');
         state.line_buffer += bytes.substr(0, newline);
         if (newline == std::string_view::npos) break;
-        auto result = handleSseLine(state.line_buffer, state);
+        const auto handled = handleSseLine(state.line_buffer, state);
         state.line_buffer.clear();
-        if (!result) return result;
+        TRY_VOID(handled);
         bytes.remove_prefix(newline + 1);
     }
     return {};
@@ -264,64 +179,37 @@ std::expected<void, std::string> receiveResponseBody(std::string_view bytes, voi
 
 std::expected<void, std::string> finishSse(StreamState& state) {
     if (!state.line_buffer.empty()) {
-        auto line = handleSseLine(state.line_buffer, state);
+        const auto handled = handleSseLine(state.line_buffer, state);
         state.line_buffer.clear();
-        if (!line) {
-            return line;
-        }
+        TRY_VOID(handled);
     }
     return finishEvent(state);
-}
-
-std::string trim(std::string_view value) {
-    while (!value.empty() && (std::isspace(static_cast<unsigned char>(value.front())) != 0)) {
-        value.remove_prefix(1);
-    }
-    while (!value.empty() && (std::isspace(static_cast<unsigned char>(value.back())) != 0)) {
-        value.remove_suffix(1);
-    }
-    return std::string(value);
-}
-
-bool equalsIgnoringCase(const std::string_view left, const std::string_view right) {
-    if (left.size() != right.size()) {
-        return false;
-    }
-    for (std::size_t index = 0; index < left.size(); ++index) {
-        if (std::tolower(static_cast<unsigned char>(left[index])) !=
-            std::tolower(static_cast<unsigned char>(right[index]))) {
-            return false;
-        }
-    }
-    return true;
 }
 
 std::expected<void, std::string> receiveResponseHeader(const std::string_view line, void* user_data) {
     auto& state = *static_cast<StreamState*>(user_data);
     const std::size_t colon = line.find(':');
-    if (colon != std::string_view::npos && equalsIgnoringCase(line.substr(0, colon), "x-codex-turn-state")) {
-        state.turn_state = trim(line.substr(colon + 1));
+    if (colon != std::string_view::npos &&
+        microcodex::equalsIgnoringCase(line.substr(0, colon), "x-codex-turn-state")) {
+        state.turn_state = microcodex::trim(line.substr(colon + 1));
     }
     return {};
 }
 
 std::string responseErrorMessage(const std::string_view body, const long status) {
-    std::string prefix = "Codex API returned HTTP " + std::to_string(status);
-    if (const std::optional<std::string> message = nestedStringMember(body, {.outer = "error", .key = "message"})) {
-        return concat({prefix, ": ", *message});
-    }
-    if (const std::optional<std::string> detail = optionalStringMember(body, "detail")) {
-        return concat({prefix, ": ", *detail});
-    }
-    return prefix;
+    std::string message = "Codex API returned HTTP " + std::to_string(status);
+    std::optional<std::string> reason = json::stringAt(body, {"error", "message"});
+    if (!reason) reason = json::stringAt(body, {"detail"});
+    if (reason) message += ": " + *reason;
+    return message;
 }
 
 std::expected<void, microcodex::HttpError> receiveModelStream(const microcodex::HttpRequest& request,
                                                               StreamState& state) {
     auto response = microcodex::performHttpRequest(request, receiveResponseBody, receiveResponseHeader, &state);
     if (!response) return std::unexpected(std::move(response.error()));
-    const long status = response->status;
-    if (status < 200 || status >= 300) {
+    if (!response->succeeded()) {
+        const long status = response->status;
         return std::unexpected(
             microcodex::HttpError{.message = responseErrorMessage(response->body, status),
                                   .retryable = status == 500 || status == 502 || status == 503 || status == 504});

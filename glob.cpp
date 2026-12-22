@@ -6,14 +6,15 @@
 // The POSIX header, not this project's "glob.h".
 #include <glob.h>  // NOLINT(readability-duplicate-include) IWYU pragma: keep
 
+#include <array>
 #include <expected>
 #include <span>
-#include <stop_token>
 #include <string>
-#include <utility>
 
 #include "builtin-tool.h"
-#include "tool.h"
+#include "size-policy.h"
+
+MICROCODEX_SIZE_BEGIN
 
 namespace {
 
@@ -82,28 +83,18 @@ std::expected<std::string, std::string> glob(const std::string& pattern) {
 namespace builtin {
 namespace {
 
-Result executeGlob(const ToolArguments& arguments, const std::stop_token stop_token) {
-    auto pattern = arguments.string("pattern");
-    if (!pattern) {
-        return std::unexpected(pattern.error());
-    }
-    if (stop_token.stop_requested()) {
-        return std::unexpected("Tool execution interrupted");
-    }
-    auto result = glob(*pattern);
-    if (!result) return std::unexpected(result.error());
-    return ToolResult{.output = std::move(*result), .edit = {}};
-}
+constexpr std::array glob_parameters{text("pattern")};
 
 }  // namespace
 
 constexpr Definition glob_tool{
     .description = "Expand a filesystem glob pattern and return matching paths separated by newlines.",
-    .parameters =
-        R"({"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"],"additionalProperties":false})",
-    .execute = executeGlob,
+    .parameters = schema<glob_parameters>,
+    .execute = execute<glob, glob_parameters>,
 };
 
 }  // namespace builtin
 
 }  // namespace microcodex
+
+MICROCODEX_SIZE_END

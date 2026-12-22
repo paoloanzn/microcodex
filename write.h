@@ -8,6 +8,6 @@
 
 namespace microcodex {
 
-std::expected<int, std::string> write(const std::string& path, std::string_view content);
+std::expected<void, std::string> write(const std::string& path, std::string_view content);
 
 }  // namespace microcodex

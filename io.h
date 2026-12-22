@@ -16,12 +16,28 @@
 #include <concepts>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <expected>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
+#include "concat.h"
+
 namespace microcodex::io {
+
+// "operation: reason", with the reason of the last system call that failed.
+inline std::string systemError(const std::string_view operation, const int error_number = errno) {
+    return concat({operation, ": ", std::generic_category().message(error_number)});
+}
+
+// The variable's value, or an empty view when it is not set.
+inline std::string_view environmentValue(const char* name) {
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::string_view(value) : std::string_view{};
+}
 
 // An open file descriptor, closed on destruction unless it was borrowed.
 class File {
@@ -30,12 +46,21 @@ public:
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): open(2) is variadic for its mode argument.
         : descriptor_(::open(path.c_str(), flags | O_CLOEXEC, mode)) {}
     // Uses a descriptor owned elsewhere, such as STDIN_FILENO.
-    static File borrow(const int descriptor) { return File(descriptor); }
+    static File borrow(const int descriptor) { return {descriptor, false}; }
+    // Takes over a descriptor that open(2) did not make, such as a socket.
+    static File adopt(const int descriptor) { return {descriptor, true}; }
+    // No file. Assigning File() closes the one that was open.
+    File() = default;
 
     File(const File&) = delete;
     File& operator=(const File&) = delete;
-    File(File&& other) noexcept : descriptor_(other.descriptor_), owned_(other.owned_) { other.descriptor_ = -1; }
-    File& operator=(File&&) = delete;
+    File(File&& other) noexcept : descriptor_(std::exchange(other.descriptor_, -1)), owned_(other.owned_) {}
+    File& operator=(File&& other) noexcept {
+        File taken(std::move(other));
+        std::swap(descriptor_, taken.descriptor_);
+        std::swap(owned_, taken.owned_);
+        return *this;
+    }
     ~File() {
         if (descriptor_ >= 0 && owned_) ::close(descriptor_);
     }
@@ -64,9 +89,9 @@ public:
     }
 
 private:
-    explicit File(const int descriptor) : descriptor_(descriptor), owned_(false) {}
+    File(const int descriptor, const bool owned) : descriptor_(descriptor), owned_(owned) {}
 
-    int descriptor_;
+    int descriptor_ = -1;
     bool owned_ = true;
 };
 
@@ -87,8 +112,6 @@ inline std::optional<std::string> readAll(const std::string& path) {
     return file.readAt(0, static_cast<std::size_t>(*size));
 }
 
-enum class WriteStatus : std::uint8_t { Written, OpenFailed, WriteFailed };
-
 // Writes all of `content`, retrying after EINTR. On failure errno says why.
 inline bool writeAll(const int descriptor, std::string_view content) {
     while (!content.empty()) {
@@ -101,10 +124,11 @@ inline bool writeAll(const int descriptor, std::string_view content) {
 }
 
 // Creates or truncates the file, like std::ofstream with std::ios::trunc.
-inline WriteStatus writeAll(const std::string& path, const std::string_view content) {
+inline std::expected<void, std::string> writeFile(const std::string& path, const std::string_view content) {
     const File file(path, O_WRONLY | O_CREAT | O_TRUNC);
-    if (!file) return WriteStatus::OpenFailed;
-    return writeAll(file.get(), content) ? WriteStatus::Written : WriteStatus::WriteFailed;
+    if (!file) return std::unexpected("Could not create file");
+    if (!writeAll(file.get(), content)) return std::unexpected("Failed to write to file");
+    return {};
 }
 
 // Copies `from`, from `offset` to its end, to `descriptor` in bounded chunks.

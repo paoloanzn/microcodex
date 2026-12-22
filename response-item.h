@@ -29,6 +29,8 @@ struct ResponseMessage {
 
 std::string userMessageItem(std::string_view message);
 std::string assistantMessageItem(std::string_view message);
+// The message that stands for compacted turns.
+std::string summaryItem(std::string_view summary);
 std::string toolOutputItem(const CodexToolOutput& output);
 
 std::expected<std::string, std::string> responseItemType(std::string_view item);

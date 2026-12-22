@@ -32,6 +32,8 @@ struct HttpRequest {
 struct HttpResponse {
     long status;
     std::string body;
+
+    [[nodiscard]] bool succeeded() const { return status >= 200 && status < 300; }
 };
 
 struct HttpError {

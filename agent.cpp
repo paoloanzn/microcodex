@@ -27,6 +27,7 @@
 #include "bash.h"
 #include "builtin-registry.h"
 #include "builtin-tool.h"
+#include "concat.h"
 #include "json.h"
 #include "size-policy.h"
 #include "skills.h"
@@ -66,38 +67,35 @@ std::expected<std::string, std::string> executablePath() {
 #endif
 }
 
-// The command that starts a sub-agent for an agent tool call, or resumes one.
-std::expected<std::vector<std::string>, std::string> agentCommand(const ToolArguments& arguments) {
-    auto task = arguments.string("task");
-    auto agent_id = arguments.optionalString("agent_id");
-    auto model = arguments.optionalString("model");
-    auto effort = arguments.optionalString("effort");
-    if (!task) return std::unexpected(task.error());
-    if (!agent_id) return std::unexpected(agent_id.error());
-    if (!model) return std::unexpected(model.error());
-    if (!effort) return std::unexpected(effort.error());
-    if (task->empty()) return std::unexpected("task must not be empty");
-    if (!effort->empty()) {
-        auto valid = microcodex::validateReasoningEffort(*effort, "effort");
-        if (!valid) return std::unexpected(valid.error());
-    }
+// What an agent tool call asks for. Everything but the task may be empty.
+struct AgentRequest {
+    std::string task;
+    std::string agent_id;
+    std::string model;
+    std::string effort;
+};
+
+// The command that starts a sub-agent for a request, or resumes one.
+std::expected<std::vector<std::string>, std::string> agentCommand(AgentRequest request) {
+    auto& [task, agent_id, model, effort] = request;
+    if (task.empty()) return std::unexpected("task must not be empty");
+    if (!effort.empty()) TRY_VOID(microcodex::validateReasoningEffort(effort, "effort"));
     // A new sub-agent starts on the parent's model; a follow-up keeps its
     // own unless the call names one.
     if (parent_session != nullptr) {
-        if (model->empty() && agent_id->empty()) *model = parent_session->model();
-        if (effort->empty()) *effort = parent_session->reasoningEffort();
+        if (model.empty() && agent_id.empty()) model = parent_session->model();
+        if (effort.empty()) effort = parent_session->reasoningEffort();
     }
-    auto executable = executablePath();
-    if (!executable) return std::unexpected(executable.error());
+    TRY(executable, executablePath());
 
-    std::vector<std::string> command{std::move(*executable)};
+    std::vector<std::string> command{std::move(executable)};
     for (auto [flag, value] :
-         {std::pair{"--model", &*model}, std::pair{"--effort", &*effort}, std::pair{"resume", &*agent_id}}) {
+         {std::pair{"--model", &model}, std::pair{"--effort", &effort}, std::pair{"resume", &agent_id}}) {
         if (value->empty()) continue;
         command.emplace_back(flag);
         command.push_back(std::move(*value));
     }
-    command.push_back(std::move(*task));
+    command.push_back(std::move(task));
     return command;
 }
 
@@ -121,32 +119,32 @@ namespace microcodex {
 namespace builtin {
 namespace {
 
-Result executeAgent(const ToolArguments& arguments, const std::stop_token stop_token) {
-    auto command = agentCommand(arguments);
-    if (!command) return std::unexpected(command.error());
-    auto result = runProgram(*command, std::string(sub_agent_variable) + "=1", stop_token);
-    if (!result) return std::unexpected(result.error());
+constexpr std::array agent_parameters{
+    text("task", "Everything the sub-agent needs to know: it sees none of this conversation."),
+    optionalText("agent_id", "The agent_id of an earlier result, to send that sub-agent a follow-up."),
+    optionalText("model", "Defaults to your model; a follow-up keeps the sub-agent's model."),
+    optionalText("effort", "Reasoning effort, one of the --effort values. Defaults to yours."),
+};
 
-    std::string answer = std::move(result->output);
-    if (answer.ends_with('\n')) answer.pop_back();
-    const std::optional<std::string> id = takeConversationId(result->errors);
+std::expected<std::string, std::string> runAgent(std::string task, std::string agent_id, std::string model,
+                                                 std::string effort, const std::stop_token stop_token) {
+    TRY(command, agentCommand({.task = std::move(task),
+                               .agent_id = std::move(agent_id),
+                               .model = std::move(model),
+                               .effort = std::move(effort)}));
+    TRY(result, runProgram(command, std::string(sub_agent_variable) + "=1", stop_token));
 
-    std::string output = R"({"agent_id":)";
-    if (id) {
-        json::appendString(output, *id);
-    } else {
-        output += "null";
+    std::string_view answer = result.output;
+    if (answer.ends_with('\n')) answer.remove_suffix(1);
+    const std::optional<std::string> id = takeConversationId(result.errors);
+    const std::string_view errors(result.errors);
+    std::string output;
+    json::append(output, R"({"agent_id":$,"answer":$,"exit_code":$)", id, answer, result.error_code);
+    if (result.error_code != 0) {
+        json::append(output, R"(,"error":$)",
+                     errors.substr(errors.size() - std::min(errors.size(), agent_error_tail_bytes)));
     }
-    output += R"(,"answer":)";
-    json::appendString(output, answer);
-    output += R"(,"exit_code":)" + std::to_string(result->error_code);
-    if (result->error_code != 0) {
-        const std::string_view errors(result->errors);
-        output += R"(,"error":)";
-        json::appendString(output, errors.substr(errors.size() - std::min(errors.size(), agent_error_tail_bytes)));
-    }
-    output += '}';
-    return ToolResult{.output = std::move(output), .edit = {}};
+    return output + '}';
 }
 
 }  // namespace
@@ -158,9 +156,8 @@ constexpr Definition agent_tool{
         "for sub-agents, delegation or parallel agents. Several agent calls in one response run in parallel, so "
         "never give two of them the same files to edit. Pass agent_id to send a sub-agent a follow-up with its "
         "conversation kept.",
-    .parameters =
-        R"({"type":"object","properties":{"task":{"type":"string","description":"Everything the sub-agent needs to know: it sees none of this conversation."},"agent_id":{"type":"string","description":"The agent_id of an earlier result, to send that sub-agent a follow-up."},"model":{"type":"string","description":"Defaults to your model; a follow-up keeps the sub-agent's model."},"effort":{"type":"string","description":"Reasoning effort, one of the --effort values. Defaults to yours."}},"required":["task"],"additionalProperties":false})",
-    .execute = executeAgent,
+    .parameters = schema<agent_parameters>,
+    .execute = execute<runAgent, agent_parameters>,
     // Never nest sub-agents. Each runs a whole turn with its own tool limits.
     .parent_only = true,
     .timeout = std::chrono::seconds(0),

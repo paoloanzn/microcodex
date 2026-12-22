@@ -371,10 +371,10 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 9> json_even
 void appendEdit(std::string& line, const microcodex::EditResult& edit) {
     const auto add = [&line](const char prefix, const std::string& text) {
         if (line.back() != '[') line += ',';
-        microcodex::json::appendString(line, prefix + text);
+        microcodex::json::appendJsonString(line, prefix + text);
     };
     line += R"(,"edit":{"path":)";
-    microcodex::json::appendString(line, edit.path);
+    microcodex::json::appendJsonString(line, edit.path);
     line += R"(,"hunks":[)";
     for (const microcodex::EditHunk& hunk : edit.hunks) {
         if (line.back() != '[') line += ',';
@@ -397,7 +397,7 @@ std::string jsonEvent(const microcodex::CodexEvent& event, const std::string_vie
     const auto member = [&line](const std::string_view key, const std::string_view value) {
         if (key.empty() || value.empty()) return;
         line.append(",\"").append(key).append("\":");
-        microcodex::json::appendString(line, value);
+        microcodex::json::appendJsonString(line, value);
     };
     if (!id.empty()) line.append(R"(,"id":)").append(id);
     member("turn", event.turn_id);
@@ -448,7 +448,7 @@ int runServe(microcodex::CodexApiConfig config) {
         return 1;
     }
     std::string conversation = R"({"event":"conversation","id":)";
-    microcodex::json::appendString(conversation, agent.conversationId().value_or(""));
+    microcodex::json::appendJsonString(conversation, agent.conversationId().value_or(""));
     microcodex::io::out() << conversation << "}\n" << microcodex::io::flush;
 
     // A turn's result needs no reply: its last event already reports it.

@@ -10,6 +10,8 @@
 #include <string_view>
 #include <utility>
 
+#include "concat.h"
+
 // A hand-written matcher for the denied command patterns. It replaces five
 // std::regex patterns (POSIX extended, case-insensitive) and keeps their
 // semantics: a command word must start the input or follow whitespace or one
@@ -18,20 +20,14 @@
 
 namespace {
 
-bool isSpace(const char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; }
+using microcodex::equalsIgnoringCase;
+using microcodex::isSpace;
+using microcodex::lowercase;
+
 bool isWordBreak(const char c) { return isSpace(c) || c == ';' || c == '|' || c == '&' || c == '(' || c == ')'; }
 bool isFlagEnd(const char c) { return isSpace(c) || c == ';' || c == '|' || c == '&'; }
 bool isAlpha(const char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 bool isAlnum(const char c) { return isAlpha(c) || (c >= '0' && c <= '9'); }
-char lower(const char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
-
-bool equalsIgnoringCase(const std::string_view text, const std::string_view word) {
-    if (text.size() != word.size()) return false;
-    for (std::size_t index = 0; index < text.size(); ++index) {
-        if (lower(text[index]) != word[index]) return false;
-    }
-    return true;
-}
 
 bool endsWithIgnoringCase(const std::string_view text, const std::string_view suffix) {
     return text.size() >= suffix.size() && equalsIgnoringCase(text.substr(text.size() - suffix.size()), suffix);
@@ -43,7 +39,7 @@ bool isShortForceFlag(const std::string_view token) {
     bool force = false;
     for (const char c : token.substr(1)) {
         if (!isAlpha(c)) return false;
-        force = force || lower(c) == 'f';
+        force = force || lowercase(c) == 'f';
     }
     return force;
 }

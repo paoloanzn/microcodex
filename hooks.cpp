@@ -62,12 +62,7 @@ constexpr auto stop = HookKind::Stop;
     return std::span(names)[static_cast<std::size_t>(event)];
 }
 
-[[gnu::noinline]] View trim(View text) {
-    constexpr View whitespace = " \t\r\n";
-    while (!text.empty() && whitespace.contains(text.front())) text.remove_prefix(1);
-    while (!text.empty() && whitespace.contains(text.back())) text.remove_suffix(1);
-    return text;
-}
+[[gnu::noinline]] View trimmed(const View text) { return trim(text, " \t\r\n"); }
 
 [[gnu::noinline]] void append(std::string& to, const char* text) { to += text; }
 [[gnu::noinline]] void assign(std::string& to, View text) { to.assign(text); }
@@ -388,7 +383,7 @@ struct Registry {
         action.fail_closed = fields.choice(data, "onFailure", {.positive = "block", .negative = "continue"}) == 1;
         fields.require(fields.choice(data, "type", {.positive = "command"}) == 1, "Expected a command hook");
         fields.require(action.timeout_seconds <= 31'536'000, "Timeout exceeds one year");
-        fields.require(!trim(action.command).empty(), "Empty hook command");
+        fields.require(!trimmed(action.command).empty(), "Empty hook command");
         fields.require(!action.async || !action.fail_closed, "Async hooks cannot block on failure");
         if (fields.error) {
             handlers.pop_back();
@@ -422,7 +417,7 @@ struct Registry {
     [[gnu::noinline]] void read(const io::File& file, const std::string& path) {
         constexpr auto max_bytes = std::size_t{1024} * 1024;
         const auto contents = file.readAt(0, std::min<std::size_t>(max_bytes + 1, file.size().value_or(0)));
-        if (!contents || contents->size() > max_bytes || !object(trim(*contents))) {
+        if (!contents || contents->size() > max_bytes || !object(trimmed(*contents))) {
             warn(path, "Invalid hooks.json or over 1 MiB");
             return;
         }
@@ -550,7 +545,7 @@ std::string payload(const HookTurn& turn, const HookEvent& event, View cwd, bool
     if (event.name == prompt) property(text, "prompt", event.text);
     if (event.tool) {
         const auto& call = *event.tool;
-        const auto args = trim(call.arguments);
+        const auto args = trimmed(call.arguments);
         property(text, "tool_name", toolName(call.name));
         property(text, "tool_use_id", call.call_id);
         append(text, R"(,"tool_input":)");
@@ -610,8 +605,8 @@ struct Output : Decoder {
         std::string explanation;
         field(explanation, specific, "permissionDecisionReason");
         const auto updated = member(specific, "updatedInput");
-        if (permission == 1 && updated.empty() && !trim(explanation).empty())
-            assign(effect.block, trim(explanation));
+        if (permission == 1 && updated.empty() && !trimmed(explanation).empty())
+            assign(effect.block, trimmed(explanation));
         else if (permission == -1 && object(updated))
             assign(effect.updated_input, updated);
         else
@@ -620,7 +615,7 @@ struct Output : Decoder {
 
     static void stopExecution(HookDecision& effect, HookKind event, std::string& reason, std::string& stop_reason) {
         effect.stop = true;
-        if (event == post && !trim(reason).empty())
+        if (event == post && !trimmed(reason).empty())
             effect.block = std::move(reason);
         else if (!stop_reason.empty())
             effect.block = std::move(stop_reason);
@@ -663,8 +658,8 @@ struct Output : Decoder {
         if (!keep) {
             stopExecution(effect, event, reason, stop_reason);
         } else if (choice(data, "decision", {.positive = "block"}) == 1) {
-            require(event != start && !trim(reason).empty(), "Expected block + reason");
-            assign(effect.block, trim(reason));
+            require(event != start && !trimmed(reason).empty(), "Expected block + reason");
+            assign(effect.block, trimmed(reason));
         } else if (event == post || event == pre)
             require(reason.empty(), "Expected block + reason");
     }
@@ -673,13 +668,13 @@ struct Output : Decoder {
 [[gnu::noinline]] void execute(Outcome& result, const Command& handler, View input, const std::stop_token token) {
     auto command = runHookCommand(handler.command, input, handler.timeout_seconds, token);
     result.finished = std::chrono::steady_clock::now();
-    if (command && command->error_code == 2 && handler.event != start && !trim(command->errors).empty()) {
-        assign(result.decision.block, trim(command->errors));
+    if (command && command->error_code == 2 && handler.event != start && !trimmed(command->errors).empty()) {
+        assign(result.decision.block, trimmed(command->errors));
         return;
     }
     Output fields;
     if (command && command->error_code == 0) {
-        fields.parseOutput(result, handler.event, trim(command->output));
+        fields.parseOutput(result, handler.event, trimmed(command->output));
         if (!fields.error) {
             spill(result.context, handler.limit);
             return;

@@ -4,8 +4,7 @@
 #include "skills.h"
 
 #include <algorithm>
-#include <cctype>
-#include <cstdlib>
+#include <cstddef>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -28,16 +27,6 @@ constexpr std::size_t maximum_skill_file_bytes = std::size_t{1024} * 1024;
 constexpr std::size_t maximum_skill_entries = 20'000;
 constexpr int maximum_scan_depth = 6;
 constexpr std::size_t maximum_global_instructions_bytes = std::size_t{32} * 1024;
-
-std::string_view trim(std::string_view value) {
-    while (!value.empty() && (std::isspace(static_cast<unsigned char>(value.front())) != 0)) {
-        value.remove_prefix(1);
-    }
-    while (!value.empty() && (std::isspace(static_cast<unsigned char>(value.back())) != 0)) {
-        value.remove_suffix(1);
-    }
-    return value;
-}
 
 std::string yamlScalar(std::string_view value) {
     value = trim(value);
@@ -95,7 +84,7 @@ FrontMatter readFrontMatter(io::LineReader& input) {
             break;
         }
 
-        const bool indented = !line.empty() && (std::isspace(static_cast<unsigned char>(line.front())) != 0);
+        const bool indented = !line.empty() && isSpace(line.front());
         if (folded != nullptr && indented) {
             const std::string_view continuation = trim(line);
             if (!continuation.empty()) {
@@ -157,13 +146,9 @@ std::optional<SkillMetadata> readSkillMetadata(const std::filesystem::path& path
 }  // namespace
 
 std::filesystem::path codexHomeDirectory() {
-    if (const char* codex_home = std::getenv("CODEX_HOME"); codex_home != nullptr && *codex_home != '\0') {
-        return codex_home;
-    }
-    if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0') {
-        return std::filesystem::path(home) / ".codex";
-    }
-    return {};
+    if (const std::string_view codex_home = io::environmentValue("CODEX_HOME"); !codex_home.empty()) return codex_home;
+    const std::string_view home = io::environmentValue("HOME");
+    return home.empty() ? std::filesystem::path{} : std::filesystem::path(home) / ".codex";
 }
 
 std::filesystem::path codexSkillsDirectory() {
