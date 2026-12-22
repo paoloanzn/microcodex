@@ -39,12 +39,6 @@ uintattr_t mergeStyle(const uintattr_t base, const uintattr_t overlay) {
     return color | attributes;
 }
 
-void appendLines(std::vector<StyledLine>& destination, std::vector<StyledLine> source) {
-    for (StyledLine& line : source) {
-        destination.push_back(std::move(line));
-    }
-}
-
 bool isBlank(const StyledLine& line) { return line.spans.empty(); }
 
 std::string plainText(const std::vector<StyledSpan>& spans) {
@@ -161,9 +155,6 @@ private:
                 lists_.push_back({
                     .ordered = false,
                     .tight = list.is_tight != 0,
-                    .next_number = 1,
-                    .marker = {},
-                    .marker_pending = false,
                 });
                 break;
             }
@@ -174,8 +165,6 @@ private:
                     .ordered = true,
                     .tight = list.is_tight != 0,
                     .next_number = list.start,
-                    .marker = {},
-                    .marker_pending = false,
                 });
                 break;
             }

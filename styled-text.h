@@ -39,12 +39,24 @@ void appendSpan(StyledLine& line, std::string_view text, uintattr_t foreground =
 StyledLine lineWithPrefix(std::initializer_list<StyledSpan> prefix, uintattr_t background = TB_DEFAULT,
                           bool fill_background = false);
 
+// Moves the lines to the end of `destination`.
+void appendLines(std::vector<StyledLine>& destination, std::vector<StyledLine> source);
+
+// Where a byte offset of the text ends up when it is wrapped.
+struct Caret {
+    std::size_t offset = 0;
+    std::size_t line = 0;
+    int column = 0;
+};
+
 // Wrap styled text while preserving each span's color and attributes.
-// Prefix templates describe the first and continuation line indentation.
+// Prefix templates describe the first and continuation line indentation. A
+// `caret` gets its line and column filled in.
 std::vector<StyledLine> wrapStyledSpans(std::span<const StyledSpan> spans, int width, const StyledLine& first_template,
                                         const StyledLine& continuation_template);
 
 std::vector<StyledLine> wrapStyledText(std::string_view text, int width, const StyledLine& first_template,
-                                       const StyledLine& continuation_template, uintattr_t foreground = TB_DEFAULT);
+                                       const StyledLine& continuation_template, uintattr_t foreground = TB_DEFAULT,
+                                       Caret* caret = nullptr);
 
 }  // namespace microcodex::ui
