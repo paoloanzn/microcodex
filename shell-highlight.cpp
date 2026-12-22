@@ -11,9 +11,12 @@
 #include <utility>
 #include <vector>
 
+#include "concat.h"
 #include "styled-text.h"
 
 namespace {
+
+using microcodex::isSpace;
 
 constexpr uintattr_t command_style = 14 | TB_BOLD;
 constexpr uintattr_t keyword_style = 13 | TB_BOLD;
@@ -126,8 +129,6 @@ bool operatorStartsCommand(const std::string_view value) {
     return value == ";" || value == ";;" || value == "|" || value == "||" || value == "|&" || value == "&" ||
            value == "&&" || value == "(";
 }
-
-bool isSpace(const char character) { return std::isspace(static_cast<unsigned char>(character)) != 0; }
 
 bool endsWord(const char character) {
     return isSpace(character) || isShellOperator(character) || character == '\'' || character == '"' ||

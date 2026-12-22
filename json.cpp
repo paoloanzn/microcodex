@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -21,29 +22,21 @@ MICROCODEX_SIZE_BEGIN
 
 namespace microcodex::json {
 
-using JsonMember = std::expected<std::optional<std::string_view>, std::string>;
+namespace {
 
 // Advance past JSON whitespace so callers can examine the next token.
 // Example: for "  true", starting at 0 leaves position at the 't'.
 void skipWhitespace(const std::string_view json, std::size_t& position) {
-    while (position < json.size() && (std::isspace(static_cast<unsigned char>(json[position])) != 0)) {
+    while (position < json.size() && isSpace(json[position])) {
         ++position;
     }
 }
 
-namespace {
-
-int hexDigit(const char character) {
-    if (character >= '0' && character <= '9') {
-        return character - '0';
-    }
-    if (character >= 'a' && character <= 'f') {
-        return character - 'a' + 10;
-    }
-    if (character >= 'A' && character <= 'F') {
-        return character - 'A' + 10;
-    }
-    return -1;
+// Advance past `token` if it comes next.
+bool take(const std::string_view json, std::size_t& position, const char token) {
+    if (position == json.size() || json[position] != token) return false;
+    ++position;
+    return true;
 }
 
 std::expected<std::uint32_t, std::string> parseHexCodePoint(const std::string_view json, std::size_t& position) {
@@ -129,8 +122,6 @@ std::expected<void, std::string> appendEscape(const char escaped, const std::str
     }
 }
 
-}  // namespace
-
 // Parse one quoted JSON string, unescaping characters and Unicode escapes.
 // Example: parsing "\"line\\n\"" returns a string containing line + '\n'.
 // On success position points immediately after the closing quote.
@@ -169,8 +160,6 @@ std::expected<std::string, std::string> parseJsonString(const std::string_view j
     return std::unexpected("Unterminated JSON string");
 }
 
-namespace {
-
 // Advance past a run of decimal digits.
 void skipDigits(const std::string_view json, std::size_t& position) {
     while (position < json.size() && (std::isdigit(static_cast<unsigned char>(json[position])) != 0)) {
@@ -178,73 +167,62 @@ void skipDigits(const std::string_view json, std::size_t& position) {
     }
 }
 
-// Skip the members of an object whose '{' was just consumed.
-std::expected<void, std::string> skipJsonObject(const std::string_view json, std::size_t& position,
-                                                const std::size_t depth) {
+// A member to look for while walking an object.
+struct Wanted {
+    std::string_view key;
+    std::optional<std::string_view> value;
+};
+
+// Walk the members of an object whose '{' was just consumed. With `wanted`, stop
+// at the member with its key; the rest of the object is not checked then.
+// `depth` is the nesting depth of the values.
+std::expected<void, std::string> walkObject(const std::string_view json, std::size_t& position, const std::size_t depth,
+                                            Wanted* wanted = nullptr) {
     skipWhitespace(json, position);
-    if (position < json.size() && json[position] == '}') {
-        ++position;
-        return {};
-    }
+    if (take(json, position, '}')) return {};
 
     while (position < json.size()) {
         auto key = parseJsonString(json, position);
-        if (!key) {
-            return std::unexpected(key.error());
-        }
+        if (!key) return std::unexpected(std::move(key.error()));
         skipWhitespace(json, position);
-        if (position == json.size()) {
-            return std::unexpected("Expected ':' in JSON object");
-        }
-        const char colon = json[position++];
-        if (colon != ':') {
-            return std::unexpected("Expected ':' in JSON object");
-        }
-        auto value = skipJsonValue(json, position, depth + 1);
-        if (!value) {
-            return value;
-        }
+        if (!take(json, position, ':')) return std::unexpected("Expected ':' in JSON object");
         skipWhitespace(json, position);
-        if (position == json.size()) {
-            return std::unexpected("Unterminated JSON object");
-        }
-        const char separator = json[position++];
-        if (separator == '}') {
+
+        const std::size_t start = position;
+        auto value = skipJsonValue(json, position, depth);
+        if (!value) return value;
+        if (wanted != nullptr && *key == wanted->key) {
+            wanted->value = json.substr(start, position - start);
             return {};
         }
-        if (separator != ',') {
-            return std::unexpected("Expected ',' in JSON object");
-        }
+
+        skipWhitespace(json, position);
+        if (position == json.size()) break;
+        if (take(json, position, '}')) return {};
+        if (!take(json, position, ',')) return std::unexpected("Expected ',' in JSON object");
         skipWhitespace(json, position);
     }
     return std::unexpected("Unterminated JSON object");
 }
 
-// Skip the elements of an array whose '[' was just consumed.
-std::expected<void, std::string> skipJsonArray(const std::string_view json, std::size_t& position,
-                                               const std::size_t depth) {
+// Walk the elements of an array whose '[' was just consumed, adding a view of
+// each to `elements` when it is given.
+std::expected<void, std::string> walkArray(const std::string_view json, std::size_t& position, const std::size_t depth,
+                                           std::vector<std::string_view>* elements = nullptr) {
     skipWhitespace(json, position);
-    if (position < json.size() && json[position] == ']') {
-        ++position;
-        return {};
-    }
+    if (take(json, position, ']')) return {};
 
     while (position < json.size()) {
-        auto value = skipJsonValue(json, position, depth + 1);
-        if (!value) {
-            return value;
-        }
         skipWhitespace(json, position);
-        if (position == json.size()) {
-            return std::unexpected("Unterminated JSON array");
-        }
-        const char separator = json[position++];
-        if (separator == ']') {
-            return {};
-        }
-        if (separator != ',') {
-            return std::unexpected("Expected ',' in JSON array");
-        }
+        const std::size_t start = position;
+        auto value = skipJsonValue(json, position, depth);
+        if (!value) return value;
+        if (elements != nullptr) elements->push_back(json.substr(start, position - start));
+
+        skipWhitespace(json, position);
+        if (position == json.size()) break;
+        if (take(json, position, ']')) return {};
+        if (!take(json, position, ',')) return std::unexpected("Expected ',' in JSON array");
     }
     return std::unexpected("Unterminated JSON array");
 }
@@ -315,15 +293,8 @@ std::expected<void, std::string> skipJsonValue(const std::string_view json, std:
         return {};
     }
 
-    if (json[position] == '{') {
-        ++position;
-        return skipJsonObject(json, position, depth);
-    }
-
-    if (json[position] == '[') {
-        ++position;
-        return skipJsonArray(json, position, depth);
-    }
+    if (take(json, position, '{')) return walkObject(json, position, depth + 1);
+    if (take(json, position, '[')) return walkArray(json, position, depth + 1);
 
     for (const std::string_view literal : {"true", "false", "null"}) {
         if (json.substr(position, literal.size()) == literal) {
@@ -339,96 +310,49 @@ std::expected<void, std::string> skipJsonValue(const std::string_view json, std:
 // Example: findJsonMember("{\"ok\":true}", "ok") yields the view "true".
 // A missing key is successful and represented by an empty optional.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the document and the key it is searched for.
-JsonMember findJsonMember(const std::string_view object, const std::string_view wanted_key) {
+JsonMember findJsonMember(const std::string_view object, const std::string_view key) {
     std::size_t position = 0;
     skipWhitespace(object, position);
-    if (position == object.size() || object[position] != '{') {
-        return std::unexpected("Expected a JSON object");
+    if (!take(object, position, '{')) return std::unexpected("Expected a JSON object");
+    Wanted wanted{.key = key, .value = {}};
+    auto walked = walkObject(object, position, 0, &wanted);
+    if (!walked) return std::unexpected(std::move(walked.error()));
+    return wanted.value;
+}
+
+std::optional<std::string_view> valueAt(const std::string_view object,
+                                        const std::initializer_list<std::string_view> path) {
+    std::optional<std::string_view> value = object;
+    for (const std::string_view name : path) {
+        if (!value) break;
+        value = findJsonMember(*value, name).value_or(std::nullopt);
     }
-    ++position;
+    return value;
+}
 
-    skipWhitespace(object, position);
-    if (position < object.size() && object[position] == '}') {
-        return std::optional<std::string_view>{};
-    }
-
-    while (position < object.size()) {
-        auto key = parseJsonString(object, position);
-        if (!key) {
-            return std::unexpected(key.error());
-        }
-        skipWhitespace(object, position);
-        if (position == object.size()) {
-            return std::unexpected("Expected ':' in JSON object");
-        }
-        const char colon = object[position++];
-        if (colon != ':') {
-            return std::unexpected("Expected ':' in JSON object");
-        }
-        skipWhitespace(object, position);
-
-        const std::size_t value_start = position;
-        auto value = skipJsonValue(object, position);
-        if (!value) {
-            return std::unexpected(value.error());
-        }
-        if (*key == wanted_key) {
-            return std::optional<std::string_view>{object.substr(value_start, position - value_start)};
-        }
-
-        skipWhitespace(object, position);
-        if (position == object.size()) {
-            return std::unexpected("Unterminated JSON object");
-        }
-        const char separator = object[position++];
-        if (separator == '}') {
-            return std::optional<std::string_view>{};
-        }
-        if (separator != ',') {
-            return std::unexpected("Expected ',' in JSON object");
-        }
-        skipWhitespace(object, position);
-    }
-
-    return std::unexpected("Unterminated JSON object");
+std::optional<std::string> stringAt(const std::string_view object, const std::initializer_list<std::string_view> path) {
+    const std::optional<std::string_view> value = valueAt(object, path);
+    if (!value) return std::nullopt;
+    std::size_t position = 0;
+    auto text = parseJsonString(*value, position);
+    if (!text) return std::nullopt;
+    return std::move(*text);
 }
 
 // Read an optional string-valued member, decoding JSON escapes when present.
 // Example: jsonStringMember("{\"name\":\"Ada\"}", "name") returns "Ada".
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the document and the key it is searched for.
 std::expected<std::optional<std::string>, std::string> jsonStringMember(const std::string_view object,
                                                                         const std::string_view key) {
-    auto member = findJsonMember(object, key);
-    if (!member) {
-        return std::unexpected(member.error());
-    }
-    const std::optional<std::string_view>& member_json = *member;
-    if (!member_json) {
-        return std::optional<std::string>{};
-    }
-
-    std::size_t position = 0;
-    auto value = parseJsonString(*member_json, position);
-    if (!value) {
-        return std::unexpected(concat({"JSON member '", key, "' is not a string"}));
-    }
-    skipWhitespace(*member_json, position);
-    if (position != member_json->size()) {
-        return std::unexpected(concat({"Invalid JSON string member '", key, "'"}));
-    }
-    return std::optional<std::string>{std::move(*value)};
+    Reader reader(object);
+    return reader.finish(reader.optionalString(key));
 }
 
 // Like jsonStringMember, but report an error when the key is absent.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the document and the key it is searched for.
 std::expected<std::string, std::string> requiredJsonString(const std::string_view object, const std::string_view key) {
-    auto value = jsonStringMember(object, key);
-    if (!value) {
-        return std::unexpected(value.error());
-    }
-    std::optional<std::string>& text = *value;
-    if (!text) {
-        return std::unexpected(concat({"Missing JSON string member '", key, "'"}));
-    }
-    return std::move(*text);
+    Reader reader(object);
+    return reader.finish(reader.string(key));
 }
 
 // Split a JSON array into views of its original element text.
@@ -437,44 +361,71 @@ std::expected<std::string, std::string> requiredJsonString(const std::string_vie
 std::expected<std::vector<std::string_view>, std::string> jsonArrayElements(const std::string_view array) {
     std::size_t position = 0;
     skipWhitespace(array, position);
-    if (position == array.size() || array[position] != '[') {
-        return std::unexpected("Expected a JSON array");
-    }
-    ++position;
-
+    if (!take(array, position, '[')) return std::unexpected("Expected a JSON array");
     std::vector<std::string_view> elements;
+    auto walked = walkArray(array, position, 0, &elements);
+    if (!walked) return std::unexpected(std::move(walked.error()));
     skipWhitespace(array, position);
-    if (position < array.size() && array[position] == ']') {
-        return elements;
-    }
+    if (!elements.empty() && position != array.size()) return std::unexpected("Unexpected data after JSON array");
+    return elements;
+}
 
-    while (position < array.size()) {
-        skipWhitespace(array, position);
-        const std::size_t start = position;
-        auto value = skipJsonValue(array, position);
-        if (!value) {
-            return std::unexpected(value.error());
-        }
-        elements.push_back(array.substr(start, position - start));
+template <typename Value>
+Value Reader::take(std::expected<Value, std::string> result) {
+    if (result) return std::move(*result);
+    fail({result.error()});
+    return {};
+}
 
-        skipWhitespace(array, position);
-        if (position == array.size()) {
-            return std::unexpected("Unterminated JSON array");
-        }
-        const char separator = array[position++];
-        if (separator == ']') {
-            skipWhitespace(array, position);
-            if (position != array.size()) {
-                return std::unexpected("Unexpected data after JSON array");
-            }
-            return elements;
-        }
-        if (separator != ',') {
-            return std::unexpected("Expected ',' in JSON array");
-        }
-    }
+void Reader::fail(const std::initializer_list<std::string_view> message) {
+    if (!failed_) error_ = concat(message);
+    failed_ = true;
+}
 
-    return std::unexpected("Unterminated JSON array");
+std::string_view Reader::value(const std::string_view name) {
+    if (failed_) return {};
+    return take(scalarMember(object_, name));
+}
+
+std::optional<std::string_view> Reader::optionalValue(const std::string_view name) {
+    if (failed_) return {};
+    return take(findJsonMember(object_, name));
+}
+
+std::optional<std::string> Reader::optionalString(const std::string_view name) {
+    const std::optional<std::string_view> member = optionalValue(name);
+    if (!member) return {};
+    std::size_t position = 0;
+    auto text = parseJsonString(*member, position);
+    if (text) return std::move(*text);
+    fail({"JSON member '", name, "' is not a string"});
+    return {};
+}
+
+std::string Reader::string(const std::string_view name) {
+    std::optional<std::string> text = optionalString(name);
+    if (!text) fail({"Missing JSON string member '", name, "'"});
+    return std::move(text).value_or(std::string{});
+}
+
+std::uint64_t Reader::number(const std::string_view name) {
+    const auto parsed = unsignedInteger<std::uint64_t>(value(name));
+    if (!parsed) fail({"JSON member '", name, "' is not an unsigned integer"});
+    return parsed.value_or(0);
+}
+
+std::optional<std::uint64_t> Reader::optionalNumber(const std::string_view name) {
+    const std::optional<std::string_view> member = optionalValue(name);
+    if (!member || *member == "null") return {};
+    const auto parsed = unsignedInteger<std::uint64_t>(*member);
+    if (!parsed) fail({"JSON member '", name, "' is not an unsigned integer"});
+    return parsed;
+}
+
+std::vector<std::string_view> Reader::array(const std::string_view name) {
+    const std::string_view text = value(name);
+    if (failed_) return {};
+    return take(jsonArrayElements(text));
 }
 
 namespace {
@@ -562,8 +513,23 @@ std::expected<std::string, std::string> string(const std::string_view value) {
     return parsed;
 }
 
-// Compatibility wrapper for appendJsonString.
-void appendString(std::string& output, const std::string_view value) { appendJsonString(output, value); }
+// Copy the template, writing the next value in place of each placeholder.
+void detail::render(std::string& json, std::string_view text, const std::initializer_list<Value> values) {
+    for (const Value& value : values) {
+        const std::size_t placeholder = text.find('$');
+        json += text.substr(0, placeholder);
+        text.remove_prefix(placeholder + 1);
+        switch (value.kind) {
+            case Value::Kind::Raw: json += value.text; break;
+            case Value::Kind::Quoted: appendJsonString(json, value.text); break;
+            case Value::Kind::Signed: json += std::to_string(static_cast<std::int64_t>(value.number)); break;
+            case Value::Kind::Unsigned: json += std::to_string(value.number); break;
+            // Drop the member's name and the comma before it, just written.
+            case Value::Kind::Omitted: json.resize(json.rfind(',')); break;
+        }
+    }
+    json += text;
+}
 
 }  // namespace microcodex::json
 

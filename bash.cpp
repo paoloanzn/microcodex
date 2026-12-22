@@ -39,7 +39,6 @@
 #include "concat.h"
 #include "json.h"
 #include "size-policy.h"
-#include "tool.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -706,34 +705,20 @@ std::expected<BashCommandResult, std::string> runProgram(const std::vector<std::
 namespace builtin {
 namespace {
 
-Result executeBash(const ToolArguments& arguments, const std::stop_token stop_token) {
-    auto command = arguments.string("command");
-    if (!command) {
-        return std::unexpected(command.error());
-    }
-    auto in_background = arguments.boolean("background", false);
-    if (!in_background) return std::unexpected(in_background.error());
-    if (*in_background) {
+constexpr std::array bash_parameters{text("command"), optionalFlag("background")};
+
+std::expected<std::string, std::string> runCommand(const std::string& command, const bool in_background,
+                                                   const std::stop_token stop_token) {
+    if (in_background) {
         try {
-            const BackgroundCommand started = background().start(*command, stop_token);
-            std::string output = concat({"{\"pid\":", std::to_string(started.pid), ",\"output_file\":"});
-            json::appendString(output, started.output);
-            return ToolResult{.output = output + '}', .edit = {}};
+            const BackgroundCommand started = background().start(command, stop_token);
+            return json::object(R"({"pid":$,"output_file":$})", started.pid, started.output);
         } catch (const std::exception& error) {
             return std::unexpected(error.what());
         }
     }
-    auto result = bash(*command, stop_token);
-    if (!result) {
-        return std::unexpected(result.error());
-    }
-
-    std::string output = "{\"stdout\":";
-    json::appendString(output, result->output);
-    output += ",\"stderr\":";
-    json::appendString(output, result->errors);
-    output += ",\"exit_code\":" + std::to_string(result->error_code) + '}';
-    return ToolResult{.output = std::move(output), .edit = {}};
+    TRY(result, bash(command, stop_token));
+    return json::object(R"({"stdout":$,"stderr":$,"exit_code":$})", result.output, result.errors, result.error_code);
 }
 
 }  // namespace
@@ -746,9 +731,8 @@ constexpr Definition bash_tool{
         "turn, so never poll: do other work or end your turn. To wait for something, run a loop that exits when it "
         "happens, such as `until CHECK; do sleep 30; done`; to look again later, run `sleep SECONDS`. `kill PID` stops "
         "the command.",
-    .parameters =
-        R"({"type":"object","properties":{"command":{"type":"string"},"background":{"type":"boolean","default":false}},"required":["command"],"additionalProperties":false})",
-    .execute = executeBash,
+    .parameters = schema<bash_parameters>,
+    .execute = execute<runCommand, bash_parameters>,
 };
 
 }  // namespace builtin

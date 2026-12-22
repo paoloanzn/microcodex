@@ -9,6 +9,7 @@
 #include <string_view>
 #include <utility>
 
+#include "concat.h"
 #include "json.h"
 #include "size-policy.h"
 
@@ -18,34 +19,15 @@ namespace microcodex {
 
 namespace {
 
-std::expected<std::string, std::string> messageText(const std::string_view item) {
-    auto content = json::findJsonMember(item, "content");
-    if (!content) {
-        return std::unexpected(content.error());
-    }
-    const std::optional<std::string_view>& content_json = *content;
-    if (!content_json) {
-        return std::unexpected("Response message has no content");
-    }
-    auto parts = json::jsonArrayElements(*content_json);
-    if (!parts) {
-        return std::unexpected(parts.error());
-    }
-
+// The text of a message: its text parts joined.
+std::expected<std::string, std::string> joinedText(const std::string_view content) {
+    TRY(parts, json::jsonArrayElements(content));
     std::string text;
-    for (const std::string_view part : *parts) {
-        auto type = json::requiredJsonString(part, "type");
-        if (!type) {
-            return std::unexpected(type.error());
-        }
-        if (*type != "input_text" && *type != "output_text") {
-            continue;
-        }
-        auto part_text = json::requiredJsonString(part, "text");
-        if (!part_text) {
-            return std::unexpected(part_text.error());
-        }
-        text += *part_text;
+    for (const std::string_view part : parts) {
+        json::Reader reader(part);
+        const std::string type = reader.string("type");
+        if (type == "input_text" || type == "output_text") text += reader.string("text");
+        if (reader.failed()) return reader.error();
     }
     return text;
 }
@@ -53,26 +35,20 @@ std::expected<std::string, std::string> messageText(const std::string_view item)
 }  // namespace
 
 std::string userMessageItem(const std::string_view message) {
-    std::string item = R"({"type":"message","role":"user","content":[{"type":"input_text","text":)";
-    json::appendJsonString(item, message);
-    item += "}]}";
-    return item;
+    return json::object(R"({"type":"message","role":"user","content":[{"type":"input_text","text":$}]})", message);
 }
 
 std::string assistantMessageItem(const std::string_view message) {
-    std::string item = R"({"type":"message","role":"assistant","content":[{"type":"output_text","text":)";
-    json::appendJsonString(item, message);
-    item += "}]}";
-    return item;
+    return json::object(R"({"type":"message","role":"assistant","content":[{"type":"output_text","text":$}]})",
+                        message);
+}
+
+std::string summaryItem(const std::string_view summary) {
+    return userMessageItem(concat({"<conversation_summary>\n", summary, "\n</conversation_summary>"}));
 }
 
 std::string toolOutputItem(const CodexToolOutput& output) {
-    std::string item = R"({"type":"function_call_output","call_id":)";
-    json::appendJsonString(item, output.call_id);
-    item += ",\"output\":";
-    json::appendJsonString(item, output.output);
-    item += '}';
-    return item;
+    return json::object(R"({"type":"function_call_output","call_id":$,"output":$})", output.call_id, output.output);
 }
 
 std::expected<std::string, std::string> responseItemType(const std::string_view item) {
@@ -80,65 +56,37 @@ std::expected<std::string, std::string> responseItemType(const std::string_view 
 }
 
 std::expected<std::optional<ResponseMessage>, std::string> responseMessage(const std::string_view item) {
-    auto type = responseItemType(item);
-    if (!type) {
-        return std::unexpected(type.error());
-    }
-    if (*type != "message") {
-        return std::optional<ResponseMessage>{};
-    }
+    TRY(type, responseItemType(item));
+    if (type != "message") return std::nullopt;
 
-    auto role = json::requiredJsonString(item, "role");
-    auto text = messageText(item);
-    if (!role || !text) {
-        return std::unexpected(!role ? role.error() : text.error());
-    }
-    return std::optional<ResponseMessage>(ResponseMessage{
-        .role = std::move(*role),
-        .text = std::move(*text),
-    });
+    json::Reader reader(item);
+    std::string role = reader.string("role");
+    const std::optional<std::string_view> content = reader.optionalValue("content");
+    if (reader.failed()) return reader.error();
+    if (!content) return std::unexpected("Response message has no content");
+    TRY(text, joinedText(*content));
+    return ResponseMessage{.role = std::move(role), .text = std::move(text)};
 }
 
 std::expected<std::optional<CodexToolCall>, std::string> responseToolCall(const std::string_view item) {
-    auto type = responseItemType(item);
-    if (!type) {
-        return std::unexpected(type.error());
-    }
-    if (*type != "function_call") {
-        return std::optional<CodexToolCall>{};
-    }
+    TRY(type, responseItemType(item));
+    if (type != "function_call") return std::nullopt;
 
-    auto call_id = json::requiredJsonString(item, "call_id");
-    auto name = json::requiredJsonString(item, "name");
-    auto arguments = json::requiredJsonString(item, "arguments");
-    if (!call_id || !name || !arguments) {
-        return std::unexpected("Invalid function_call response item");
-    }
-    return std::optional<CodexToolCall>(CodexToolCall{
-        .call_id = std::move(*call_id),
-        .name = std::move(*name),
-        .arguments = std::move(*arguments),
-    });
+    json::Reader reader(item);
+    CodexToolCall call{
+        .call_id = reader.string("call_id"), .name = reader.string("name"), .arguments = reader.string("arguments")};
+    if (reader.failed()) return std::unexpected("Invalid function_call response item");
+    return call;
 }
 
 std::expected<std::optional<CodexToolOutput>, std::string> responseToolOutput(const std::string_view item) {
-    auto type = responseItemType(item);
-    if (!type) {
-        return std::unexpected(type.error());
-    }
-    if (*type != "function_call_output") {
-        return std::optional<CodexToolOutput>{};
-    }
+    TRY(type, responseItemType(item));
+    if (type != "function_call_output") return std::nullopt;
 
-    auto call_id = json::requiredJsonString(item, "call_id");
-    auto output = json::requiredJsonString(item, "output");
-    if (!call_id || !output) {
-        return std::unexpected("Invalid function_call_output response item");
-    }
-    return std::optional<CodexToolOutput>(CodexToolOutput{
-        .call_id = std::move(*call_id),
-        .output = std::move(*output),
-    });
+    json::Reader reader(item);
+    CodexToolOutput output{.call_id = reader.string("call_id"), .output = reader.string("output")};
+    if (reader.failed()) return std::unexpected("Invalid function_call_output response item");
+    return output;
 }
 
 }  // namespace microcodex

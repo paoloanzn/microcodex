@@ -1750,30 +1750,12 @@ std::string selectedText(UiState& state, const TextSelection& selection) {
     return text;
 }
 
-std::string base64(const std::string_view bytes) {
-    constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string encoded;
-    encoded.reserve(((bytes.size() + 2) / 3) * 4);
-    for (std::size_t index = 0; index < bytes.size(); index += 3) {
-        const std::size_t count = std::min<std::size_t>(3, bytes.size() - index);
-        std::uint32_t group = 0;
-        for (std::size_t byte = 0; byte < 3; ++byte) {
-            group <<= 8U;
-            if (byte < count) group |= static_cast<unsigned char>(bytes[index + byte]);
-        }
-        for (std::size_t digit = 0; digit < 4; ++digit) {
-            encoded += digit <= count ? alphabet[(group >> (18 - (6 * digit))) & 63U] : '=';
-        }
-    }
-    return encoded;
-}
-
 // Puts `text` on the clipboard two ways. The OSC 52 escape asks the terminal
 // to do it, which also works over SSH, but not every terminal supports it.
 // On the user's own desktop the system tools do the same; the shell picks
 // the first one present and drains the input when there is none.
 void copyToClipboard(const std::string_view text) {
-    const std::string osc52 = concat({"\x1b]52;c;", base64(text), "\x07"});
+    const std::string osc52 = concat({"\x1b]52;c;", microcodex::base64Encode(text, microcodex::base64), "\x07"});
     tb_send(osc52.data(), osc52.size());
 
     constexpr const char* copy_command =

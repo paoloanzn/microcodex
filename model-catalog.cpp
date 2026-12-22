@@ -35,18 +35,6 @@ constexpr std::size_t maximum_models_response_bytes = std::size_t{2} * 1024 * 10
 // gpt-6.1-terra 0.153.0. Verified against openai/codex's bundled model catalog.
 constexpr std::string_view models_client_version = "0.177.0";
 
-std::expected<std::optional<std::size_t>, std::string> optionalSizeMember(const std::string_view object,
-                                                                          const std::string_view name) {
-    auto member = json::findJsonMember(object, name);
-    if (!member) return std::unexpected(member.error());
-    const std::optional<std::string_view>& text = *member;
-    if (!text || *text == "null") return std::optional<std::size_t>{};
-
-    auto value = json::unsignedInteger<std::size_t>(*text);
-    if (!value) return std::unexpected(concat({"JSON member '", name, "' is not an unsigned integer"}));
-    return value;
-}
-
 std::size_t percentage(const std::size_t value, const std::size_t percent) {
     return (value / 100 * percent) + (value % 100 * percent / 100);
 }
@@ -65,53 +53,40 @@ std::expected<std::string, std::string> modelsEndpoint(const std::string_view re
 }
 
 std::string modelsError(const std::string_view body, const long status) {
-    std::string fallback = "Models API returned HTTP " + std::to_string(status);
-    auto error = json::findJsonMember(body, "error");
-    if (!error) return fallback;
-    const std::optional<std::string_view>& error_object = *error;
-    if (!error_object) return fallback;
-    auto message = json::jsonStringMember(*error_object, "message");
-    if (!message) return fallback;
-    const std::optional<std::string>& text = *message;
-    if (!text) return fallback;
-    return concat({fallback, ": ", *text});
+    std::string message = "Models API returned HTTP " + std::to_string(status);
+    if (const auto reason = json::stringAt(body, {"error", "message"})) message += ": " + *reason;
+    return message;
 }
 
 std::expected<ModelContextLimits, std::string> parseModelEntry(const std::string_view element) {
-    auto name = json::requiredJsonString(element, "slug");
-    auto context_window = optionalSizeMember(element, "context_window");
-    auto maximum_context_window = optionalSizeMember(element, "max_context_window");
-    auto compact_at = optionalSizeMember(element, "auto_compact_token_limit");
-    auto effective_percent = optionalSizeMember(element, "effective_context_window_percent");
-    if (!name || !context_window || !maximum_context_window || !compact_at || !effective_percent) {
-        if (!name) return std::unexpected(name.error());
-        if (!context_window) return std::unexpected(context_window.error());
-        if (!maximum_context_window) return std::unexpected(maximum_context_window.error());
-        if (!compact_at) return std::unexpected(compact_at.error());
-        return std::unexpected(effective_percent.error());
-    }
+    json::Reader entry(element);
+    std::string name = entry.string("slug");
+    const auto context_window = entry.optionalNumber("context_window");
+    const auto maximum_context_window = entry.optionalNumber("max_context_window");
+    const auto compact_at = entry.optionalNumber("auto_compact_token_limit");
+    const auto effective_percent = entry.optionalNumber("effective_context_window_percent");
+    if (entry.failed()) return entry.error();
 
-    const std::optional<std::size_t> resolved_window = *context_window ? *context_window : *maximum_context_window;
-    if (!resolved_window || *resolved_window == 0) {
-        return std::unexpected(concat({"Model '", *name, "' has no context window"}));
+    const std::size_t window = context_window.value_or(maximum_context_window.value_or(0));
+    if (window == 0) return std::unexpected(concat({"Model '", name, "' has no context window"}));
+    const std::size_t maximum_window = maximum_context_window.value_or(window);
+    const std::size_t usable_percent = effective_percent.value_or(default_effective_context_window_percent);
+    if (maximum_window < window || usable_percent == 0 || usable_percent > 100) {
+        return std::unexpected(concat({"Model '", name, "' has invalid context limits"}));
     }
-    const std::size_t maximum_window = maximum_context_window->value_or(*resolved_window);
-    const std::size_t usable_percent = effective_percent->value_or(default_effective_context_window_percent);
-    if (maximum_window < *resolved_window || usable_percent == 0 || usable_percent > 100) {
-        return std::unexpected(concat({"Model '", *name, "' has invalid context limits"}));
-    }
-    const std::size_t default_compact_at = percentage(*resolved_window, default_auto_compact_percent);
-    const std::size_t resolved_compact_at = std::min(compact_at->value_or(default_compact_at), default_compact_at);
+    const std::size_t default_compact_at = percentage(window, default_auto_compact_percent);
+    const std::size_t resolved_compact_at =
+        std::min<std::size_t>(compact_at.value_or(default_compact_at), default_compact_at);
     if (resolved_compact_at == 0) {
-        return std::unexpected(concat({"Model '", *name, "' has an invalid compaction limit"}));
+        return std::unexpected(concat({"Model '", name, "' has an invalid compaction limit"}));
     }
 
     return ModelContextLimits{
-        .name = std::move(*name),
-        .context_window_tokens = *resolved_window,
+        .name = std::move(name),
+        .context_window_tokens = window,
         .maximum_context_window_tokens = maximum_window,
         .effective_context_window_percent = usable_percent,
-        .effective_context_window_tokens = percentage(*resolved_window, usable_percent),
+        .effective_context_window_tokens = percentage(window, usable_percent),
         .compact_at_tokens = resolved_compact_at,
     };
 }
@@ -119,19 +94,15 @@ std::expected<ModelContextLimits, std::string> parseModelEntry(const std::string
 }  // namespace
 
 std::expected<std::vector<ModelContextLimits>, std::string> parseModelContextLimits(const std::string_view response) {
-    auto models_member = json::findJsonMember(response, "models");
-    if (!models_member) return std::unexpected(models_member.error());
-    const std::optional<std::string_view>& models_json = *models_member;
+    TRY(models_json, json::findJsonMember(response, "models"));
     if (!models_json) return std::unexpected("Models response has no models array");
-    auto elements = json::jsonArrayElements(*models_json);
-    if (!elements) return std::unexpected(elements.error());
+    TRY(elements, json::jsonArrayElements(*models_json));
 
     std::vector<ModelContextLimits> models;
-    models.reserve(elements->size());
-    for (const std::string_view element : *elements) {
-        auto model = parseModelEntry(element);
-        if (!model) return std::unexpected(model.error());
-        models.push_back(std::move(*model));
+    models.reserve(elements.size());
+    for (const std::string_view element : elements) {
+        TRY(model, parseModelEntry(element));
+        models.push_back(std::move(model));
     }
     return models;
 }
@@ -139,8 +110,7 @@ std::expected<std::vector<ModelContextLimits>, std::string> parseModelContextLim
 std::expected<std::vector<ModelContextLimits>, std::string> fetchModelContextLimits(
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): distinct values named at the one call site in main.cpp.
     const std::string_view responses_endpoint, const std::string_view access_token, const std::string_view account_id) {
-    auto endpoint = modelsEndpoint(responses_endpoint);
-    if (!endpoint) return std::unexpected(endpoint.error());
+    TRY(endpoint, modelsEndpoint(responses_endpoint));
 
     std::vector<std::string> headers{
         "Authorization: Bearer " + std::string(access_token),
@@ -150,7 +120,7 @@ std::expected<std::vector<ModelContextLimits>, std::string> fetchModelContextLim
     if (!account_id.empty()) headers.push_back("ChatGPT-Account-ID: " + std::string(account_id));
     auto response = performHttpRequest({
         .method = HttpMethod::Get,
-        .url = *endpoint,
+        .url = endpoint,
         .headers = headers,
         .body = {},
         .idle_timeout_seconds = 5,
@@ -159,8 +129,7 @@ std::expected<std::vector<ModelContextLimits>, std::string> fetchModelContextLim
         .stop_token = {},
     });
     if (!response) return std::unexpected("Could not retrieve model context limits: " + response.error().message);
-    if (response->status < 200 || response->status >= 300)
-        return std::unexpected(modelsError(response->body, response->status));
+    if (!response->succeeded()) return std::unexpected(modelsError(response->body, response->status));
     return parseModelContextLimits(response->body);
 }
 

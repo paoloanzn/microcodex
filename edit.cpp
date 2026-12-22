@@ -4,17 +4,18 @@
 #include "edit.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <expected>
 #include <memory>
 #include <optional>
-#include <stop_token>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "builtin-tool.h"
+#include "concat.h"
 #include "io.h"
 #include "read.h"
 #include "size-policy.h"
@@ -25,8 +26,6 @@ MICROCODEX_SIZE_BEGIN
 namespace {
 
 constexpr std::size_t maximum_edit_size = static_cast<std::size_t>(-1);
-
-bool doesFileExist(const std::string& path) { return microcodex::io::canOpen(path); }
 
 struct Line {
     std::size_t begin;
@@ -172,24 +171,13 @@ namespace microcodex {
 
 std::expected<EditResult, std::string> edit(const std::string& path, const std::string_view old_content,
                                             const std::string_view new_content, const bool replace_all) {
-    if (!doesFileExist(path)) {
-        return std::unexpected("File not found");
-    }
+    if (!io::canOpen(path)) return std::unexpected("File not found");
+    if (old_content.empty()) return std::unexpected("Content to replace cannot be empty");
+    TRY(file_content, read(path, 0, maximum_edit_size));
 
-    if (old_content.empty()) {
-        return std::unexpected("Content to replace cannot be empty");
-    }
-
-    std::expected<std::string, std::string> file_content = read(path, 0, maximum_edit_size);
-    if (!file_content) {
-        return std::unexpected(file_content.error());
-    }
-
-    std::size_t match = file_content->find(old_content);
-    if (match == std::string::npos) {
-        return std::unexpected("Content not found");
-    }
-    if (!replace_all && file_content->find(old_content, match + old_content.size()) != std::string::npos) {
+    std::size_t match = file_content.find(old_content);
+    if (match == std::string::npos) return std::unexpected("Content not found");
+    if (!replace_all && file_content.find(old_content, match + old_content.size()) != std::string::npos) {
         return std::unexpected("Content occurs more than once; use replace_all to replace every occurrence");
     }
 
@@ -197,67 +185,44 @@ std::expected<EditResult, std::string> edit(const std::string& path, const std::
     // than offset-adjusted replacements, this records each new position for
     // the compact UI diff.
     std::string content;
-    content.reserve(file_content->size());
+    content.reserve(file_content.size());
     std::vector<std::pair<std::size_t, std::size_t>> positions;
     std::size_t cursor = 0;
     while (match != std::string::npos) {
-        content.append(*file_content, cursor, match - cursor);
+        content.append(file_content, cursor, match - cursor);
         positions.emplace_back(match, content.size());
         content.append(new_content);
         cursor = match + old_content.size();
         if (!replace_all) break;
-        match = file_content->find(old_content, cursor);
+        match = file_content.find(old_content, cursor);
     }
-    content.append(std::string_view(*file_content).substr(cursor));
+    content.append(std::string_view(file_content).substr(cursor));
 
-    std::vector<EditHunk> hunks = makeHunks(*file_content, content, positions,
+    std::vector<EditHunk> hunks = makeHunks(file_content, content, positions,
                                             {.old_length = old_content.size(), .new_length = new_content.size()});
 
-    const io::WriteStatus written = io::writeAll(path, content);
-    if (written == io::WriteStatus::OpenFailed) {
-        return std::unexpected("Could not create file");
-    }
-    if (written == io::WriteStatus::WriteFailed) {
-        return std::unexpected("Failed to write to file");
-    }
-
+    TRY_VOID(io::writeFile(path, content));
     return EditResult{.path = path, .hunks = std::move(hunks)};
 }
 
 namespace builtin {
 namespace {
 
-Result executeEdit(const ToolArguments& arguments, const std::stop_token stop_token) {
-    auto path = arguments.string("path");
-    auto old_content = arguments.string("old_content");
-    auto new_content = arguments.string("new_content");
-    auto replace_all = arguments.boolean("replace_all", false);
-    if (!path || !old_content || !new_content || !replace_all) {
-        if (!path) return std::unexpected(path.error());
-        if (!old_content) return std::unexpected(old_content.error());
-        if (!new_content) return std::unexpected(new_content.error());
-        return std::unexpected(replace_all.error());
-    }
-    if (stop_token.stop_requested()) {
-        return std::unexpected("Tool execution interrupted");
-    }
-    auto result = edit(*path, *old_content, *new_content, *replace_all);
-    if (!result) {
-        return std::unexpected(result.error());
-    }
-    return ToolResult{
-        .output = "Edited " + *path,
-        .edit = std::make_shared<EditResult>(std::move(*result)),
-    };
+constexpr std::array edit_parameters{text("path"), text("old_content"), text("new_content"),
+                                     optionalFlag("replace_all")};
+
+Result editFile(const std::string& path, const std::string_view old_content, const std::string_view new_content,
+                const bool replace_all) {
+    TRY(result, edit(path, old_content, new_content, replace_all));
+    return ToolResult{.output = "Edited " + path, .edit = std::make_shared<EditResult>(std::move(result))};
 }
 
 }  // namespace
 
 constexpr Definition edit_tool{
     .description = "Replace exact text in an existing file. replace_all defaults to false when omitted.",
-    .parameters =
-        R"({"type":"object","properties":{"path":{"type":"string"},"old_content":{"type":"string"},"new_content":{"type":"string"},"replace_all":{"type":"boolean","default":false}},"required":["path","old_content","new_content"],"additionalProperties":false})",
-    .execute = executeEdit,
+    .parameters = schema<edit_parameters>,
+    .execute = execute<editFile, edit_parameters>,
 };
 
 }  // namespace builtin

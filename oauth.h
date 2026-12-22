@@ -6,7 +6,6 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
-#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -48,7 +47,7 @@ struct OAuthDeviceCode {
     OAuthOptions options;
 };
 
-std::expected<OAuthDeviceCode, std::string> startOAuthDeviceLogin(OAuthOptions options = {});
+std::expected<OAuthDeviceCode, std::string> startOAuthDeviceLogin(OAuthOptions requested = {});
 std::expected<OAuthCredentials, std::string> finishOAuthDeviceLogin(
     const OAuthDeviceCode& login, std::chrono::seconds timeout = std::chrono::minutes(15));
 
@@ -59,7 +58,7 @@ class OAuthLogin {
 public:
     // Binds the callback listener before constructing the URL, so the
     // browser can be opened as soon as this routine returns.
-    static std::expected<OAuthLogin, std::string> start(OAuthOptions options = {});
+    static std::expected<OAuthLogin, std::string> start(OAuthOptions requested = {});
 
     OAuthLogin(OAuthLogin&&) noexcept;
     OAuthLogin& operator=(OAuthLogin&&) noexcept;
@@ -88,28 +87,23 @@ private:
     std::unique_ptr<Impl> implementation_;
 };
 
-// CODEX_HOME/auth.json when CODEX_HOME is set, otherwise
-// ~/.codex/auth.json. This is intentionally compatible with the credential
-// file used by Codex.
-std::expected<std::filesystem::path, std::string> defaultOAuthCredentialsPath();
+// The credentials are kept in CODEX_HOME/auth.json when CODEX_HOME is set,
+// otherwise in ~/.codex/auth.json. This is intentionally compatible with the
+// credential file used by Codex.
 
 // A missing file is a normal logged-out state and returns an empty optional.
-std::expected<std::optional<OAuthCredentials>, std::string> loadOAuthCredentials(const std::filesystem::path& path);
 std::expected<std::optional<OAuthCredentials>, std::string> loadOAuthCredentials();
 
 // Saves the Codex-compatible auth.json atomically with owner-only permissions.
-std::expected<void, std::string> saveOAuthCredentials(const OAuthCredentials& credentials,
-                                                      const std::filesystem::path& path);
 std::expected<void, std::string> saveOAuthCredentials(const OAuthCredentials& credentials);
 
 // Uses the stored refresh token to obtain a new access token. OpenAI may
 // rotate either of the other tokens; absent values retain their old value.
 std::expected<OAuthCredentials, std::string> refreshOAuthCredentials(const OAuthCredentials& credentials,
-                                                                     OAuthOptions options = {});
+                                                                     OAuthOptions requested = {});
 
 // Returns true when a credentials file was deleted and false when the user
 // was already logged out.
-std::expected<bool, std::string> logoutOAuth(const std::filesystem::path& path);
 std::expected<bool, std::string> logoutOAuth();
 
 // Copies the OAuth fields consumed by CodexApi into an existing config.

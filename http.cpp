@@ -69,20 +69,6 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-char lower(const char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
-
-bool equalsIgnoringCase(const std::string_view left, const std::string_view right) {
-    return std::ranges::equal(left, right, [](const char a, const char b) { return lower(a) == lower(b); });
-}
-
-std::string_view trim(std::string_view text) {
-    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
-    while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' || text.back() == '\n')) {
-        text.remove_suffix(1);
-    }
-    return text;
-}
-
 std::string errorText(const int error) { return std::generic_category().message(error); }
 
 // Parses the leading digits of `text` in base 10 or 16; nullopt when there is
@@ -94,8 +80,8 @@ std::optional<std::uint64_t> parseNumber(const std::string_view text, const unsi
         unsigned digit = 0;
         if (c >= '0' && c <= '9') {
             digit = static_cast<unsigned>(c - '0');
-        } else if (base == 16 && lower(c) >= 'a' && lower(c) <= 'f') {
-            digit = static_cast<unsigned>(lower(c) - 'a' + 10);
+        } else if (base == 16 && lowercase(c) >= 'a' && lowercase(c) <= 'f') {
+            digit = static_cast<unsigned>(lowercase(c) - 'a' + 10);
         } else {
             break;
         }
@@ -877,7 +863,7 @@ private:
     void noteFraming(const std::string_view header) {
         const std::size_t colon = header.find(':');
         if (colon == std::string_view::npos) return;
-        const std::string_view value = trim(header.substr(colon + 1));
+        const std::string_view value = trimLine(header.substr(colon + 1));
         if (equalsIgnoringCase(header.substr(0, colon), "Content-Length")) {
             content_length_ = parseNumber(value, 10);
         } else if (equalsIgnoringCase(header.substr(0, colon), "Transfer-Encoding")) {
@@ -886,7 +872,7 @@ private:
             // later Transfer-Encoding line adds codings after these.
             const std::size_t comma = value.rfind(',');
             std::string_view last = comma == std::string_view::npos ? value : value.substr(comma + 1);
-            last = trim(last.substr(0, last.find(';')));
+            last = trimLine(last.substr(0, last.find(';')));
             transfer_encoded_ = true;
             chunked_ = equalsIgnoringCase(last, "chunked");
         }

@@ -13,7 +13,10 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
+
+#include "io.h"
 
 namespace microcodex {
 
@@ -68,6 +71,12 @@ struct CompactionCheckpoint {
     std::string summary;
 };
 
+// Where one record sits in the conversation file, including its newline.
+struct RecordSpan {
+    std::uint64_t offset;
+    std::uint64_t length;
+};
+
 std::expected<std::filesystem::path, std::string> conversationDirectory();
 // The file of the saved conversation `id`, with or without ".jsonl".
 std::expected<std::filesystem::path, std::string> conversationPath(std::string_view id);
@@ -95,12 +104,6 @@ public:
                                                              const ConversationMetadata& metadata,
                                                              const ConversationFile& source);
 
-    ConversationFile(const ConversationFile&) = delete;
-    ConversationFile& operator=(const ConversationFile&) = delete;
-    ConversationFile(ConversationFile&& other) noexcept;
-    ConversationFile& operator=(ConversationFile&& other) noexcept;
-    ~ConversationFile();
-
     std::expected<ResumedConversation, std::string> resume();
 
     // `snapshot` is the workspace snapshot taken before the turn, or empty.
@@ -121,25 +124,21 @@ public:
                                                                                      std::size_t maximum_bytes) const;
 
     [[nodiscard]] const std::filesystem::path& path() const { return path_; }
-    [[nodiscard]] std::size_t turnCount() const { return turn_locations_.size(); }
+    [[nodiscard]] std::size_t turnCount() const { return turns_.size(); }
 
 private:
-    struct TurnLocation {
-        std::uint64_t number;
-        std::uint64_t offset;
-        std::uint64_t length;
-    };
-
-    ConversationFile(std::filesystem::path path, int descriptor, std::uint64_t file_size);
+    explicit ConversationFile(std::filesystem::path path) : path_(std::move(path)) {}
 
     std::expected<void, std::string> appendRecord(std::string_view record);
     std::expected<void, std::string> removeUnterminatedTail(std::uint64_t record_offset);
-    [[nodiscard]] std::expected<SavedTurn, std::string> readTurn(const TurnLocation& location) const;
+    [[nodiscard]] std::expected<SavedTurn, std::string> readTurn(RecordSpan span) const;
 
     std::filesystem::path path_;
-    int descriptor_ = -1;
+    // Open for appending, or no file when the conversation is read-only.
+    io::File output_;
     std::uint64_t file_size_ = 0;
-    std::vector<TurnLocation> turn_locations_;
+    // Where turn n is saved: turns_[n - 1].
+    std::vector<RecordSpan> turns_;
 };
 
 }  // namespace microcodex
