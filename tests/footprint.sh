@@ -97,6 +97,10 @@ measure_peak_rss() {
         printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"id_token":"test-id-token","access_token":"test-access-token","refresh_token":"test-refresh-token","account_id":"test-account"}}' \
             > "$dir/codex/auth.json" || return 1
         chmod 600 "$dir/codex/auth.json"
+        # Peak RSS depends on where the file lives and how it was written: a
+        # linked one can load 128 KiB more than a copy of it. So every run
+        # measures a new copy.
+        cp "$measured_binary" "$dir/microcodex" || return 1
 
         ruby "$mock_server" "$scenario" "$dir/port" "$dir" </dev/null >"$dir/mock.out" 2>"$dir/mock.err" &
         mock_pid=$!
@@ -115,7 +119,7 @@ measure_peak_rss() {
         (cd "$dir/project" &&
             HOME=$dir CODEX_HOME=$dir/codex SHELL=/bin/sh \
                 MICROCODEX_API_ENDPOINT=http://127.0.0.1:$(sed -n '1p' "$dir/port")/responses \
-                "$peak_rss" "$dir/peak" "$measured_binary" "$prompt") \
+                "$peak_rss" "$dir/peak" "$dir/microcodex" "$prompt") \
             </dev/null >"$dir/app.out" 2>"$dir/app.err"
         app_status=$?
         wait "$mock_pid"
@@ -150,16 +154,12 @@ build_base() {
         goal=build/microcodex
         built=$base_tree/build/microcodex
     fi
-    # A cached executable is copied to where the build would put it: peak RSS
-    # depends on where the measured file lives, so both commits run from the
-    # same kind of place.
     cached=
     if [ -n "${FOOTPRINT_BASE_CACHE:-}" ]; then
         toolchain=$({ uname -sm; zig version; cc --version; } 2>/dev/null | cksum | cut -d' ' -f1)
         cached=$FOOTPRINT_BASE_CACHE/$1-$toolchain/microcodex
         if [ -x "$cached" ]; then
-            mkdir -p "$(dirname "$built")" && cp "$cached" "$built" || return 1
-            printf '%s\n' "$built"
+            printf '%s\n' "$cached"
             return 0
         fi
     fi
