@@ -57,9 +57,10 @@ measures:
   Linux, `build/microcodex` on macOS, where releases ship the default build;
 - the peak resident memory of a session, for each scenario listed in the
   script, against the mock server. Each scenario runs three times and the
-  largest peak counts. `tests/peak-rss.c` measures it: the kernel counts the
-  memory of whatever starts a process in that process's peak, so a Ruby or
-  Python wrapper would add more memory than MicroCodex itself uses.
+  largest peak counts. `tests/peak-rss.c` measures it. On Linux it counts the
+  memory pages of every process in the session at each system call, because
+  the peak the kernel reports by itself can be off by 128 KiB, a fifth of what
+  a small session uses.
 
 The job fails when a number is over its budget. On a pull request it also
 builds the base commit and fails when a number grew by more than the allowed
@@ -73,7 +74,7 @@ The budgets and the growth limit are three variables at the top of
 |---|---|---|
 | `max_binary_bytes` | 1048576 (1 MiB) | The stripped executable. |
 | `max_peak_rss_kib` | 16384 (16 MiB) | The peak memory of a session against the mock server. A real session also sets up TLS, which adds about 0.2 MiB. |
-| `max_growth_percent` | 5 | The growth of each number over the base commit. Identical builds differ by about 0.5% in peak memory. |
+| `max_growth_percent` | 5 | The growth of each number over the base commit. Identical builds differ by about 1% in peak memory. |
 
 Changing one is a product decision: change it in the pull request that needs
 it, and explain why there. The numbers are measured on x86_64 Linux in the
