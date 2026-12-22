@@ -83,6 +83,14 @@ struct Channel {
     io::File child;
 };
 
+#ifndef __linux__
+// macOS cannot create a pipe that closes on exec, only change it afterwards. A
+// process forked in between by another thread would keep the pipe open, and
+// whoever reads it would wait for that process too. So this is held from the
+// creation of a pipe to the change, and during fork().
+std::mutex descriptor_mutex;
+#endif
+
 bool closesOnExec([[maybe_unused]] const int descriptor) {
 #ifdef __linux__
     return true;  // both ends are created that way
@@ -99,6 +107,7 @@ bool openOutput(Channel& channel) {
 #ifdef __linux__
     if (pipe2(ends.data(), O_CLOEXEC) != 0) return false;
 #else
+    const std::scoped_lock lock(descriptor_mutex);
     if (pipe(ends.data()) != 0) return false;
 #endif
     channel = {.ours = io::File::adopt(ends[0]), .child = io::File::adopt(ends[1])};
@@ -112,6 +121,7 @@ bool openInput(Channel& channel) {
 #ifdef __linux__
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends.data()) != 0) return false;
 #else
+    const std::scoped_lock lock(descriptor_mutex);
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, ends.data()) != 0) return false;
 #endif
     channel = {.ours = io::File::adopt(ends[1]), .child = io::File::adopt(ends[0])};
@@ -313,6 +323,9 @@ pid_t startProcess(std::vector<std::string> arguments, const ProcessSetup& setup
     // execvp() requires a null-terminated argument vector.
     argv.push_back(nullptr);
 
+#ifndef __linux__
+    const std::scoped_lock lock(descriptor_mutex);
+#endif
     const pid_t pid = fork();
     if (pid == 0) execChild(argv, setup);
     return pid;
