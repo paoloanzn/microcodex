@@ -60,8 +60,9 @@ measures:
   largest peak counts. `tests/peak-rss.c` measures it. On Linux it counts the
   memory pages of every process in the session at each system call, because
   the peak the kernel reports by itself can be off by 128 KiB, a fifth of what
-  a small session uses. Every run measures a new copy of the executable,
-  because a freshly linked file can load that much more than a copy of it.
+  a small session uses. Linux also loads up to 128 KiB more or less of
+  the same executable depending on how the file was written, so every run
+  measures a copy that was written one page at a time.
 
 The job fails when a number is over its budget. On a pull request it also
 builds the base commit and fails when a number grew by more than the allowed

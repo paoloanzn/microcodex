@@ -97,10 +97,12 @@ measure_peak_rss() {
         printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"id_token":"test-id-token","access_token":"test-access-token","refresh_token":"test-refresh-token","account_id":"test-account"}}' \
             > "$dir/codex/auth.json" || return 1
         chmod 600 "$dir/codex/auth.json"
-        # Peak RSS depends on where the file lives and how it was written: a
-        # linked one can load 128 KiB more than a copy of it. So every run
-        # measures a new copy.
-        cp "$measured_binary" "$dir/microcodex" || return 1
+        # Linux caches a file in blocks as large as the writes that made it, and
+        # maps whole blocks: the same executable can differ by 128 KiB between
+        # the linker, cp and cat. So every run measures a copy that was written
+        # one page at a time.
+        dd if="$measured_binary" of="$dir/microcodex" bs=4k 2>/dev/null &&
+            chmod +x "$dir/microcodex" || return 1
 
         ruby "$mock_server" "$scenario" "$dir/port" "$dir" </dev/null >"$dir/mock.out" 2>"$dir/mock.err" &
         mock_pid=$!
