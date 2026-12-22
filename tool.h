@@ -24,7 +24,7 @@ namespace microcodex {
 // growing one special field per tool.
 struct ToolResult {
     std::string output;
-    std::shared_ptr<const EditResult> edit;
+    std::shared_ptr<const EditResult> edit = nullptr;
 };
 
 // Parses the flat scalar argument objects used by the built-in file tools.

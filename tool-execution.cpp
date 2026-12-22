@@ -232,8 +232,8 @@ std::vector<CodexToolOutput> collectOutputs(const std::span<ToolTask> tasks, Too
 }
 
 // Keep the optional policy checks together, outside the tool worker loop.
-[[gnu::noinline]] void prepareCalls(const std::span<CodexToolCall> calls, Hooks& hooks, const HookTurn& turn,
-                                    const std::span<Completion> slots) {
+void prepareCalls(const std::span<CodexToolCall> calls, Hooks& hooks, const HookTurn& turn,
+                  const std::span<Completion> slots) {
     // Resolve each policy before starting any tool deadlines. Denials
     // occupy a normal result slot so call IDs always stay paired.
     for (std::size_t index = 0; index < calls.size(); ++index) {
@@ -247,8 +247,8 @@ std::vector<CodexToolOutput> collectOutputs(const std::span<ToolTask> tasks, Too
     }
 }
 
-[[gnu::noinline]] void finishCalls(const std::span<const CodexToolCall> calls, Hooks& hooks, const HookTurn& turn,
-                                   const std::span<const ToolTask> tasks, const std::span<CodexToolOutput> outputs) {
+void finishCalls(const std::span<const CodexToolCall> calls, Hooks& hooks, const HookTurn& turn,
+                 const std::span<const ToolTask> tasks, const std::span<CodexToolOutput> outputs) {
     // ToolFinished reports what happened on disk. PostToolUse can
     // independently withhold that result from the next model request.
     for (std::size_t index = 0; index < calls.size(); ++index) {
@@ -266,8 +266,7 @@ std::expected<std::vector<CodexToolOutput>, std::string> ToolBatch::run(const st
     auto* events = turn.events;
     const auto turn_id = turn.turn;
     const auto& stop_token = turn.token;
-    auto valid = validateToolCalls(calls, maximum_parallel_calls);
-    if (!valid) return std::unexpected(valid.error());
+    TRY_VOID(validateToolCalls(calls, maximum_parallel_calls));
 
     const auto progress = std::make_shared<ToolBatchProgress>();
     progress->slots.resize(calls.size());
@@ -281,8 +280,7 @@ std::expected<std::vector<CodexToolOutput>, std::string> ToolBatch::run(const st
                               .turn_id = std::string(turn_id),
                               .call_id = call.call_id,
                               .tool_name = call.name,
-                              .text = call.arguments,
-                              .edit = {}});
+                              .text = call.arguments});
             }
             if (progress->slots[index].finished) continue;
             const auto found = std::ranges::find_if(

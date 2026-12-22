@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "bash.h"
+#include "concat.h"
 #include "io.h"
 #include "size-policy.h"
 
@@ -39,13 +40,12 @@ std::expected<std::string, std::string> git(const std::initializer_list<std::str
                                             std::string variable, const std::stop_token stop_token) {
     std::vector<std::string> command{"git"};
     for (const std::string_view argument : arguments) command.emplace_back(argument);
-    auto result = runProgram(command, std::move(variable), stop_token);
-    if (!result) return std::unexpected(result.error());
-    if (result->error_code != 0) {
-        result->errors.resize(std::min(result->errors.find('\n'), result->errors.size()));
-        return std::unexpected(std::move(result->errors));
+    TRY(result, runProgram(command, std::move(variable), stop_token));
+    if (result.error_code != 0) {
+        result.errors.resize(std::min(result.errors.find('\n'), result.errors.size()));
+        return std::unexpected(std::move(result.errors));
     }
-    return std::move(result->output);
+    return std::move(result.output);
 }
 
 // Resolve the git directory after finding a .git entry in the work tree.
@@ -77,8 +77,7 @@ public:
 
     // Stages the whole work tree into this index and writes it as a tree.
     [[nodiscard]] std::expected<std::string, std::string> writeTree(const std::stop_token stop_token) const {
-        auto added = git({"add", "--all"}, variable(), stop_token);
-        if (!added) return std::unexpected(added.error());
+        TRY_VOID(git({"add", "--all"}, variable(), stop_token));
         auto tree = git({"write-tree"}, variable(), stop_token);
         if (tree && !tree->empty()) tree->pop_back();
         return tree;
@@ -113,10 +112,8 @@ std::expected<void, std::string> restoreWorkspaceSnapshot(const std::string_view
     // snapshot the way a checkout switches branches: only the differences are
     // written or deleted.
     const TemporaryIndex index(*git_directory);
-    auto current = index.writeTree({});
-    if (!current) return std::unexpected(current.error());
-    auto restored = git({"read-tree", "-m", "-u", *current, snapshot}, index.variable(), {});
-    if (!restored) return std::unexpected(restored.error());
+    TRY(current, index.writeTree({}));
+    TRY_VOID(git({"read-tree", "-m", "-u", current, snapshot}, index.variable(), {}));
     return {};
 }
 

@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "api.h"
+#include "concat.h"
 #include "conversation.h"
 
 namespace microcodex::detail {
@@ -88,13 +89,11 @@ private:
     [[nodiscard]] std::expected<void, std::string> run(const std::string& message, const Work work) {
         if (work == Work::Compaction) return api_.compactConversation();
         if (work == Work::ConversationList) {
-            auto recent = listConversations(true);
-            if (!recent) return std::unexpected(std::move(recent.error()));
-            conversations_ = std::move(*recent);
+            TRY(recent, listConversations(true));
+            conversations_ = std::move(recent);
             return {};
         }
-        auto response = api_.sendUserMessage(message);
-        if (!response) return std::unexpected(std::move(response.error()));
+        TRY_VOID(api_.sendUserMessage(message));
         return {};
     }
 

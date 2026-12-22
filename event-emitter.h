@@ -40,7 +40,7 @@ struct CodexEvent {
     std::string call_id;
     std::string tool_name;
     std::string text;
-    std::shared_ptr<const EditResult> edit;
+    std::shared_ptr<const EditResult> edit = nullptr;
     bool succeeded = true;
 };
 

@@ -44,7 +44,7 @@ std::string groupDigits(const std::size_t value) {
 CommandEffect effortCommand(const std::string_view arguments, const CommandSnapshot& snapshot) {
     if (arguments.empty()) {
         const std::string_view current = snapshot.agent ? snapshot.agent->reasoning_effort : std::string_view{};
-        OpenPicker picker{.title = "Reasoning effort", .options = {}, .selected = 0};
+        OpenPicker picker{.title = "Reasoning effort"};
         for (const std::string_view level : reasoningEffortValues()) {
             if (level == current) picker.selected = picker.options.size();
             picker.options.push_back({
@@ -58,8 +58,7 @@ CommandEffect effortCommand(const std::string_view arguments, const CommandSnaps
     auto valid = validateReasoningEffort(arguments, "/effort");
     if (!valid) return ShowError{valid.error()};
     return UpdateApi{[level = std::string(arguments)](CodexApi& api) -> std::expected<std::string, std::string> {
-        auto changed = api.setReasoningEffort(level);
-        if (!changed) return std::unexpected(changed.error());
+        TRY_VOID(api.setReasoningEffort(level));
         return "Reasoning effort set to " + level;
     }};
 }
@@ -73,7 +72,7 @@ CommandEffect modelCommand(const std::string_view arguments, const CommandSnapsh
             "could not be read at startup"};
     }
     if (arguments.empty()) {
-        OpenPicker picker{.title = "Model", .options = {}, .selected = 0};
+        OpenPicker picker{.title = "Model"};
         for (const std::string& model : agent.models) {
             if (model == agent.model) picker.selected = picker.options.size();
             picker.options.push_back({
@@ -93,8 +92,7 @@ CommandEffect modelCommand(const std::string_view arguments, const CommandSnapsh
         return ShowError{concat({"/model: unsupported model '", arguments, "' (expected one of: ", list, ")"})};
     }
     return UpdateApi{[model = std::string(arguments)](CodexApi& api) -> std::expected<std::string, std::string> {
-        auto changed = api.setModel(model);
-        if (!changed) return std::unexpected(changed.error());
+        TRY_VOID(api.setModel(model));
         std::string text = "Model set to " + model;
         auto status = api.status();
         if (status && status->compaction_pending) {
@@ -142,7 +140,7 @@ CommandEffect psCommand(const std::string_view arguments, const CommandSnapshot&
     constexpr std::string_view stop = "stop ";
     if (arguments.empty()) {
         if (snapshot.background.empty()) return ShowNotice{"No background command is running"};
-        OpenPicker picker{.title = "Stop a background command", .options = {}, .selected = 0};
+        OpenPicker picker{.title = "Stop a background command"};
         for (const BackgroundCommand& command : snapshot.background) {
             const std::string pid = std::to_string(command.pid);
             picker.options.push_back({
@@ -258,8 +256,7 @@ std::expected<SlashCommandRegistry, std::string> makeBuiltinSlashCommands() {
     for (const auto& command : commands) {
         // Preserve the original completions and prompt handling when no hooks exist.
         if (command.run == hooksCommand && !Hooks{}.configured()) continue;
-        auto added = registry.add(std::make_shared<BuiltinCommand>(command));
-        if (!added) return std::unexpected(added.error());
+        TRY_VOID(registry.add(std::make_shared<BuiltinCommand>(command)));
     }
     return registry;
 }

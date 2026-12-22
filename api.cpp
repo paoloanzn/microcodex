@@ -85,7 +85,6 @@ std::string makeUuid() {
     bytes[6] = static_cast<unsigned char>((bytes[6] & 0x0f) | 0x40);
     bytes[8] = static_cast<unsigned char>((bytes[8] & 0x3f) | 0x80);
 
-    constexpr std::string_view hex = "0123456789abcdef";
     std::string uuid;
     uuid.reserve(36);
     std::size_t index = 0;
@@ -93,8 +92,8 @@ std::string makeUuid() {
         if (index == 4 || index == 6 || index == 8 || index == 10) {
             uuid += '-';
         }
-        uuid += hex[byte >> 4];
-        uuid += hex[byte & 0x0f];
+        uuid += hex_digits[byte >> 4];
+        uuid += hex_digits[byte & 0x0f];
         ++index;
     }
     return uuid;
