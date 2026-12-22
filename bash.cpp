@@ -590,7 +590,7 @@ bool restrictedVariable(const std::string_view variable) {
         "OPENAI_WORKLOAD_IDENTITY_CONTEXT",
     });
     const auto key = variable.substr(0, variable.find('='));
-    return std::ranges::contains(restricted, key);
+    return std::ranges::find(restricted, key) != restricted.end();
 }
 
 // The environment of a program: `variable`, unless it is null, and then ours.

@@ -247,7 +247,7 @@ std::string reasoningEffortList() {
 }
 
 std::expected<void, std::string> validateReasoningEffort(const std::string_view effort, const std::string_view source) {
-    if (std::ranges::contains(reasoning_effort_values, effort)) return {};
+    if (std::ranges::find(reasoning_effort_values, effort) != reasoning_effort_values.end()) return {};
     const bool missing = effort.empty();
     return std::unexpected(concat({source, missing ? " requires an effort value" : ": unsupported reasoning effort '",
                                    effort, missing ? "" : "'", " (expected one of: ", reasoningEffortList(), ")"}));
