@@ -157,6 +157,9 @@ PTY.spawn("microcodex") do |reader, writer, pid|
   shows.call("No background command is running")
   type.call("Start them\r")
   shows.call("All started")
+  # Only changed cells are redrawn, so a count that grew one by one is never
+  # whole in the output. Ctrl-L draws every cell again.
+  writer.write("\x0c")
   shows.call("3 running")
   # The end of a command must not start a turn under an open picker.
   type.call("/ps\r")
