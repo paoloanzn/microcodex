@@ -202,7 +202,7 @@ run_with_mock() {
     done
 
     endpoint=http://$(sed -n '2p' "$port_file"):$(sed -n '1p' "$port_file")/responses
-    MICROCODEX_API_ENDPOINT=$endpoint "$@"
+    MICROCODEX_API_ENDPOINT=$endpoint MICROCODEX_OAUTH_ISSUER=${endpoint%/responses} "$@"
     app_status=$?
     wait "$active_mock_pid"
     server_status=$?

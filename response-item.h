@@ -31,6 +31,8 @@ std::string userMessageItem(std::string_view message);
 std::string assistantMessageItem(std::string_view message);
 // The message that stands for compacted turns.
 std::string summaryItem(std::string_view summary);
+// The message that ends an interrupted turn.
+std::string turnAbortedItem(std::string_view reason);
 std::string toolOutputItem(const CodexToolOutput& output);
 
 std::expected<std::string, std::string> responseItemType(std::string_view item);

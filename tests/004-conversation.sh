@@ -147,3 +147,36 @@ STDOUT
 There is no conversation to continue in this directory
 STDERR
 case_cwd=$previous_case_cwd
+
+# A turn that is killed keeps what it did up to its last request.
+crash_home=$TEST_WORKDIR/crash-home
+crash_project=$TEST_WORKDIR/crash-project
+write_test_credentials "$crash_home" || exit 1
+mkdir -p "$crash_project" || exit 1
+# shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
+case_cwd=$crash_project expect_process "T4.14: --continue resumes a first turn that was killed" 0 \
+    run_with_mock crash env CODEX_HOME="$crash_home" PATH="$TEST_BIN_DIR:$PATH" sh -c '
+        microcodex Create the requested file 2>/dev/null &
+        while [ ! -e "$0/crash-ready" ] && kill -0 $!; do sleep 0.02; done
+        ls "$CODEX_HOME"/conversations/*.turn | wc -l | tr -d " "
+        microcodex --continue 2>&1
+        kill -9 $!
+        wait $! 2>/dev/null
+        microcodex --continue Go on
+        ls "$CODEX_HOME"/conversations | wc -l | tr -d " "' "$TEST_WORKDIR/mock-$((tests_run + 2))" <<'STDOUT' 3<<'STDERR'
+1
+There is no conversation to continue in this directory
+Resumed
+1
+STDOUT
+STDERR
+
+# shellcheck disable=SC2016 # Ruby evaluates the JSONL records.
+expect_process "T4.15: the killed turn is saved as an interrupted one" 0 \
+    "$RUBY" -rjson -e 'turns = ARGF.each_line.map { |line| JSON.parse(line) }.select { |r| r["type"] == "turn" }
+        puts turns.map { |turn| [turn["number"], *turn["items"].map { |i| i["role"] || i["type"] }].join(" ") }' \
+        "$crash_home"/conversations/*.jsonl <<'STDOUT' 3<<'STDERR'
+1 user function_call function_call_output user
+2 user assistant
+STDOUT
+STDERR

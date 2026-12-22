@@ -203,3 +203,12 @@ expect_process "T3.12: a turn hears that a background command ended, and the ses
 It failed
 STDOUT
 STDERR
+
+unfinished_home=$TEST_WORKDIR/unfinished-home
+write_test_credentials "$unfinished_home" || exit 1
+expect_process "T3.13: a response that does not end the turn is followed by another request" 0 \
+    run_with_mock unfinished env CODEX_HOME="$unfinished_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex --model test-model Work in two steps <<'STDOUT' 3<<'STDERR'
+Still working. Done.
+STDOUT
+STDERR

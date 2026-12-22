@@ -97,10 +97,10 @@ std::expected<std::optional<OAuthCredentials>, std::string> loadOAuthCredentials
 // Saves the Codex-compatible auth.json atomically with owner-only permissions.
 std::expected<void, std::string> saveOAuthCredentials(const OAuthCredentials& credentials);
 
-// Uses the stored refresh token to obtain a new access token. OpenAI may
-// rotate either of the other tokens; absent values retain their old value.
-std::expected<OAuthCredentials, std::string> refreshOAuthCredentials(const OAuthCredentials& credentials,
-                                                                     OAuthOptions requested = {});
+// Replaces an access token the server refused, in `config` and in auth.json.
+// Processes that share the file take turns, so only the first one asks OpenAI
+// for a new token and the others read it from the file.
+std::expected<void, std::string> renewAccessToken(CodexApiConfig& config);
 
 // Returns true when a credentials file was deleted and false when the user
 // was already logged out.

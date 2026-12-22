@@ -41,9 +41,9 @@ struct CodexApiConfig {
     std::string account_id;
     std::string model;
     std::string instructions;
-    // The global AGENTS.md text. When set, every sampling request starts its
+    // The text of the AGENTS.md files. When set, every sampling request starts its
     // input with it as a user message. It is never added to the history or
-    // saved, so a resumed conversation always uses the current file.
+    // saved, so a resumed conversation always uses the current files.
     std::string user_instructions;
     // User-facing thinking effort, one of reasoningEffortValues(). It is
     // sent as "reasoning": {"effort": ...}, except that "persistent" is sent
@@ -111,6 +111,8 @@ struct CodexApiResponse {
     // All tool calls executed across the sampling rounds of this turn.
     std::vector<CodexToolCall> tool_calls;
     std::size_t input_tokens = 0;
+    // The server ended the response but not the turn: it wants another request.
+    bool unfinished = false;
 };
 
 // A synchronous, stateful Codex conversation. sendUserMessage() owns the
@@ -222,20 +224,21 @@ private:
     bool useModel(std::string_view model);
     std::expected<CodexApiResponse, std::string> requestWithToolExecution(std::stop_token stop_token,
                                                                           std::string_view turn_id,
-                                                                          std::size_t& turn_start);
+                                                                          std::size_t& turn_start,
+                                                                          std::string_view snapshot);
     std::expected<CodexApiResponse, std::string> request(std::stop_token stop_token, std::string_view turn_id);
     // `received` is what the model sent, also when the request fails after part of it.
     std::expected<void, std::string> performRequest(const std::string& request_body, std::stop_token stop_token,
                                                     std::string_view turn_id, bool emit_events,
-                                                    ModelResponse& received) const;
+                                                    ModelResponse& received);
     std::expected<std::string, std::string> requestSummary(std::span<const std::string> items,
                                                            std::stop_token stop_token);
     std::expected<void, std::string> compactContext(std::stop_token stop_token, std::size_t& protected_start,
                                                     bool force);
-    // The input is leading_item, then items, then final_item; empty ones are skipped.
+    // The input is the user instructions, then items. A summary request adds
+    // final_item and forbids tool calls, but is otherwise the same, so the
+    // server can reuse the prompt it cached for the conversation.
     std::expected<std::string, std::string> buildRequestBody(std::span<const std::string> items,
-                                                             std::string_view instructions, bool include_tools,
-                                                             std::string_view leading_item,
                                                              std::string_view final_item = {}) const;
     // The size of the history and the user instructions message.
     [[nodiscard]] ContextUsage contextUsage() const;

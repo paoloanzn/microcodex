@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -943,38 +944,50 @@ std::expected<void, std::string> saveOAuthCredentials(const OAuthCredentials& cr
     return writeFileAtomically(path, contents);
 }
 
-std::expected<OAuthCredentials, std::string> refreshOAuthCredentials(const OAuthCredentials& credentials,
-                                                                     OAuthOptions requested) {
-    TRY_VOID(validateCredentials(credentials));
-    TRY(options, prepareOptions(std::move(requested)));
-    TRY(response,
-        send(options, {.path = "/oauth/token",
-                       .content_type = json_content,
-                       .body = json::object(R"({"client_id":$,"grant_type":"refresh_token","refresh_token":$})",
-                                            options.client_id, credentials.refresh_token)}));
-    if (!response.succeeded()) return std::unexpected(tokenEndpointError(response));
+std::expected<void, std::string> renewAccessToken(CodexApiConfig& config) {
+    TRY(path, credentialsPath());
+    // The lock file Codex uses for the same purpose. It is never deleted.
+    const io::File lock(path.string().replace(path.native().size() - 4, 4, "lock"), O_RDWR | O_CREAT, 0600);
+    if (!lock || ::flock(lock.get(), LOCK_EX) != 0) return std::unexpected(io::systemError("Could not lock auth.json"));
 
-    auto access_token = json::stringAt(response.body, {"access_token"});
-    if (!access_token || access_token->empty()) {
-        return std::unexpected("OAuth refresh response has no access token");
+    // Edit the file's text, so that everything else in it stays as it is.
+    std::string contents = io::readAll(path.string()).value_or("");
+    // Never send this conversation to an account the user switched to.
+    const auto saved = [&contents](const std::string_view key) {
+        return json::stringAt(contents, {"tokens", key}).value_or("");
+    };
+    if (saved("account_id") != config.account_id) return std::unexpected("auth.json has another account");
+    if (saved("access_token") == config.access_token) {
+        OAuthOptions options;
+        // For the test suite, like MICROCODEX_API_ENDPOINT.
+        if (const auto issuer = io::environmentValue("MICROCODEX_OAUTH_ISSUER"); !issuer.empty()) {
+            options.issuer = issuer;
+        }
+        // Not interruptible: OpenAI may already have replaced the refresh
+        // token, and a lost answer would end the login.
+        TRY(response,
+            send(options, {.path = "/oauth/token",
+                           .content_type = json_content,
+                           .body = json::object(R"({"client_id":$,"grant_type":"refresh_token","refresh_token":$})",
+                                                options.client_id, saved("refresh_token"))}));
+        if (!response.succeeded()) return std::unexpected(tokenEndpointError(response));
+        // `value` is a JSON string, as is what it replaces.
+        const auto replace = [&contents](const std::optional<std::string_view> old, const std::string_view value) {
+            const std::string_view all = contents;
+            if (!old || !value.starts_with('"') || value.size() == 2) return;
+            const auto start = static_cast<std::size_t>(old->data() - all.data());
+            contents.replace(start, old->size(), value);
+        };
+        // OpenAI can replace any subset of the tokens; the others are missing, null or empty.
+        for (const std::string_view key : {"access_token", "id_token", "refresh_token"}) {
+            replace(json::valueAt(contents, {"tokens", key}), json::valueAt(response.body, {key}).value_or(""));
+        }
+        replace(json::valueAt(contents, {"last_refresh"}), concat({"\"", utcTimestamp(), "\""}));
+        if (saved("access_token") == config.access_token) return std::unexpected("OpenAI sent no new access token");
+        TRY_VOID(writeFileAtomically(path, contents));
     }
-    const auto id_token = optionalStringOrNull(response.body, "id_token");
-    const auto refresh_token = optionalStringOrNull(response.body, "refresh_token");
-    if (!id_token || !refresh_token) return std::unexpected("OAuth refresh response contains an invalid token");
-
-    // OpenAI can rotate any subset of the tokens. Start from the old set and
-    // replace only non-null, non-empty values returned by the server.
-    OAuthCredentials refreshed = credentials;
-    refreshed.access_token = std::move(*access_token);
-    if (std::string rotated = id_token->value_or(std::string{}); !rotated.empty()) {
-        TRY(account_id, accountIdFromIdToken(rotated));
-        refreshed.id_token = std::move(rotated);
-        refreshed.account_id = std::move(account_id);
-    }
-    if (std::string rotated = refresh_token->value_or(std::string{}); !rotated.empty()) {
-        refreshed.refresh_token = std::move(rotated);
-    }
-    return refreshed;
+    config.access_token = saved("access_token");
+    return {};
 }
 
 // unlink() removes only a file or symlink; unlike filesystem::remove it will

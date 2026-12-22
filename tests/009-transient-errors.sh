@@ -98,3 +98,12 @@ expect_process "T9.10: recovery saves one clean turn with a single tool call and
         "$retry_home"/conversations/*.jsonl <<'STDOUT' 3<<'STDERR'
 STDOUT
 STDERR
+
+limit_home=$TEST_WORKDIR/limit-home
+write_test_credentials "$limit_home" || exit 1
+expect_process "T9.11: rate limits are waited out, for as long as the server asks" 0 \
+    run_with_mock rate-limit env CODEX_HOME="$limit_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex --model test-model Wait for the limit <<'STDOUT' 3<<'STDERR'
+Allowed again
+STDOUT
+STDERR

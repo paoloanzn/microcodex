@@ -110,6 +110,15 @@ public:
     std::expected<void, std::string> appendTurn(std::uint64_t number, std::string_view id,
                                                 std::span<const std::string> items, std::string_view snapshot = {});
 
+    // Saves the running turn's items so far beside the conversation file, in
+    // "<file>.turn", so that a crash does not lose them: the next writable
+    // resume() saves them as an interrupted turn. `items` is the whole turn,
+    // of which only the new items are written. Like a snapshot, a failed copy
+    // never fails the turn. appendTurn() and dropRunningTurn() delete the copy.
+    void keepRunningTurn(std::uint64_t number, std::string_view id, std::span<const std::string> items,
+                         std::string_view snapshot);
+    void dropRunningTurn();
+
     std::expected<void, std::string> appendCheckpoint(const CompactionCheckpoint& checkpoint);
 
     // Records that only turns 1..to_turn remain. Later turns stay in the
@@ -130,6 +139,7 @@ private:
     explicit ConversationFile(std::filesystem::path path) : path_(std::move(path)) {}
 
     std::expected<void, std::string> appendRecord(std::string_view record);
+    std::expected<void, std::string> recoverRunningTurn();
     std::expected<void, std::string> removeUnterminatedTail(std::uint64_t record_offset);
     [[nodiscard]] std::expected<SavedTurn, std::string> readTurn(RecordSpan span) const;
 
@@ -137,6 +147,10 @@ private:
     // Open for appending, or no file when the conversation is read-only.
     io::File output_;
     std::uint64_t file_size_ = 0;
+    // The copy of the running turn and how many items it has. The file is
+    // locked, which tells other processes that the turn is still running.
+    io::File running_turn_;
+    std::size_t kept_items_ = 0;
     // Where turn n is saved: turns_[n - 1].
     std::vector<RecordSpan> turns_;
 };

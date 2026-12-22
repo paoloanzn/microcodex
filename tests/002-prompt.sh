@@ -171,3 +171,67 @@ STDERR
     expect_process "T2.21: the resolver fallback starts after one second of stalled setup" 0 \
         "$dns_stall" fallback </dev/null 3</dev/null
 fi
+
+# The project's AGENTS.md files: from the root of the repository down to the
+# working directory, after the global one. A file outside it is not read.
+project_home=$TEST_WORKDIR/project-home
+write_test_credentials "$project_home" || exit 1
+printf 'Global rule.\n' > "$project_home/AGENTS.md" || exit 1
+mkdir -p "$TEST_WORKDIR/outside/repository/.git" "$TEST_WORKDIR/outside/repository/a/b" || exit 1
+printf 'Outside.\n' > "$TEST_WORKDIR/outside/AGENTS.md" || exit 1
+printf 'Root rule.\n' > "$TEST_WORKDIR/outside/repository/AGENTS.md" || exit 1
+printf 'Nested rule.\n' > "$TEST_WORKDIR/outside/repository/a/b/AGENTS.md" || exit 1
+printf 'Nested override.\n' > "$TEST_WORKDIR/outside/repository/a/b/AGENTS.override.md" || exit 1
+case_cwd=$TEST_WORKDIR/outside/repository/a/b expect_process \
+    "T2.22: the project's AGENTS.md files follow the global one" 0 \
+    run_with_mock agents-md-project env CODEX_HOME="$project_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex Follow the project <<'STDOUT' 3<<'STDERR'
+Instructions received
+STDOUT
+STDERR
+
+login_home=$TEST_WORKDIR/login-home
+write_test_credentials "$login_home" || exit 1
+# A field of a newer Codex, which a renewal must keep.
+sed 's/^{$/{ "future": {"kept": true}, "last_refresh": "2020-01-01T00:00:00Z",/' "$login_home/auth.json" > "$login_home/new" &&
+    cat "$login_home/new" > "$login_home/auth.json" || exit 1
+
+expect_process "T2.23: an expired login is renewed at startup and during a turn" 0 \
+    run_with_mock login-renewal env CODEX_HOME="$login_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex --model test-model Renew the login <<'STDOUT' 3<<'STDERR'
+Renewed
+STDOUT
+STDERR
+
+# shellcheck disable=SC2016 # Ruby evaluates the credentials file.
+expect_process "T2.24: a renewal replaces only the tokens and the date in auth.json" 0 \
+    "$RUBY" -rjson -e 'login = JSON.parse(File.read(ARGV[0]))
+        abort login.to_s unless login.delete("last_refresh") > "2026"
+        abort login.to_s unless File.stat(ARGV[0]).mode & 0o777 == 0o600
+        abort login.to_s unless login == {"future" => {"kept" => true}, "auth_mode" => "chatgpt", "tokens" => {
+          "id_token" => "test-id-token", "access_token" => "third", "refresh_token" => "second-refresh",
+          "account_id" => "test-account"}}' "$login_home/auth.json" <<'STDOUT' 3<<'STDERR'
+STDOUT
+STDERR
+
+shared_home=$TEST_WORKDIR/shared-home
+write_test_credentials "$shared_home" || exit 1
+# shellcheck disable=SC2016 # The inner sh -c expands CODEX_HOME.
+expect_process "T2.25: two processes with one expired login renew it once" 0 \
+    run_with_mock login-shared env CODEX_HOME="$shared_home" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -c 'microcodex --model test-model One > "$CODEX_HOME/one" & microcodex --model test-model Two; wait
+            cat "$CODEX_HOME/one"' <<'STDOUT' 3<<'STDERR'
+Renewed
+Renewed
+STDOUT
+STDERR
+
+ended_home=$TEST_WORKDIR/ended-home
+write_test_credentials "$ended_home" || exit 1
+expect_process "T2.26: a login that cannot be renewed says why" 1 \
+    run_with_mock login-ended env CODEX_HOME="$ended_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex --model test-model Renew the login <<'STDOUT' 3<<'STDERR'
+STDOUT
+Warning: Models API returned HTTP 401: token expired. Using built-in context limits.
+Agent failed: Codex API returned HTTP 401: token expired. Could not renew the login: OAuth token endpoint returned HTTP 400: Log in again
+STDERR

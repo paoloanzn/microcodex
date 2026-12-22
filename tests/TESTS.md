@@ -54,14 +54,19 @@ execution, transcript replay, and final output together.
 socket before sending headers or partway through a declared response body,
 and can return HTTP 503 on selected attempts. The tests check the retry
 delays, compare the requests sent after a tool call, and verify that recovery
-leaves one clean saved turn.
+leaves one clean saved turn. A rate limit is waited out for as long as the
+server asks.
+Login scenarios make the mock server refuse the saved token and play the login
+server too, through `MICROCODEX_OAUTH_ISSUER`. They check that the login is
+renewed at startup and during a turn, that two processes renew it once between
+them, and that nothing else in `auth.json` changes.
 The tool cases also verify that bash sees exports loaded from the user's shell
 startup file. PTY-driven interruption cases exercise the real termbox UI and
 prove that both partial assistant output and interrupted function calls are
 replayed when the user sends `continue`.
 Conversation scenarios also cover durable JSONL turns, listing and walking
 saved history, exact replay after resume, which conversation `--continue`
-picks, compaction checkpoints, and the
+picks, a turn whose process is killed, compaction checkpoints, and the
 invariant that compaction never removes the durable transcript.
 Workspace snapshot scenarios drive `/rewind` and `/fork` through the real UI
 in a scratch git repository: a rewind that restores a file the edit tool
@@ -82,10 +87,10 @@ a follow-up that resumes the sub-agent. Another case sends `SIGTERM` to a
 headless parent while its sub-agent runs a command, and checks that the
 command is gone when the parent exits.
 
-The production endpoint is unchanged by default. The runner sets
-`MICROCODEX_API_ENDPOINT` only for child processes that use fake credentials.
-Do not point that variable at an untrusted server while using real credentials:
-the configured endpoint receives the bearer token.
+The production servers are unchanged by default. The runner sets
+`MICROCODEX_API_ENDPOINT` and `MICROCODEX_OAUTH_ISSUER` only for child
+processes that use fake credentials. Do not point them at an untrusted server
+while using real credentials: it receives the access or refresh token.
 
 ## Writing a case
 
