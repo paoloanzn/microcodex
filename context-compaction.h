@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -24,6 +25,9 @@ struct CompactionConfig {
 struct ContextUsage {
     std::size_t reported_input_tokens;
     std::size_t estimated_tokens;
+
+    // The larger one, which compaction compares with its threshold.
+    [[nodiscard]] std::size_t tokens() const { return std::max(reported_input_tokens, estimated_tokens); }
 };
 
 struct ContextView {

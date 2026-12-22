@@ -36,9 +36,9 @@
 
 MICROCODEX_SIZE_BEGIN
 
-namespace {
+namespace microcodex {
 
-using microcodex::ToolArguments;
+namespace {
 
 // Set in the environment of every sub-agent the agent tool starts.
 constexpr std::string_view sub_agent_variable = "MICROCODEX_SUB_AGENT";
@@ -48,7 +48,7 @@ constexpr std::string_view conversation_line_prefix = "[conversation ";
 
 // The session whose model and effort new sub-agents start on. A process runs
 // one CodexApi, connected before its first turn starts any tool thread.
-const microcodex::CodexApi* parent_session = nullptr;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+const CodexApi* parent_session = nullptr;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
 // The running executable, so a sub-agent is the same build as its parent and
 // skips the installed launcher.
@@ -79,7 +79,7 @@ struct AgentRequest {
 std::expected<std::vector<std::string>, std::string> agentCommand(AgentRequest request) {
     auto& [task, agent_id, model, effort] = request;
     if (task.empty()) return std::unexpected("task must not be empty");
-    if (!effort.empty()) TRY_VOID(microcodex::validateReasoningEffort(effort, "effort"));
+    if (!effort.empty()) TRY_VOID(validateReasoningEffort(effort, "effort"));
     // A new sub-agent starts on the parent's model; a follow-up keeps its
     // own unless the call names one.
     if (parent_session != nullptr) {
@@ -113,8 +113,6 @@ std::optional<std::string> takeConversationId(std::string& stderr_text) {
 }
 
 }  // namespace
-
-namespace microcodex {
 
 namespace builtin {
 namespace {

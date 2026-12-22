@@ -45,11 +45,10 @@
 
 MICROCODEX_SIZE_BEGIN
 
+namespace microcodex {
+
 namespace {
 
-using microcodex::concat;
-namespace io = microcodex::io;
-namespace json = microcodex::json;
 using Clock = std::chrono::steady_clock;
 
 constexpr std::size_t maximum_http_header_size = std::size_t{32} * 1024;
@@ -59,7 +58,7 @@ bool containsNewline(const std::string_view value) { return value.find_first_of(
 
 // JWTs use the URL-safe Base64 alphabet, usually without '=' padding.
 std::expected<std::string, std::string> base64UrlDecode(std::string_view encoded) {
-    encoded = microcodex::trimEnd(encoded, "=");
+    encoded = trimEnd(encoded, "=");
     if (encoded.size() % 4 == 1) return std::unexpected("Invalid base64url length");
 
     std::string decoded;
@@ -67,7 +66,7 @@ std::expected<std::string, std::string> base64UrlDecode(std::string_view encoded
     std::uint32_t accumulator = 0;
     unsigned available_bits = 0;
     for (const char character : encoded) {
-        const std::size_t digit = microcodex::base64_url.alphabet.find(character);
+        const std::size_t digit = base64_url.alphabet.find(character);
         if (digit == std::string_view::npos) return std::unexpected("Invalid base64url character");
         accumulator = (accumulator << 6U) | static_cast<std::uint32_t>(digit);
         available_bits += 6;
@@ -93,7 +92,7 @@ std::string randomBase64Url(const std::size_t byte_count) {
         if (::getentropy(&bytes[done], chunk) != 0) std::abort();  // no safe fallback for a PKCE secret
         done += chunk;
     }
-    return microcodex::base64Encode(bytes, microcodex::base64_url);
+    return base64Encode(bytes, base64_url);
 }
 
 // RFC 7636 defines an S256 challenge as BASE64URL(SHA256(verifier)).
@@ -103,7 +102,7 @@ std::string sha256Base64Url(const std::string_view value) {
     br_sha256_init(&context);
     br_sha256_update(&context, value.data(), value.size());
     br_sha256_out(&context, digest.data());
-    return microcodex::base64Encode({digest.data(), digest.size()}, microcodex::base64_url);
+    return base64Encode({digest.data(), digest.size()}, base64_url);
 }
 
 // OAuth query strings and form bodies both need RFC 3986 percent encoding.
@@ -143,8 +142,8 @@ std::expected<std::string, std::string> percentDecode(const std::string_view enc
         if (encoded.size() - position < 3) {
             return std::unexpected("Incomplete percent escape in OAuth callback");
         }
-        const int high = microcodex::hexDigit(encoded[position + 1]);
-        const int low = microcodex::hexDigit(encoded[position + 2]);
+        const int high = hexDigit(encoded[position + 1]);
+        const int low = hexDigit(encoded[position + 2]);
         if (high < 0 || low < 0) {
             return std::unexpected("Invalid percent escape in OAuth callback");
         }
@@ -393,8 +392,7 @@ struct Post {
 };
 
 // Sends one request to the issuer. A response with any status is a success.
-std::expected<microcodex::HttpResponse, std::string> send(const microcodex::OAuthOptions& options,
-                                                          const Post& request) {
+std::expected<HttpResponse, std::string> send(const OAuthOptions& options, const Post& request) {
     // Enforces the size cap with its own message; the transport keeps a
     // bounded copy of the body for the caller.
     const auto check_size = [](const std::string_view data, void* user_data) -> std::expected<void, std::string> {
@@ -406,9 +404,9 @@ std::expected<microcodex::HttpResponse, std::string> send(const microcodex::OAut
     const std::string url = concat({options.issuer, request.path});
     const std::array headers{std::string(request.content_type)};
     std::size_t received = 0;
-    auto response = microcodex::performHttpRequest(
+    auto response = performHttpRequest(
         {
-            .method = microcodex::HttpMethod::Post,
+            .method = HttpMethod::Post,
             .url = url,
             .headers = headers,
             .body = request.body,
@@ -425,7 +423,7 @@ std::expected<microcodex::HttpResponse, std::string> send(const microcodex::OAut
 
 // Extract only the documented error fields. Never echo a successful token
 // response or arbitrary body because those may contain credentials.
-std::string tokenEndpointError(const microcodex::HttpResponse& response) {
+std::string tokenEndpointError(const HttpResponse& response) {
     std::string message = "OAuth token endpoint returned HTTP " + std::to_string(response.status);
     std::optional<std::string> reason = json::stringAt(response.body, {"error_description"});
     if (!reason) reason = json::stringAt(response.body, {"error"});
@@ -446,17 +444,17 @@ std::expected<std::optional<std::string>, std::string> optionalStringOrNull(cons
 
 // The three tokens of a new login or a credentials file, without the account
 // ID. Nothing when one of them is missing.
-std::optional<microcodex::OAuthCredentials> readTokens(const std::string_view object) {
+std::optional<OAuthCredentials> readTokens(const std::string_view object) {
     json::Reader reader(object);
-    microcodex::OAuthCredentials tokens{.access_token = reader.string("access_token"),
-                                        .account_id = {},
-                                        .id_token = reader.string("id_token"),
-                                        .refresh_token = reader.string("refresh_token")};
+    OAuthCredentials tokens{.access_token = reader.string("access_token"),
+                            .account_id = {},
+                            .id_token = reader.string("id_token"),
+                            .refresh_token = reader.string("refresh_token")};
     if (reader.failed()) return std::nullopt;
     return tokens;
 }
 
-bool hasEveryToken(const microcodex::OAuthCredentials& credentials) {
+bool hasEveryToken(const OAuthCredentials& credentials) {
     return !credentials.access_token.empty() && !credentials.id_token.empty() && !credentials.refresh_token.empty();
 }
 
@@ -486,16 +484,17 @@ std::expected<std::string, std::string> accountIdFromIdToken(const std::string_v
 // Complete RFC 7636: the short-lived browser code is useless without the
 // verifier kept inside OAuthLogin. The exact redirect URI must match the one
 // sent to /oauth/authorize, including the callback port.
-std::expected<microcodex::OAuthCredentials, std::string> exchangeAuthorizationCode(
-    const microcodex::OAuthOptions& options, const std::string_view redirect_uri, const std::string_view code_verifier,
-    const std::string_view code) {
+std::expected<OAuthCredentials, std::string> exchangeAuthorizationCode(const OAuthOptions& options,
+                                                                       const std::string_view redirect_uri,
+                                                                       const std::string_view code_verifier,
+                                                                       const std::string_view code) {
     const std::string form = concat(
         {"grant_type=authorization_code&code=", percentEncode(code), "&redirect_uri=", percentEncode(redirect_uri),
          "&client_id=", percentEncode(options.client_id), "&code_verifier=", percentEncode(code_verifier)});
     TRY(response, send(options, {.path = "/oauth/token", .content_type = form_content, .body = form}));
     if (!response.succeeded()) return std::unexpected(tokenEndpointError(response));
 
-    std::optional<microcodex::OAuthCredentials> credentials = readTokens(response.body);
+    std::optional<OAuthCredentials> credentials = readTokens(response.body);
     if (!credentials) return std::unexpected("OAuth token endpoint returned an incomplete token set");
     if (!hasEveryToken(*credentials)) return std::unexpected("OAuth token endpoint returned an empty token");
     TRY(account_id, accountIdFromIdToken(credentials->id_token));
@@ -504,7 +503,7 @@ std::expected<microcodex::OAuthCredentials, std::string> exchangeAuthorizationCo
 }
 
 // Normalizes the issuer and checks the options. Every login starts with this.
-std::expected<microcodex::OAuthOptions, std::string> prepareOptions(microcodex::OAuthOptions options) {
+std::expected<OAuthOptions, std::string> prepareOptions(OAuthOptions options) {
     std::string& issuer = options.issuer;
     while (issuer.size() > std::string_view("https://").size() && issuer.ends_with('/')) issuer.pop_back();
 
@@ -539,7 +538,7 @@ std::expected<std::chrono::seconds, std::string> parsePollingInterval(const std:
 
 // Keep these parameters in lockstep with the upstream Codex login flow. The
 // offline_access scope is what permits refreshes in later sessions.
-std::string buildAuthorizationUrl(const microcodex::OAuthOptions& options, const std::string_view redirect_uri,
+std::string buildAuthorizationUrl(const OAuthOptions& options, const std::string_view redirect_uri,
                                   const std::string_view code_challenge, const std::string_view state) {
     const std::array<std::pair<std::string_view, std::string_view>, 10> parameters{{
         {"response_type", "code"},
@@ -570,7 +569,7 @@ std::string buildAuthorizationUrl(const microcodex::OAuthOptions& options, const
     return url;
 }
 
-std::expected<void, std::string> validateCredentials(const microcodex::OAuthCredentials& credentials) {
+std::expected<void, std::string> validateCredentials(const OAuthCredentials& credentials) {
     if (hasEveryToken(credentials)) return {};
     return std::unexpected("OAuth access token, ID token, and refresh token cannot be empty");
 }
@@ -578,7 +577,7 @@ std::expected<void, std::string> validateCredentials(const microcodex::OAuthCred
 // Match Codex's path resolution so both programs can consume the same
 // auth.json when the user opts into CODEX_HOME.
 std::expected<std::filesystem::path, std::string> credentialsPath() {
-    const std::filesystem::path home = microcodex::codexHomeDirectory();
+    const std::filesystem::path home = codexHomeDirectory();
     if (home.empty()) return std::unexpected("Cannot find OAuth credentials path: HOME is not set");
     return home / "auth.json";
 }
@@ -668,8 +667,6 @@ std::expected<std::optional<std::string>, std::string> readSmallFile(const std::
 }
 
 }  // namespace
-
-namespace microcodex {
 
 // Begin the remote-friendly login flow. The auth service returns a short
 // code for the user and an opaque ID for this process; no localhost listener

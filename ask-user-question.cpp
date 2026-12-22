@@ -19,6 +19,8 @@
 
 MICROCODEX_SIZE_BEGIN
 
+namespace microcodex {
+
 namespace {
 
 constexpr std::size_t minimum_options = 2;
@@ -29,28 +31,26 @@ constexpr std::size_t maximum_question_bytes = std::size_t{8} * 1024;
 
 // One option per line, "Label: description". A line without ": " is a label
 // alone, and a leading "- " list marker is dropped.
-std::vector<microcodex::QuestionOption> parseOptions(std::string_view text) {
-    std::vector<microcodex::QuestionOption> options;
+std::vector<QuestionOption> parseOptions(std::string_view text) {
+    std::vector<QuestionOption> options;
     while (!text.empty()) {
         const std::size_t end = text.find('\n');
-        std::string_view line = microcodex::trimLine(text.substr(0, end));
+        std::string_view line = trimLine(text.substr(0, end));
         text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
-        if (line.starts_with("- ")) line = microcodex::trimLine(line.substr(2));
+        if (line.starts_with("- ")) line = trimLine(line.substr(2));
         if (line.empty()) continue;
         const std::size_t separator = line.find(": ");
         if (separator == std::string_view::npos) {
             options.push_back({.label = std::string(line), .description = {}});
         } else {
-            options.push_back({.label = std::string(microcodex::trimLine(line.substr(0, separator))),
-                               .description = std::string(microcodex::trimLine(line.substr(separator + 2)))});
+            options.push_back({.label = std::string(trimLine(line.substr(0, separator))),
+                               .description = std::string(trimLine(line.substr(separator + 2)))});
         }
     }
     return options;
 }
 
 }  // namespace
-
-namespace microcodex {
 
 std::expected<std::vector<UserQuestion>, std::string> readUserQuestions(const ToolArguments& arguments) {
     std::vector<UserQuestion> questions;

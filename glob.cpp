@@ -16,6 +16,8 @@
 
 MICROCODEX_SIZE_BEGIN
 
+namespace microcodex {
+
 namespace {
 
 class GlobResult {
@@ -60,8 +62,6 @@ std::string joinMatches(const glob_t& matches) {
 }
 
 }  // namespace
-
-namespace microcodex {
 
 std::expected<std::string, std::string> glob(const std::string& pattern) {
     if (pattern.empty()) {

@@ -18,13 +18,13 @@
 
 MICROCODEX_SIZE_BEGIN
 
+namespace microcodex {
+
 namespace {
 
 size_t bytesToRead(size_t size, size_t offset, size_t limit) { return std::min(limit, size - offset); }
 
 }  // namespace
-
-namespace microcodex {
 
 std::expected<std::string, std::string> read(const std::string& path, size_t offset, size_t limit) {
     const io::File file(path);
