@@ -13,24 +13,23 @@ The UI follows one simple model: **the screen is a function of a single state
 value, and that state only changes in response to events.** This is the
 pattern known as a state reducer (or event/reducer architecture).
 
-- **State**: one struct, `UiState`, holds everything the screen shows: the
-  transcript, the composer text and cursor, the status line, the scroll
-  offset, and a `dirty` flag that says the screen is out of date.
+- **State**: one class, `Session` in `ui.cpp`, holds everything the screen
+  shows: the transcript, the composer text and cursor, the status line, the
+  scroll offset, and a `dirty_` flag that says the screen is out of date.
 - **Events**: there are two sources. The agent produces `CodexEvent`s (text
   arrived, a tool started, the turn ended). The terminal produces `tb_event`s
   (a key, a mouse wheel step or drag, a resize).
-- **Reducers**: each kind of event has one function that takes the state and
-  a single event, and updates the state. `applyEvent(UiState&, const CodexEvent&)`
-  handles agent events. `handleEvent(UiState&, …, const tb_event&)` handles
-  terminal events.
-- **View**: `render(UiState&, …)` draws the whole screen from the state. It
+- **Reducers**: each kind of event has one member function that takes a single
+  event and updates the state. `applyEvent(const CodexEvent&)` handles agent
+  events. `handleEvent(const tb_event&)` handles terminal events.
+- **View**: `render()` draws the whole screen from the state. It
   never looks at events.
 
 ```mermaid
 flowchart LR
     agent["agent events<br/>CodexEvent"] --> apply["applyEvent()"]
     terminal["terminal events<br/>tb_event"] --> handle["handleEvent()"]
-    apply --> state[("UiState")]
+    apply --> state[("Session")]
     handle --> state
     state --> render["render()"] --> screen["terminal screen"]
     handle -. "commands: start a turn,<br/>interrupt, reset" .-> api["CodexApi"]
@@ -38,41 +37,41 @@ flowchart LR
 
 Streaming text shows how little each piece has to know. When a `TextDelta`
 arrives, `applyEvent()` appends its text to the last assistant entry (or
-creates one) and sets `dirty`. That is all it does. On the next pass of the
-main loop, `render()` sees `dirty` and redraws the transcript, now with the
+creates one). That is all it does. On the next pass of the
+main loop, `render()` redraws the transcript, now with the
 new text. Neither function knows about the other.
 
 This gives a short checklist for changing the UI:
 
-1. Add a field to `UiState` for whatever the screen needs to remember.
-2. Change it in the reducer for the event that should affect it, and set
-   `dirty`.
+1. Add a member to `Session` for whatever the screen needs to remember.
+2. Change it in the reducer for the event that should affect it. Agent events
+   and keys already cause a redraw; for anything else, set `dirty_`.
 3. Read it in `render()` or one of the functions it calls.
 
-Never draw from an event handler, and never touch `UiState` from another
+Never draw from an event handler, and never touch `Session` from another
 thread. Agent events reach the main thread through a queue, described below,
 so the reducers always run on the main thread.
 
 The implementation is pragmatic rather than strict, in three ways:
 
-- **The state is changed in place.** A reducer receives `UiState&` and
-  modifies it. It does not return a new copy, which would mean copying up to
+- **The state is changed in place.** A reducer modifies the members of
+  `Session`. It does not return a new copy, which would mean copying up to
   512 KiB of transcript per keystroke.
 - **Terminal reducers can issue commands.** Enter starts a turn
-  (`startTurn()` launches the worker thread) or steers the running one, Esc and
+  (`startWorker()` launches the worker thread) or steers the running one, Esc and
   Ctrl-C call `CodexApi::interrupt()`, Ctrl-R calls `resetConversation()`, and Ctrl-L asks
   termbox to repaint everything. `applyEvent()` has no such side effects: agent
-  events only ever change `UiState`.
+  events only ever change the display state.
 - **`render()` writes back derived values.** It clamps `scroll` to the
   transcript length, fills each assistant entry's Markdown cache, records
-  which row holds the "Working" animation, and clears `dirty`. These are
+  which row holds the "Working" animation, and clears `dirty_`. These are
   caches and layout results, not new information, so the state still decides
   what is shown.
 
 ## Two threads and a queue
 
 The UI runs on the main thread and owns the terminal and all display state
-(`UiState`). `TurnWorker` starts a `std::jthread` for each message, manual
+(`Session`). `TurnWorker` starts a `std::jthread` for each message, manual
 compaction or list of conversations, because all of them block until
 completion. The main thread
 polls for completion and joins before reading the result. Events travel
@@ -89,7 +88,7 @@ flowchart LR
     subgraph main["Main thread"]
         loop["main loop"]
         apply["applyEvent()"]
-        state["UiState"]
+        state["Session"]
         draw["render()"]
         loop --> apply --> state --> draw
     end
@@ -116,15 +115,15 @@ Commands travel the other way through direct `CodexApi` calls. `steer()`,
 
 ## The main loop
 
-Each pass of the loop in `runInteractive()`:
+Each pass of `Session::loop()`:
 
-1. Takes all queued events and applies them to `UiState` (`applyPendingEvents()`).
+1. Takes all queued events and applies them to the state (`applyPendingEvents()`).
 2. Checks whether `TurnWorker::ready()` is true. If it is, it drains the
    queue once more and shows the returned error, if any (`collectFinishedTurn()`).
 3. Starts a turn if none runs and a
    [background command](turn-lifecycle.md#background-commands) has ended,
    unless a picker or question is open (`reportEndedCommand()`).
-4. Redraws the whole screen if `UiState::dirty` is set.
+4. Redraws the whole screen if `dirty_` is set.
 5. Waits for terminal input: up to 32 ms while a turn runs, 250 ms otherwise.
    If input arrives, it handles the key, mouse or resize event. If the wait
    times out during a turn, it only redraws the animated "Working" row
@@ -140,8 +139,8 @@ the terminal on every return path.
 
 ## Display state
 
-`UiState` holds the transcript as a `std::deque<UiEntry>`. An entry is one
-block on screen:
+`Session` holds the entries in a `Transcript`, which also counts their bytes.
+An entry (`UiEntry`) is one block on screen:
 
 | `EntryKind` | Created by | Shows |
 |---|---|---|
@@ -155,7 +154,7 @@ oldest entries are dropped from the display. This affects only the screen:
 the conversation and its file are unchanged.
 
 Resuming a conversation fills the transcript from the file before the first
-frame (`loadSavedHistory()`): it reads the newest 512 KiB of saved turns with
+frame (`loadHistory()`): it reads the newest 512 KiB of saved turns with
 `CodexApi::readHistoryBefore()` and turns their items back into entries.
 
 ## From entries to rows
@@ -171,7 +170,7 @@ width:
 | Assistant text | `renderMarkdown()` (`markdown.cpp`), which walks md4c's parser callbacks. |
 | `bash` commands | `highlightShell()` (`shell-highlight.cpp`), a lexer that colors command names, keywords, options, strings, variables, operators and comments. |
 | `edit` results | `appendEditLines()` in `ui.cpp`, which draws the hunks of the `EditResult` with line numbers and colored backgrounds. |
-| Everything else | `wrapStyledText()`. |
+| Everything else, and the composer | `wrapStyledText()`, which also says where the cursor lands. |
 
 `transcriptLines()` concatenates the lines of every entry. `render()` then
 draws the bottom of that list, minus the scroll offset, above the composer
@@ -192,13 +191,13 @@ bits instead of 32.
 
 ## Input
 
-`UiState::composer` owns the UTF-8 text being edited and the cursor's byte
+`Session::composer_` owns the UTF-8 text being edited and the cursor's byte
 offset. `Composer::text()` exposes the display text as a read-only view.
 Cursor movement steps over whole code points, and the composer wraps to at
 most 6 rows.
 
 When Up or Down cannot move the cursor, `recallMessage()` puts an older or
-newer `User` entry of the transcript in the composer. `UiState::recalled`
+newer `User` entry of the transcript in the composer. `recalled_`
 remembers which one. Only an empty composer or a recalled message that was not
 edited is replaced, so nothing the user typed is lost.
 
@@ -225,11 +224,11 @@ copies it. The selection stays highlighted until the next click, key or
 resize. Dragging onto the top row or into the composer scrolls the
 transcript by a line, so a selection can be longer than the screen.
 
-`UiState::selection` stores both ends as a transcript line and a display
+`Session::selection_` stores both ends as a transcript line and a display
 column, not as screen cells. Lines are numbered from the top of the wrapped
 transcript, so the selection stays on the same text while new output streams
 in below it or the view scrolls. `render()` records which lines it drew in
-`UiState::transcript_view`, which maps a mouse cell back to a line.
+`view_`, which maps a mouse cell back to a line.
 
 `copyToClipboard()` copies two ways at once:
 
@@ -247,7 +246,7 @@ dragging (Option on macOS).
 
 A slash command never changes the UI or the agent itself. It returns a list
 of **effects**, plain values that describe what should happen, and the UI
-carries them out in one function, `applyCommandEffect()`. This is the agent
+carries each kind out in its own `Session::apply()`. This is the agent
 event path in reverse: `CodexEvent`s are data the agent hands to the UI's
 reducer, and effects are data a command hands to it. Commands are therefore
 plain functions of their input, and the code that parses, lists and draws
@@ -294,14 +293,14 @@ of this:
 
 - `run()` is `const`, and the registry holds `std::shared_ptr<const SlashCommand>`,
   so a registered command is never modified.
-- `run()` receives no `UiState` and no `CodexApi`, only the arguments and the
+- `run()` receives no `Session` and no `CodexApi`, only the arguments and the
   snapshot, so it cannot reach either one.
 
 The rest is a convention that review has to check, because `const` does not
 prevent `mutable` members, global variables or I/O:
 
 - **A command owns no state.** The built-in handlers are free functions.
-  State a command needs across calls, such as a toggle, belongs in `UiState`
+  State a command needs across calls, such as a toggle, belongs in `Session`
   or `CodexApi`: the command reads it through the snapshot and changes it by
   returning an effect.
 - **Every change is a returned effect.** A command describes what should
@@ -341,14 +340,13 @@ function, and nothing runs until the UI calls it:
 // In effortCommand(): builds the function and returns it, without calling it.
 return microcodex::UpdateApi{
     [level = std::string(arguments)](microcodex::CodexApi& api) -> std::expected<std::string, std::string> {
-        auto changed = api.setReasoningEffort(level);
-        if (!changed) return std::unexpected(changed.error());
+        TRY_VOID(api.setReasoningEffort(level));  // Returns the error, if any.
         return "Reasoning effort set to " + level;
     }};
 ```
 
 The function captures `level` by value, so it stays valid after `run()`
-returns. `applyCommandEffect()` refuses it while a turn is running, and
+returns. `Session::apply()` refuses it while a turn is running, and
 otherwise calls `apply(api)` and shows the returned text. So `run()` stays
 pure, and the change to the agent happens later, in the UI.
 
@@ -356,7 +354,8 @@ The cost is that a `std::function` cannot be inspected. A test can check that
 `run("high", snapshot)` returned an `UpdateApi`, but not what it will do
 without calling it on a real `CodexApi`. When that matters, add a dedicated
 effect such as `SetReasoningEffort{level}`, which is plain data. That costs
-one more variant case and one more branch in `applyCommandEffect()`.
+one more variant case and one more `Session::apply()`; without it the UI does
+not compile.
 `UpdateApi` remains the general fallback.
 
 ### Running a command
@@ -365,17 +364,17 @@ one more variant case and one more branch in `applyCommandEffect()`.
 flowchart LR
     enter["Enter"] --> submit["submitInput()"]
     submit --> dispatch["registry.dispatch()"]
-    dispatch -->|"not a command"| turn["startTurn()"]
+    dispatch -->|"not a command"| turn["sendMessage() or steer()"]
     dispatch -->|"refused or bad arguments"| error["ShowError"]
     dispatch -->|"allowed"| run["command.run()"]
     run --> effects["effects"]
     error --> effects
-    effects --> apply["applyCommandEffect()"] --> state[("UiState")]
+    effects --> apply["Session::apply()"] --> state[("Session")]
     apply -. "UpdateApi, ResetConversation, CompactConversation, RewindConversation, ResumeConversation" .-> api["CodexApi"]
 ```
 
 `SlashCommandRegistry::dispatch()` reads the name up to the first whitespace.
-Text that does not name a registered command goes to `startTurn()` as a
+Text that does not name a registered command is sent as a
 normal message. For a known command, the registry first checks
 `availableDuringTurn()` and whether arguments were given to a command that
 takes none, and returns an error effect if either check fails. The UI then
@@ -385,13 +384,13 @@ context use and number of background commands back for the footer
 
 ### The menu and the picker
 
-The menu adds a single field to `UiState`: `command_selection`. The matching
+The menu adds a single member to `Session`: `command_selection_`. The matching
 commands are not stored. `render()` and the key handler both call
-`SlashCommandRegistry::completions(state.composer.text())`, so they always agree with
+`SlashCommandRegistry::completions(composer_.text())`, so they always agree with
 the composer. The selection returns to the first entry whenever a key changes
 the input.
 
-The open picker is `UiState::picker`. While it is set, it takes every key
+The open picker is `Session::picker_`. While it is set, it takes every key
 except Ctrl-Q, Ctrl-L and scrolling. Both are drawn below the composer and
 show at most 10 entries at a time, scrolling to keep the selected one
 visible. The footer shows their keys.
@@ -402,9 +401,9 @@ visible. The footer shows their keys.
 [built-in tools](../reference/built-in-tools.md#ask_user_question)) does not
 block its turn. When one of its calls finishes successfully, `applyEvent()`
 reads the call's arguments with `readUserQuestions()` from
-`ask-user-question.h`, the same reader the tool's adapter uses, and keeps
-them in `UiState::asked_questions`. `collectFinishedTurn()` opens them in
-`UiState::question` once the turn has succeeded. Like the picker, the open
+`ask-user-question.h`, the same reader the tool itself uses, and keeps
+them in `asked_questions_`. `collectFinishedTurn()` opens them in
+`question_` once the turn has succeeded. Like the picker, the open
 questions take every key except Ctrl-Q, Ctrl-L and scrolling. The last answer
 closes them and starts a turn with the answers as its message, through the
 same `sendMessage()` that the composer uses.

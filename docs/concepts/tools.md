@@ -36,43 +36,39 @@ text.
 
 ## A tool is three pieces
 
-[`glob.cpp`](../../glob.cpp) keeps the function, its JSON adapter and its
+[`glob.cpp`](../../glob.cpp) keeps the function, its parameters and its
 definition together. [`agent.cpp`](../../agent.cpp) registers this definition
 under the wire name `glob`.
 
 ```cpp
+constexpr std::array glob_parameters{text("pattern")};
+
 constexpr Definition glob_tool{
     .description = "Expand a filesystem glob pattern and return matching paths separated by newlines.",
-    .parameters = R"({"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"],"additionalProperties":false})",
-    .execute = executeGlob,
+    .parameters = schema<glob_parameters>,
+    .execute = execute<glob, glob_parameters>,
 };
 ```
 
 | Piece | Example | What it does |
 |---|---|---|
 | **Function** | `glob` | The work. It takes typed parameters and knows nothing about JSON. |
-| **Adapter** | `executeGlob` | The translator. It reads `pattern` out of the JSON arguments, calls `glob`, and turns what it returns into the output text. |
-| **Definition** | the name, the description and the JSON Schema of the arguments | What the model is told about the tool. It is sent with every request, so the model knows the tool exists and how to call it. |
+| **Parameters** | `glob_parameters` | The arguments, in the order the function takes them: the name and type of each, and whether the model may leave it out. |
+| **Definition** | `glob_tool` | What the model is told about the tool, and how to run it. The name, description and schema are sent with every request, so the model knows the tool exists and how to call it. |
 
-The adapter is the piece that connects the function to the model. This is
-all of it:
+The list of parameters connects the function to the model. Two templates in
+[`builtin-tool.h`](../../builtin-tool.h) are made from it at compile time:
 
-```cpp
-Result executeGlob(const ToolArguments& arguments, const std::stop_token stop_token) {
-    auto pattern = arguments.string("pattern");
-    if (!pattern) {
-        return std::unexpected(pattern.error());
-    }
-    if (stop_token.stop_requested()) {
-        return std::unexpected("Tool execution interrupted");
-    }
-    auto result = glob(*pattern);
-    if (!result) return std::unexpected(result.error());
-    return ToolResult{.output = std::move(*result), .edit = {}};
-}
-```
+- `schema<glob_parameters>` is the JSON Schema text of the arguments, here
+  `{"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"],"additionalProperties":false}`.
+- `execute<glob, glob_parameters>` is the **adapter**: a function that reads
+  the arguments from JSON, calls `glob` with them, and turns what it returns
+  into the output text.
 
-Every built-in adapter takes the same four steps: read the arguments, give up
+The schema and the code that reads the arguments therefore cannot disagree,
+and a function whose own parameters do not match the list does not compile.
+
+Every adapter takes the same four steps: read the arguments, give up
 if the call was stopped, call the function, and wrap its result. Any step can
 fail with a message, and the model receives it as `Error: ` followed by the
 message, such as `Error: No files matched pattern`.
@@ -96,7 +92,7 @@ members and nothing else:
 | run a call | `executeJson(arguments, stop_token)` | the adapter, given a `ToolArguments` view |
 | know how long a call may run | `timeout()` | an optional limit, the definition's `timeout` field (see [timeouts](#timeouts)) |
 
-The function, its parameter types and the adapter stay in the tool module.
+The function and its parameters stay in the tool module.
 `CodexApi` never sees them, so adding a tool never changes `CodexApi`.
 
 Put together, the `glob` call from the start of this page runs like this:
@@ -104,8 +100,9 @@ Put together, the `glob` call from the start of this page runs like this:
 1. `CodexApi` finds the tool whose `name()` is `glob`.
 2. It calls `executeJson()` with the string
    `{"pattern":"docs/development/*.md"}`, on a thread of its own.
-3. `BuiltinTool` passes the arguments and stop token to `executeGlob`.
-4. `executeGlob` reads `pattern` and calls
+3. `BuiltinTool` passes the arguments and stop token to the adapter,
+   `execute<glob, glob_parameters>`.
+4. The adapter reads `pattern` and calls
    `glob("docs/development/*.md")`.
 5. The two paths come back as a `ToolResult`, and `CodexApi` sends its
    `output` to the model as the `function_call_output`.
@@ -114,8 +111,8 @@ Put together, the `glob` call from the start of this page runs like this:
 
 ### Reading arguments
 
-`ToolArguments` reads the members of the arguments object by name. Each
-method returns the value, or a message the model can act on:
+The adapter reads the members of the arguments object with `ToolArguments`.
+Each method returns the value, or a message the model can act on:
 
 | Method | Returns | Member missing | Wrong type |
 |---|---|---|---|
@@ -147,15 +144,15 @@ context tokens. `edit` is the only tool that sets this field.
 
 ### Registration and cancellation
 
-`builtin::Definition` requires a function reference with the adapter's exact
-signature. A missing adapter or a capturing lambda fails to compile. The
+`builtin::Definition` requires a reference to the adapter, so a definition
+without one fails to compile. The
 registry checks nonempty, unique names at compile time. `makeCodingTools()`
 filters definitions by `parent_only` and `interactive_only` before creating
 the session's tool list.
 
 `BuiltinTool::executeJson()` checks the stop token before and after the
-adapter. The adapter still has to check before a filesystem mutation or pass
-the token to long-running work. The public `Tool<>` template retains its
+adapter, and the adapter checks it once more before it calls the function. It
+passes the token on to a function that takes one, for long-running work. The public `Tool<>` template retains its
 optional adapter and reports `Tool 'NAME' has no JSON execution adapter`
 when called without one.
 

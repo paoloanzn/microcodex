@@ -46,13 +46,12 @@ first time. Under `turn_mutex_` it then:
   `active_turn_stop_`, which `interrupt()` uses.
 
 A `RunningTurnGuard` clears both on every return path. Before changing any
-state, the turn also records `turn_start` (the size of `input_items_`), the
-previous turn number and the previous turn state. These are what a failed
-turn rolls back to.
+state, the turn also records `turn_start` (the size of `context_.items`). A
+failed turn rolls back to it and gives its turn number back.
 
 ## One sampling round
 
-`CodexApi::request()` builds the request body from `input_items_` and calls
+`CodexApi::request()` builds the request body from `context_.items` and calls
 `performRequest()`, which posts it with `performHttpRequest()` and parses the
 response as it arrives.
 
@@ -64,7 +63,7 @@ The body is built by `CodexApi::buildRequestBody()`:
 |---|---|
 | `model` | `CodexApiConfig::model`, for example `gpt-6.3-astra`. |
 | `instructions` | The system prompt plus the skills catalog. |
-| `input` | The [global AGENTS.md](#the-global-agentsmd) message when there is one, then every item in `input_items_`, in order. |
+| `input` | The [global AGENTS.md](#the-global-agentsmd) message when there is one, then every item in `context_.items`, in order. |
 | `tools`, `tool_choice`, `parallel_tool_calls` | The tool definitions, `"auto"` and `true`. |
 | `reasoning` | `{"effort": …}`. The value `persistent` is sent as `disabled`, and `ultra` as `max`. |
 | `store` | `false`: the server keeps nothing, so every request carries the full conversation. |
@@ -91,7 +90,7 @@ Answer tersely.
 ```
 
 The message is built once, when `CodexApi` is created, and is never added to
-`input_items_`. As a result:
+`context_.items`. As a result:
 
 - it is not saved in the conversation file, so `resume` and `show` never see
   an old copy, and a resumed conversation uses the file as it is now;
@@ -145,7 +144,7 @@ following requests of the same turn. A stream that closes before
 `response.completed` is an error.
 
 When the round succeeds, every stored output item is appended to
-`input_items_`. If the round has function calls, they run next, and their
+`context_.items`. If the round has function calls, they run next, and their
 `function_call_output` items are appended as one batch, in the order the model
 made the calls. Each call is always followed by an output, even an error
 output, so the conversation stays valid input for the next request.
@@ -155,7 +154,7 @@ output, so the conversation stays valid input for the next request.
 A turn ends in one of three ways. Which one depends on whether the work done
 so far is still useful to the model.
 
-| Outcome | Caused by | `input_items_` | File | Event |
+| Outcome | Caused by | `context_.items` | File | Event |
 |---|---|---|---|---|
 | **Completed** | A reply with no function calls. | Keeps the turn. | Turn appended. | `TurnCompleted` |
 | **Interrupted** | `interrupt()`; `response.incomplete` with reason `max_output_tokens`; more than 128 tool rounds; a transport failure; an HTTP 5xx response. | Keeps every complete item and any partial text, plus a `<turn_aborted>` marker. | Turn appended. | `TurnInterrupted` |

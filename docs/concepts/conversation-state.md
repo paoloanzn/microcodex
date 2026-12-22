@@ -46,24 +46,25 @@ items.
 
 ## The in-memory model
 
-`CodexApi` keeps the live conversation in two vectors:
+`CodexApi` keeps the live conversation in one struct, `context_`. Its two
+vectors hold the conversation itself:
 
 ```cpp
-std::vector<std::string>  input_items_;      // every item sent with the next request
-std::vector<TurnBoundary> completed_turns_;  // where each finished turn ends
+std::vector<std::string>  items;            // every item sent with the next request
+std::vector<TurnBoundary> completed_turns;  // where each finished turn ends
 
 struct TurnBoundary {
     std::uint64_t number;  // 1, 2, 3, … across the life of the conversation
-    std::size_t end;       // index one past the turn's last item in input_items_
+    std::size_t end;       // index one past the turn's last item in items
 };
 ```
 
-The only item a request sends that is not in `input_items_` is the
+The only item a request sends that is not in `context_.items` is the
 [global AGENTS.md](turn-lifecycle.md#the-global-agentsmd) message, which comes
 first and is never saved.
 
-`input_items_` is a flat list. The turn boundaries are kept next to it rather
-than inside it: a turn is a slice of `input_items_`, and its boundary records
+`context_.items` is a flat list. The turn boundaries are kept next to it rather
+than inside it: a turn is a slice of `context_.items`, and its boundary records
 where the slice ends. A turn starts where the previous one ends, or at the
 first item.
 
@@ -79,12 +80,12 @@ one `write` call; the second was a plain question.
 | 4 | `message` user "What did you create?" | 2 |
 | 5 | `message` assistant "A file named result.txt." | 2 |
 
-`completed_turns_` is `[{number 1, end 4}, {number 2, end 6}]`.
+`context_.completed_turns` is `[{number 1, end 4}, {number 2, end 6}]`.
 
 While a turn is running, its items are appended after the last boundary and
 have no boundary yet. The turn's start index is kept in a local variable
 (`turn_start` in `sendUserMessage()`), which is how a failed turn is rolled
-back: `input_items_.resize(turn_start)`.
+back: `context_.items.resize(turn_start)`.
 
 Boundaries matter because the conversation is only cut at them. Compaction
 summarizes whole turns and keeps whole turns. Splitting a turn could separate
@@ -104,8 +105,8 @@ the state would be:
 | 1 | `message` user "What did you create?" | 2 |
 | 2 | `message` assistant "A file named result.txt." | 2 |
 
-`completed_turns_` becomes `[{number 2, end 3}]`. Turn numbers do not change;
-only the `end` indexes shift. `has_summary_` is now `true`, so the first turn
+`context_.completed_turns` becomes `[{number 2, end 3}]`. Turn numbers do not change;
+only the `end` indexes shift. `context_.has_summary` is now `true`, so the first turn
 starts at index 1 instead of 0. See [context compaction](context-compaction.md)
 for how the cut is chosen.
 
@@ -114,10 +115,10 @@ for how the cut is chosen.
 | Field | Meaning |
 |---|---|
 | `session_id_` | The conversation ID. It names the file and is sent as `prompt_cache_key`, so a resumed conversation keeps using the same prompt cache. |
-| `turn_number_` | The number of the last turn started. |
-| `has_summary_`, `compaction_generation_` | Whether index 0 is a summary, and how many compactions have happened. |
-| `reported_input_tokens_` | `usage.input_tokens` from the last completed request, used to decide when to compact. |
-| `turn_state_` | The `x-codex-turn-state` header value, sent back within one turn. |
+| `context_.turn_number` | The number of the last turn started. |
+| `context_.has_summary`, `context_.compaction_generation` | Whether index 0 is a summary, and how many compactions have happened. |
+| `context_.reported_input_tokens` | `usage.input_tokens` from the last completed request, used to decide when to compact. |
+| `context_.turn_state` | The `x-codex-turn-state` header value, sent back within one turn. |
 | `conversation_file_` | The open `ConversationFile`, or empty when persistence is off. |
 
 ## The file on disk
@@ -137,7 +138,7 @@ flowchart LR
         t3["turn 3<br/>items: [ … ]"]
         m --- t1 --- t2 --- cp --- t3
     end
-    subgraph memory["input_items_ after resume"]
+    subgraph memory["context_.items after resume"]
         direction TB
         s["summary item"]
         i2["items of turn 2"]
@@ -165,7 +166,7 @@ There are five record types:
   effect (`to_turn`). Later turns stay in the file but no longer count.
 
 A turn record is written once, when its turn ends. The record holds exactly
-the slice `input_items_[turn_start, end)` of that turn, so the file and the
+the slice `context_.items[turn_start, end)` of that turn, so the file and the
 memory always agree on the items of every saved turn. Each append is followed
 by `fsync()`.
 
@@ -174,16 +175,16 @@ by `fsync()`.
 `ConversationFile::resume()` reads the file once from the start, checks every
 record, and returns a `ResumedConversation`:
 
-1. Remember where each turn record starts (`TurnLocation`: number, offset,
-   length) and keep the last checkpoint. A `rewind` record forgets every
+1. Remember where each turn record starts (`RecordSpan`: offset and
+   length), in turn order, and keep the last checkpoint. A `rewind` record forgets every
    turn after its `to_turn`, and every checkpoint that summarized one of
    them, so the next turn is numbered `to_turn + 1` again.
-2. If there is a checkpoint, start `input_items_` with its summary item.
+2. If there is a checkpoint, start `context_.items` with its summary item.
 3. Append the items of every turn whose number is at least the checkpoint's
    `keep_from_turn` (all turns when there is no checkpoint), and add a
    `TurnBoundary` after each one.
 
-The result is the same `input_items_` and `completed_turns_` the previous
+The result is the same `context_.items` and `context_.completed_turns` the previous
 process had after its last saved turn. `/rewind` uses the same path: it
 appends a `rewind` record and runs `resume()` again, which brings back, word
 for word, turns that compaction had replaced with a summary. `/fork` does the

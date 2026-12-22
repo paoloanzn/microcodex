@@ -89,11 +89,11 @@ output.
 
 ```mermaid
 flowchart LR
-    subgraph before["input_items_ before"]
+    subgraph before["context_.items before"]
         direction LR
         b0["summary<br/>(generation 1)"] --- b1["turn 4"] --- b2["turn 5"] --- b3["turn 6"] --- b4["turn 7"] --- b5["active turn"]
     end
-    subgraph after["input_items_ after"]
+    subgraph after["context_.items after"]
         direction LR
         a0["new summary<br/>(generation 2)"] --- a1["turn 6"] --- a2["turn 7"] --- a3["active turn"]
     end
@@ -141,9 +141,9 @@ with the turn boundaries shifted to match. It also builds the
 
 1. Appends the checkpoint to the conversation file. If this fails, the
    in-memory state is left untouched and the error is returned.
-2. Replaces `input_items_` and `completed_turns_`, and moves the protected
+2. Replaces `context_.items` and `context_.completed_turns`, and moves the protected
    start index by the same amount.
-3. Sets `has_summary_`, increases `compaction_generation_`, resets the
+3. Sets `context_.has_summary`, increases `context_.compaction_generation`, resets the
    reported token count and clears the turn state.
 
 Writing the checkpoint first means that a crash at any point leaves a file
@@ -161,7 +161,7 @@ and the checkpoint only says where the model's view starts:
 ```
 
 On resume, the last checkpoint supplies the summary item, and only turns from
-`keep_from_turn` on are loaded into `input_items_`. `microcodex show` and the
+`keep_from_turn` on are loaded into `context_.items`. `microcodex show` and the
 interactive history still read every turn, so the user can see the whole
 conversation even though the model only sees the summary. The record format is
 in [conversation files](../reference/conversation-files.md#checkpoint).

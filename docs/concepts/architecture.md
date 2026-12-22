@@ -102,18 +102,18 @@ flowchart TB
 | `model-catalog.cpp` | Fetches `/models` and turns a model's context window into compaction limits. |
 | `agent.cpp` | `makeCodingTools()` and `makeCodingAgentConfig()`: the seven built-in definitions, including the `agent` tool that starts sub-agents, `ask_user_question` for the interactive UI, and the instructions sent with every request. |
 | `system-prompt.cpp`, `skills.cpp` | The base instructions, the catalog of `SKILL.md` files appended to them, and the global `AGENTS.md` loader. |
-| `tool.h`, `tool.cpp` | The public tool interface. `builtin-tool.h` defines the static adapter contract for built-ins. See [tools](tools.md). |
+| `tool.h`, `tool.cpp` | The public tool interface. `builtin-tool.h` makes a built-in tool's JSON Schema and adapter from its list of parameters at compile time. See [tools](tools.md). |
 | `read.cpp`, `write.cpp`, `edit.cpp`, `glob.cpp`, `bash.cpp`, `bash-safety.cpp`, `ask-user-question.cpp` | The built-in tools. See [built-in tools](../reference/built-in-tools.md). |
 | `http.cpp` | `performHttpRequest()`: one synchronous HTTP/1.1 request over BearSSL TLS, with proxy support, streaming callbacks, timeouts and cancellation. |
 | `io.h` | File reads and writes, a line reader and a stdout/stderr printer on POSIX calls, in place of the C++ streams, whose locale code is the largest part of a static executable. |
-| `json.cpp` | A small JSON scanner. There is no JSON library; see [design rules](#design-rules). |
+| `json.cpp` | A small JSON scanner, a reader for one object, and templates that write JSON. There is no JSON library; see [design rules](#design-rules). |
 | `oauth.cpp` | Browser and device-code login, and the `auth.json` credential file. |
 | `markdown.cpp`, `styled-text.cpp`, `shell-highlight.cpp`, `termbox.cpp` | Turning text into styled terminal rows, and the termbox2 input hooks for bracketed paste. |
 
 ## Startup
 
-`main()` first tries the subcommands that do not start an agent (`runCommand()`
-in `main.cpp`). Otherwise `runAgent()` builds a session in this order:
+`main()` calls `run()` in `main.cpp`, which first tries the subcommands that do
+not start an agent. Otherwise it builds a session in this order:
 
 1. Parse `--model`, `--effort`, `--continue`, `resume ID` and the prompt words.
 2. For `resume` and `--continue`, read the conversation's metadata, take its model unless
@@ -160,7 +160,7 @@ sequenceDiagram
 
 | Thread | Started by | Touches |
 |---|---|---|
-| Main | the process | `UiState`, the terminal, and `CodexApi` only through its public methods: `initializeConversation()` and the history readers before the first turn, then `steer()`, `interrupt()`, `contextPercent()`, `resetConversation()`, `resumeConversation()`, `status()`, `setReasoningEffort()` and `shutdown()`. |
+| Main | the process | the UI's `Session`, the terminal, and `CodexApi` only through its public methods: `initializeConversation()` and the history readers before the first turn, then `steer()`, `interrupt()`, `contextPercent()`, `resetConversation()`, `resumeConversation()`, `status()`, `setReasoningEffort()` and `shutdown()`. |
 | Turn worker | `TurnWorker::start()` in `turn-worker.h` | Owns the turn, starts another with a [steering message](turn-lifecycle.md#steering) left unread, reports completion and is joined before reuse. In one-shot mode the main thread runs the turn itself. |
 | Tool tasks | `ToolBatch::run()` in `tool-execution.cpp` | Each worker owns a call and a shared handle to its tool. It publishes only to its completion slot. After the timeout grace period the collector detaches a stuck worker and ignores its result. |
 
@@ -195,8 +195,10 @@ items, which carry encrypted content, survive unchanged this way. See
 
 **No JSON library.** `json.cpp` scans JSON text and returns `std::string_view`
 slices of the original buffer (`findJsonMember()`, `jsonArrayElements()`).
-Code that writes JSON appends to a string with `appendJsonString()`. This
-fits the raw-item rule: items are looked into, not rebuilt.
+`json::Reader` reads the members of one object and keeps the first error. Code
+that writes JSON fills in a template with `json::object()` or `json::append()`,
+and the compiler checks the template. This fits the raw-item rule: items are
+looked into, not rebuilt.
 
 **Saved history is append-only.** A conversation file only grows. Compaction
 writes a checkpoint record and leaves the turns it summarized on disk. See

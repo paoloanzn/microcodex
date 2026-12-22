@@ -2,9 +2,9 @@
 
 This guide adds a tool named `file_size` that returns the size of a file in
 bytes. Read [tools](../concepts/tools.md) first: a tool is
-[three pieces](../concepts/tools.md#a-tool-is-three-pieces), a function, an
-adapter and a definition, and steps 1 to 3 below write one each. Step 4 tests
-the tool against the mock server.
+[three pieces](../concepts/tools.md#a-tool-is-three-pieces), a function, a
+list of parameters and a definition. Steps 1 to 3 below write and register
+them. Step 4 tests the tool against the mock server.
 
 ## Before you start
 
@@ -26,8 +26,9 @@ A tool must follow these rules, because of how
 
 ## 1. Write the function
 
-A tool is an ordinary function that knows nothing about JSON. Put it in its
-own module at the repository root. The `Makefile` compiles every `*.cpp` file
+A tool is an ordinary function that knows nothing about JSON. It returns the
+text for the model, or an error. Put it in its own module at the repository
+root. The `Makefile` compiles every `*.cpp` file
 there, so no build change is needed.
 
 `file-size.h`:
@@ -38,14 +39,13 @@ there, so no build change is needed.
 
 #pragma once
 
-#include <cstdint>
 #include <expected>
 #include <string>
 
 namespace microcodex {
 
 // Returns the size of a regular file in bytes.
-std::expected<std::uintmax_t, std::string> fileSize(const std::string& path);
+std::expected<std::string, std::string> fileSize(const std::string& path);
 
 }  // namespace microcodex
 ```
@@ -66,7 +66,7 @@ std::expected<std::uintmax_t, std::string> fileSize(const std::string& path);
 
 namespace microcodex {
 
-std::expected<std::uintmax_t, std::string> fileSize(const std::string& path) {
+std::expected<std::string, std::string> fileSize(const std::string& path) {
     std::error_code error;
     if (!std::filesystem::is_regular_file(path, error)) {
         return std::unexpected("Not a regular file");
@@ -75,7 +75,7 @@ std::expected<std::uintmax_t, std::string> fileSize(const std::string& path) {
     if (error) {
         return std::unexpected("Could not read file size: " + error.message());
     }
-    return size;
+    return std::to_string(size);
 }
 
 }  // namespace microcodex
@@ -85,10 +85,10 @@ The `std::error_code` overloads keep `std::filesystem` from throwing. A
 thrown exception would still be caught and reported, but as
 `Tool threw an exception`, which tells the model less.
 
-## 2. Write the adapter
+## 2. List the parameters and define the tool
 
-Keep the adapter and schema beside `fileSize()` in `file-size.cpp`. Add
-`<stop_token>`, `"builtin-tool.h"` and `"tool.h"` to the includes. Declare
+Keep both beside `fileSize()` in `file-size.cpp`. Add `<array>` and
+`"builtin-tool.h"` to the includes. Declare
 `extern const Definition file_size_tool;` beside the other definitions in
 [`builtin-tool.h`](../../builtin-tool.h) so the constant has external linkage.
 Append this after the closing `microcodex` namespace in `file-size.cpp`:
@@ -97,25 +97,22 @@ Append this after the closing `microcodex` namespace in `file-size.cpp`:
 namespace microcodex::builtin {
 namespace {
 
-Result executeFileSize(const ToolArguments& arguments, const std::stop_token stop_token) {
-    auto path = arguments.string("path");
-    if (!path) return std::unexpected(path.error());
-    if (stop_token.stop_requested()) return std::unexpected("Tool execution interrupted");
-    auto size = fileSize(*path);
-    if (!size) return std::unexpected(size.error());
-    return ToolResult{.output = std::to_string(*size), .edit = {}};
-}
+constexpr std::array file_size_parameters{text("path")};
 
 }  // namespace
 
 constexpr Definition file_size_tool{
     .description = "Return the size of a regular file in bytes.",
-    .parameters = R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})",
-    .execute = executeFileSize,
+    .parameters = schema<file_size_parameters>,
+    .execute = execute<fileSize, file_size_parameters>,
 };
 
 }  // namespace microcodex::builtin
 ```
+
+The compiler does the rest: `schema<…>` is the JSON Schema of the list, and
+`execute<…>` reads the arguments and calls `fileSize()` with them. If the
+function's parameters do not match the list, the build fails.
 
 ## 3. Register the tool
 
@@ -126,14 +123,14 @@ rejects an empty or duplicate name, even for an interactive-only tool.
 {.name = "file_size", .definition = builtin::file_size_tool},
 ```
 
-The three strings are the tool's definition. They are what the model sees,
-so write them for the model:
+These parts of the definition are what the model sees, so write them for the
+model:
 
 - the **name** it calls (unique, `snake_case` like the others);
 - a **description** of what the tool does and how it fails;
-- the **parameters**, a JSON Schema object. Keep it flat with scalar members,
-  because `ToolArguments` only reads top-level strings, integers and
-  booleans.
+- the **parameters**, in the order of the function's own: `text()` for a
+  `std::string`, `count()` for a `std::size_t` and `optionalFlag()` for a
+  `bool`. A text can have a description as its second argument.
 
 The optional `.timeout` field gives the tool its own time limit, such as
 `std::chrono::minutes(30)`, or `std::chrono::seconds(0)` for none. Leave it
@@ -235,26 +232,28 @@ can differ from it.
 
 ### Optional arguments
 
-Leave the argument out of the schema's `required` list and read it with a
-method that accepts a missing member. `edit` does this for `replace_all`:
+Use `optionalText()` or `optionalFlag()` in the list. `edit` does this for
+`replace_all`:
 
 ```cpp
-auto replace_all = arguments.boolean("replace_all", false);
+constexpr std::array edit_parameters{text("path"), text("old_content"), text("new_content"),
+                                     optionalFlag("replace_all")};
 ```
 
-The `"default":false` in its schema only informs the model; the value used is
-the one in the code. For strings, `optionalString()` returns an empty string
-when the member is missing, as `agent` uses for `agent_id`.
+The function receives an empty string or `false` when the model leaves the
+argument out, as `agent` uses for `agent_id`.
 
 ### Long-running work
 
-`file_size`'s adapter checks the stop token once, before the call, because the
-call is quick. A function that can run for a long time takes the stop token
-as its last parameter instead, and watches it while it works. `bash` does
-this:
+A stopped call never reaches `fileSize()`: `execute<…>` checks the stop token
+before it calls the function, which is enough for quick work. A function that
+can run for a long time takes a `std::stop_token` as its last parameter, and
+watches it while it works. It is not in the list, and `execute<…>` passes it
+on. `bash` does this:
 
 ```cpp
-auto result = bash(*command, stop_token);
+std::expected<std::string, std::string> runCommand(const std::string& command, bool in_background,
+                                                   std::stop_token stop_token);
 ```
 
 When the token is stopped, `bash` interrupts the command and returns. A tool that
@@ -266,8 +265,13 @@ its own limit in `.timeout`, as `agent` does; see
 
 A result with several parts goes back as one JSON object, with its members
 described in the tool's description. `bash` returns `stdout`, `stderr` and
-`exit_code` this way, built with `json::appendString()` from `json.h`, which
-quotes and escapes a string.
+`exit_code` this way, built with `json::object()` from `json.h`. Each `$` in
+its template stands for one value, quoted and escaped when it is a string, and
+the compiler checks the template:
+
+```cpp
+return json::object(R"({"stdout":$,"stderr":$,"exit_code":$})", result.output, result.errors, result.error_code);
+```
 
 ### Tools that need session state
 
