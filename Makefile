@@ -98,7 +98,13 @@ TARGET := $(BUILD_DIR)/microcodex
 UNSTRIPPED_TARGET := $(BUILD_DIR)/microcodex.unstripped
 STRIP ?= strip
 
-CPP_SOURCES := $(wildcard *.cpp)
+# Code is laid out in link order, and the kernel loads it 64 KiB at a time. The
+# terminal UI goes last, next to the Markdown and TLS libraries, so that a
+# one-shot prompt or a sub-agent, which runs none of it, does not load it along
+# with code it needs.
+UI_SOURCES  := builtin-commands.cpp slash-command.cpp composer.cpp shell-highlight.cpp styled-text.cpp \
+	termbox.cpp ui.cpp markdown.cpp
+CPP_SOURCES := $(filter-out $(UI_SOURCES),$(wildcard *.cpp)) $(UI_SOURCES)
 HEADERS     := $(wildcard *.h)
 BEARSSL_SOURCES := $(wildcard vendor/bearssl/src/*.c vendor/bearssl/src/*/*.c)
 C_SOURCES   := $(wildcard *.c) vendor/md4c/src/md4c.c $(BEARSSL_SOURCES)
