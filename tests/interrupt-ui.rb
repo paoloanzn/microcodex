@@ -29,7 +29,8 @@ PTY.spawn(app) do |reader, writer, pid|
     nil
   end
 
-  sleep 0.2
+  # Text typed before the UI has set up the terminal is lost.
+  Timeout.timeout(10) { sleep 0.02 until output.include?("\x1b[?2004h") }
   writer.write("#{prompt}\r")
   writer.flush
   Timeout.timeout(10) { sleep 0.02 until File.exist?(ready_file) }

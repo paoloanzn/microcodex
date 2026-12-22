@@ -17,15 +17,17 @@ app, prompt, ready_file, continued_file = ARGV
 ENV["TERM"] = "xterm-256color" if ENV["TERM"].to_s.empty?
 
 PTY.spawn(app) do |reader, writer, pid|
+  output = "".b
   drain = Thread.new do
     loop do
-      reader.readpartial(4096)
+      output << reader.readpartial(4096).b
     end
   rescue EOFError, Errno::EIO
     nil
   end
 
-  sleep 0.2
+  # Text typed before the UI has set up the terminal is lost.
+  Timeout.timeout(10) { sleep 0.02 until output.include?("\x1b[?2004h") }
   writer.write("#{prompt}\r")
   writer.flush
   Timeout.timeout(10) { sleep 0.02 until File.exist?(ready_file) }
