@@ -200,8 +200,12 @@ void Session::start(const Work work, std::string message) {
     } catch (const std::exception& error) {
         fail("Could not start the worker", error);
     }
-    // Until the work can be interrupted, so that an interrupt sent right after this reaches it.
-    while (work != Work::Listing && !done_ && !api_.turnInProgress()) {
+}
+
+// Waits for work that has only just started, which nothing reaches yet. Not
+// part of start(), which would hold up the terminal UI's next frame.
+void Session::awaitStart() const {
+    while (busy_ && work_ != Work::Listing && !done_ && !api_.turnInProgress()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
@@ -250,6 +254,7 @@ void Session::update(const bool may_start) {
 bool Session::send(std::string message) {
     if (busy_) {
         if (work_ != Work::Turn) return false;
+        awaitStart();
         if (api_.steer(message)) return true;
         // The turn reads no more messages, so it is about to end.
         finish();
@@ -257,6 +262,11 @@ bool Session::send(std::string message) {
     view_.show(userMessageEvent({}, message));
     start(Work::Turn, std::move(message));
     return true;
+}
+
+void Session::interrupt() {
+    awaitStart();
+    api_.interrupt();
 }
 
 std::expected<void, std::string> Session::answer(const std::vector<std::string>& answers) {
