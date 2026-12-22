@@ -74,7 +74,7 @@ public:
     bool runCommand(std::string_view line);
     // Sends one answer for each question last asked as the next message.
     std::expected<void, std::string> answer(const std::vector<std::string>& answers);
-    void interrupt() { api_.interrupt(); }
+    void interrupt();
 
     [[nodiscard]] bool busy() const { return busy_; }
     // What the session does, or did last when it is not busy.
@@ -101,6 +101,7 @@ private:
     // The worker thread.
     void handleTurnEvent(const CodexEvent& event);
     void start(Work work, std::string message = {});
+    void awaitStart() const;
     std::expected<void, std::string> run(const std::string& message);
     void finish();
 
