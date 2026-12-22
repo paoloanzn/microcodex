@@ -125,8 +125,6 @@ EditHunk makeHunk(const EditLines& lines, const ChangedRange& range) {
         .new_start = range.new_first + 1,
         .context_before =
             range.new_first == 0 ? std::nullopt : std::optional<std::string>(new_lines[range.new_first - 1].text),
-        .removed_lines = {},
-        .added_lines = {},
         .context_after = range.new_last < new_lines.size() ? std::optional<std::string>(new_lines[range.new_last].text)
                                                            : std::nullopt,
     };

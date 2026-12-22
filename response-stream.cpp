@@ -50,10 +50,7 @@ void emitTextDelta(StreamState& state, const std::string_view text) {
     state.events->emit({
         .type = CodexEventType::TextDelta,
         .turn_id = state.turn_id,
-        .call_id = {},
-        .tool_name = {},
         .text = std::string(text),
-        .edit = {},
     });
 }
 

@@ -63,6 +63,7 @@ constexpr std::string_view trimLine(const std::string_view line) { return trimSt
 
 // ASCII only, so the result does not depend on a locale.
 constexpr char lowercase(const char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
+inline constexpr std::string_view hex_digits = "0123456789abcdef";
 // The value of a hexadecimal digit, or -1.
 constexpr int hexDigit(const char character) {
     const char c = lowercase(character);

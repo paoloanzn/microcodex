@@ -121,7 +121,7 @@ Result executeAskUserQuestion(const ToolArguments& arguments, const std::stop_to
     TRY(questions, readUserQuestions(arguments));
     if (stop_token.stop_requested()) return std::unexpected("Tool execution interrupted");
     TRY(output, askUserQuestions(questions));
-    return ToolResult{.output = std::move(output), .edit = {}};
+    return ToolResult{.output = std::move(output)};
 }
 
 }  // namespace

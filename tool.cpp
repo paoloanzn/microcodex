@@ -99,7 +99,7 @@ std::expected<std::vector<Argument>, std::string> readArguments(const ToolArgume
 
 Result toResult(std::expected<std::string, std::string> output) {
     TRY(text, std::move(output));
-    return ToolResult{.output = std::move(text), .edit = {}};
+    return ToolResult{.output = std::move(text)};
 }
 
 }  // namespace microcodex::builtin::detail

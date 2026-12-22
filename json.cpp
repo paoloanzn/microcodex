@@ -315,8 +315,7 @@ JsonMember findJsonMember(const std::string_view object, const std::string_view 
     skipWhitespace(object, position);
     if (!take(object, position, '{')) return std::unexpected("Expected a JSON object");
     Wanted wanted{.key = key, .value = {}};
-    auto walked = walkObject(object, position, 0, &wanted);
-    if (!walked) return std::unexpected(std::move(walked.error()));
+    TRY_VOID(walkObject(object, position, 0, &wanted));
     return wanted.value;
 }
 
@@ -363,8 +362,7 @@ std::expected<std::vector<std::string_view>, std::string> jsonArrayElements(cons
     skipWhitespace(array, position);
     if (!take(array, position, '[')) return std::unexpected("Expected a JSON array");
     std::vector<std::string_view> elements;
-    auto walked = walkArray(array, position, 0, &elements);
-    if (!walked) return std::unexpected(std::move(walked.error()));
+    TRY_VOID(walkArray(array, position, 0, &elements));
     skipWhitespace(array, position);
     if (!elements.empty() && position != array.size()) return std::unexpected("Unexpected data after JSON array");
     return elements;
@@ -455,7 +453,6 @@ std::size_t utf8CharacterLength(const std::string_view text) {
 // becomes U+FFFD, because the API rejects a request that is not UTF-8.
 // Example: appending "a\nb" produces "\"a\\nb\"" in the JSON output.
 void appendJsonString(std::string& json, const std::string_view value) {
-    constexpr std::string_view hex = "0123456789abcdef";
     json += '"';
     for (std::size_t position = 0; position < value.size(); ++position) {
         const auto character = static_cast<unsigned char>(value[position]);
@@ -470,8 +467,8 @@ void appendJsonString(std::string& json, const std::string_view value) {
             default:
                 if (character < 0x20) {
                     json += "\\u00";
-                    json += hex[character >> 4];
-                    json += hex[character & 0x0f];
+                    json += hex_digits[character >> 4];
+                    json += hex_digits[character & 0x0f];
                 } else if (character < 0x80) {
                     json += static_cast<char>(character);
                 } else if (const std::size_t length = utf8CharacterLength(value.substr(position)); length > 0) {

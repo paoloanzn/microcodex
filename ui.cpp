@@ -1456,7 +1456,7 @@ void Session::openPicker(OpenPicker picker, const std::string_view empty) {
 
 // Opens a picker of recent user messages; choosing one runs /rewind or /fork with its turn.
 void Session::openTurnPicker(const bool fork) {
-    OpenPicker picker{.title = fork ? "Fork from" : "Rewind to", .options = {}, .selected = 0};
+    OpenPicker picker{.title = fork ? "Fork from" : "Rewind to"};
     const auto turns = api_.readHistoryBefore(api_.savedTurnCount(), std::size_t{64} * 1024);
     for (const SavedTurn& saved : turns.value_or(std::vector<SavedTurn>{})) {
         const auto message = responseMessage(saved.items.front()).value_or(std::nullopt);
@@ -1474,7 +1474,7 @@ void Session::openTurnPicker(const bool fork) {
 // Opens a picker of the conversations the worker found, except the open one;
 // choosing one runs /resume with its ID.
 void Session::openConversationPicker(const ConversationList& recent) {
-    OpenPicker picker{.title = "Resume", .options = {}, .selected = 0};
+    OpenPicker picker{.title = "Resume"};
     for (const auto& [last_used, conversation] : recent) {
         if (conversation.metadata.id == api_.conversationId()) continue;
         picker.options.push_back({.label = ageText(conversation.last_used) + " ago",

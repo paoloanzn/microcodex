@@ -69,6 +69,12 @@ bool isShellLanguage(const std::string_view language) {
     return language == "bash" || language == "sh" || language == "shell";
 }
 
+// What a wrapped block puts before its first row and before every other row.
+struct Prefixes {
+    StyledLine first;
+    StyledLine continuation;
+};
+
 struct ListState {
     bool ordered = false;
     bool tight = true;
@@ -149,23 +155,14 @@ private:
     void enterBlock(const MD_BLOCKTYPE type, void* detail) {
         switch (type) {
             case MD_BLOCK_QUOTE: ++quote_depth_; break;
-            case MD_BLOCK_UL: {
+            case MD_BLOCK_UL:
                 finishPendingText();
-                const auto& list = *static_cast<MD_BLOCK_UL_DETAIL*>(detail);
-                lists_.push_back({
-                    .ordered = false,
-                    .tight = list.is_tight != 0,
-                });
+                lists_.push_back({.tight = static_cast<MD_BLOCK_UL_DETAIL*>(detail)->is_tight != 0});
                 break;
-            }
             case MD_BLOCK_OL: {
                 finishPendingText();
                 const auto& list = *static_cast<MD_BLOCK_OL_DETAIL*>(detail);
-                lists_.push_back({
-                    .ordered = true,
-                    .tight = list.is_tight != 0,
-                    .next_number = list.start,
-                });
+                lists_.push_back({.ordered = true, .tight = list.is_tight != 0, .next_number = list.start});
                 break;
             }
             case MD_BLOCK_LI:
@@ -311,57 +308,42 @@ private:
 
     void beginParagraph() {
         beginTextBlock();
-        auto [first, continuation] = paragraphPrefixes();
-        first_prefix_ = std::move(first);
-        continuation_prefix_ = std::move(continuation);
+        if (!lists_.empty()) appendListPrefixes();
     }
 
     void beginTextBlock() {
         current_ = {};
         text_block_active_ = true;
         block_style_ = TB_DEFAULT;
-        auto [first, continuation] = quotePrefixes();
-        first_prefix_ = std::move(first);
-        continuation_prefix_ = std::move(continuation);
-    }
-
-    [[nodiscard]] std::pair<StyledLine, StyledLine> quotePrefixes() const {
-        StyledLine first;
-        StyledLine continuation;
+        prefixes_ = {};
         for (std::size_t depth = 0; depth < quote_depth_; ++depth) {
-            appendSpan(first, "│ ", quote_color | TB_DIM);
-            appendSpan(continuation, "│ ", quote_color | TB_DIM);
+            appendPrefix("│ ", quote_color | TB_DIM);
         }
-        return {std::move(first), std::move(continuation)};
     }
 
-    std::pair<StyledLine, StyledLine> paragraphPrefixes() {
-        auto [first, continuation] = quotePrefixes();
-        if (lists_.empty()) {
-            return {std::move(first), std::move(continuation)};
-        }
+    void appendPrefix(const std::string_view text, const uintattr_t style = TB_DEFAULT) {
+        appendSpan(prefixes_.first, text, style);
+        appendSpan(prefixes_.continuation, text, style);
+    }
 
-        const std::string nesting((lists_.size() - 1) * 2, ' ');
-        appendSpan(first, nesting);
-        appendSpan(continuation, nesting);
-
+    // Only the first block of a list item shows its marker. The others are
+    // indented by the marker's width.
+    void appendListPrefixes() {
+        appendPrefix(std::string((lists_.size() - 1) * 2, ' '));
         ListState& list = lists_.back();
-        const std::string marker = list.marker_pending ? list.marker : std::string{};
-        if (!marker.empty()) {
-            appendSpan(first, marker, marker_color);
-            list.marker_pending = false;
+        const std::string indent(static_cast<std::size_t>(textWidth(list.marker)), ' ');
+        if (list.marker_pending) {
+            appendSpan(prefixes_.first, list.marker, marker_color);
+        } else {
+            appendSpan(prefixes_.first, indent);
         }
-        const int marker_width = textWidth(list.marker);
-        appendSpan(continuation, std::string(static_cast<std::size_t>(marker_width), ' '));
-        if (marker.empty()) {
-            appendSpan(first, std::string(static_cast<std::size_t>(marker_width), ' '));
-        }
-        return {std::move(first), std::move(continuation)};
+        appendSpan(prefixes_.continuation, indent);
+        list.marker_pending = false;
     }
 
     void finishTextBlock(const bool blank_after) {
         if (!current_.spans.empty()) {
-            appendLines(lines_, wrapStyledSpans(current_.spans, width_, first_prefix_, continuation_prefix_));
+            appendLines(lines_, wrapStyledSpans(current_.spans, width_, prefixes_.first, prefixes_.continuation));
         }
         current_ = {};
         text_block_active_ = false;
@@ -430,16 +412,11 @@ private:
             lines_.push_back(std::move(language));
         }
 
-        const StyledLine first = lineWithPrefix({{.text = "  ", .foreground = muted_color}}, code_background, true);
-        const StyledLine& continuation = first;
-        if (isShellLanguage(code_language_)) {
-            const std::vector<StyledSpan> highlighted = highlightShell(code_);
-            appendLines(lines_, wrapStyledSpans(highlighted, width_, first, continuation));
-        } else {
-            const StyledSpan code_span{.text = code_, .foreground = code_color};
-            appendLines(lines_,
-                        wrapStyledSpans(std::span<const StyledSpan>(&code_span, 1), width_, first, continuation));
-        }
+        const StyledLine prefix = lineWithPrefix({{.text = "  ", .foreground = muted_color}}, code_background, true);
+        const std::vector<StyledSpan> code = isShellLanguage(code_language_)
+                                                 ? highlightShell(code_)
+                                                 : std::vector<StyledSpan>{{.text = code_, .foreground = code_color}};
+        appendLines(lines_, wrapStyledSpans(code, width_, prefix, prefix));
     }
 
     void finishTableCell() {
@@ -570,8 +547,7 @@ private:
     int width_;
     std::vector<StyledLine> lines_;
     StyledLine current_;
-    StyledLine first_prefix_;
-    StyledLine continuation_prefix_;
+    Prefixes prefixes_;
     std::vector<uintattr_t> inline_styles_;
     std::vector<ListState> lists_;
     std::optional<TableState> table_;

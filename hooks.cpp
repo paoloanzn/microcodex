@@ -4,7 +4,6 @@
 #include "hooks.h"
 
 #include <bearssl_hash.h>
-#include <pthread.h>
 
 #include <fcntl.h>
 #include <stdlib.h>  // NOLINT(modernize-deprecated-headers): POSIX declares mkstemp here.
@@ -28,6 +27,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -56,19 +56,14 @@ constexpr auto pre = HookKind::PreToolUse;
 constexpr auto post = HookKind::PostToolUse;
 constexpr auto stop = HookKind::Stop;
 
-[[gnu::noinline]] const char* label(HookKind event) {
-    static constexpr auto names =
-        std::to_array<const char*>({"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"});
+const char* label(const HookKind event) {
+    static constexpr std::array names{"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"};
     return std::span(names)[static_cast<std::size_t>(event)];
 }
 
-[[gnu::noinline]] View trimmed(const View text) { return trim(text, " \t\r\n"); }
+View trimmed(const View text) { return trim(text, " \t\r\n"); }
 
-[[gnu::noinline]] void append(std::string& to, const char* text) { to += text; }
-[[gnu::noinline]] void assign(std::string& to, View text) { to.assign(text); }
-[[gnu::noinline]] void quote(std::string& to, View text) { json::appendJsonString(to, text); }
-
-[[gnu::noinline]] bool object(View text) {
+bool object(View text) {
     std::size_t position = 0;
     return text.starts_with('{') && json::skipJsonValue(text, position) && position == text.size();
 }
@@ -77,17 +72,17 @@ constexpr auto stop = HookKind::Stop;
 // at its boundary. Absent optional fields still take their defaults.
 struct Decoder {
     const char* error = nullptr;
-    [[gnu::noinline]] void require(bool valid, const char* message) {
+    void require(bool valid, const char* message) {
         if (!valid && !error) error = message;
     }
 
-    [[gnu::noinline]] View member(View data, const char* key) {
+    View member(View data, const char* key) {
         const auto value = json::findJsonMember(data, key);
         require(value.has_value(), "Expected an object");
         return value ? value->value_or(View{}) : View{};
     }
 
-    [[gnu::noinline]] const char* field(std::string& target, View data, const char* key) {
+    const char* field(std::string& target, View data, const char* key) {
         const auto value = member(data, key);
         if (value.empty() || value == "null") return "";
         auto result = json::string(value);
@@ -103,7 +98,7 @@ struct Decoder {
         const char* positive = "";
         const char* negative = "";
     };
-    [[gnu::noinline]] int choice(View data, const char* key, Choices words) {
+    int choice(View data, const char* key, Choices words) {
         std::string storage;
         const char* word = field(storage, data, key);
         if (*word == '\0') return 0;
@@ -113,14 +108,14 @@ struct Decoder {
         return 0;
     }
 
-    [[gnu::noinline]] bool flag(View data, const char* key, bool fallback = false) {
+    bool flag(View data, const char* key, bool fallback = false) {
         const auto value = member(data, key);
         if (value.empty()) return fallback;
         require(value == "true" || value == "false", "Expected a boolean");
         return value == "true";
     }
 
-    [[gnu::noinline]] std::size_t number(View data, const char* key, std::size_t fallback) {
+    std::size_t number(View data, const char* key, std::size_t fallback) {
         const auto value = member(data, key);
         if (value.empty()) return fallback;
         const auto parsed = json::unsignedInteger<std::size_t>(value);
@@ -128,7 +123,7 @@ struct Decoder {
         return parsed.value_or(fallback);
     }
 
-    [[gnu::noinline]] std::vector<View> array(View data, const char* key) {
+    std::vector<View> array(View data, const char* key) {
         const auto value = member(data, key);
         if (value.empty()) return {};
         auto elements = json::jsonArrayElements(value);
@@ -139,17 +134,18 @@ struct Decoder {
 
 // Bind trust to the file, event, position and exact declaration. Use
 // the same encoding when constructing the ID across registry reloads.
-[[gnu::noinline]] void fingerprint(std::string& id, const std::string& identity) {
+std::string fingerprint(const std::string_view identity) {
     std::array<unsigned char, br_sha256_SIZE> digest{};
     br_sha256_context context{};
     br_sha256_init(&context);
     br_sha256_update(&context, identity.data(), identity.size());
     br_sha256_out(&context, digest.data());
-    constexpr View digits = "0123456789abcdef";
-    for (const auto byte : digest) {
-        id += digits[byte >> 4];
-        id += digits[byte & 15];
+    std::string id;
+    for (const unsigned char byte : digest) {
+        id += hex_digits[byte >> 4U];
+        id += hex_digits[byte & 15U];
     }
+    return id;
 }
 
 // Only this part of a declaration has to outlive a registry reload.
@@ -247,7 +243,7 @@ struct Matcher {
             for (auto& ch : chars) ch = !ch;
     }
 
-    [[gnu::noinline]] void atom(Offsets& offsets, unsigned depth) {
+    void atom(Offsets& offsets, unsigned depth) {
         check(!rest.empty() && !View("*+?{").contains(rest.front()));
         if (take('(')) {
             offsets = expression(offsets, depth + 1);
@@ -317,7 +313,7 @@ struct Matcher {
         rest = after;
     }
 
-    [[gnu::noinline]] Offsets expression(const Offsets& initial, unsigned depth) {
+    Offsets expression(const Offsets& initial, unsigned depth) {
         if (depth >= 64) {
             valid = false;
             return initial;
@@ -339,7 +335,7 @@ struct Matcher {
     }
 };
 
-[[gnu::noinline]] bool matches(View pattern, View name, bool* valid = nullptr) {
+bool matches(View pattern, View name, bool* valid = nullptr) {
     if (pattern.empty() || pattern == "*") return true;
     if (pattern.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_|") != View::npos) {
         Matcher matcher{.rest = pattern, .name = name};
@@ -361,15 +357,10 @@ struct Registry {
     std::string trust_path;
     std::string cwd;
 
-    [[gnu::noinline]] void warn(const std::string& path, const char* reason) {
-        quote(warning, path);
-        append(warning, ": ");
-        append(warning, reason);
-        warning += '\n';
-    }
+    void warn(const std::string& path, const char* reason) { json::append(warning, "$: $\n", path, json::Raw{reason}); }
 
-    [[gnu::noinline]] void declare(const std::string& path, HookKind event, const std::string& matcher, View data,
-                                   std::size_t group_index, std::size_t index) {
+    void declare(const std::string& path, HookKind event, const std::string& matcher, View data,
+                 std::size_t group_index, std::size_t index) {
         Decoder fields;
         auto& handler = handlers.emplace_back();
         auto& action = handler.action;
@@ -393,14 +384,8 @@ struct Registry {
         handler.path = path;
         handler.matcher = matcher;
         std::string identity;
-        quote(identity, path);
-        append(identity, label(event));
-        identity += std::to_string(group_index);
-        identity += ':';
-        identity += std::to_string(index);
-        quote(identity, matcher);
-        identity += data;
-        fingerprint(handler.id, identity);
+        json::append(identity, "$$$:$$$", path, json::Raw{label(event)}, group_index, index, matcher, json::Raw{data});
+        handler.id = fingerprint(identity);
     }
 
     void loadGroup(Decoder& fields, const std::string& path, HookKind event, View group, std::size_t group_index) {
@@ -414,7 +399,7 @@ struct Registry {
         for (const auto data : fields.array(group, "hooks")) declare(path, event, matcher, data, group_index, index++);
     }
 
-    [[gnu::noinline]] void read(const io::File& file, const std::string& path) {
+    void read(const io::File& file, const std::string& path) {
         constexpr auto max_bytes = std::size_t{1024} * 1024;
         const auto contents = file.readAt(0, std::min<std::size_t>(max_bytes + 1, file.size().value_or(0)));
         if (!contents || contents->size() > max_bytes || !object(trimmed(*contents))) {
@@ -437,15 +422,13 @@ struct Registry {
         }
     }
 
-    [[gnu::noinline]] void readTrust() {
+    void readTrust() {
         io::LineReader trust(trust_path);
         std::string line;
         while (trust.getline(line)) {
             if (line.size() != 65 || (line.front() != '+' && line.front() != '-')) continue;
             for (auto& handler : handlers) {
-                if (std::memcmp(&line[1], handler.id.data(), 64) == 0) {
-                    handler.approval = static_cast<Approval>(line.front());
-                }
+                if (line.ends_with(handler.id)) handler.approval = static_cast<Approval>(line.front());
             }
         }
     }
@@ -458,23 +441,15 @@ struct Registry {
         return true;
     }
 
-    [[nodiscard]] [[gnu::noinline]] std::string list() const {
+    [[nodiscard]] std::string list() const {
         std::string result = warning;
         for (const auto& handler : handlers) {
+            const bool trusted = handler.approval == Approval::Trusted;
             View status = handler.approval == Approval::Disabled ? "disabled" : "review";
-            if (handler.approval == Approval::Trusted) status = "trusted";
-            append(result, label(handler.action.event));
-            result += ' ';
-            json::appendJsonString(result, handler.matcher);
-            append(result, " [");
-            result += status;
-            append(result, "] ");
-            json::appendJsonString(result, handler.path);
-            result += '\n';
-            json::appendJsonString(result, handler.action.command);
-            append(result, handler.approval == Approval::Trusted ? "\n/hooks disable " : "\n/hooks trust ");
-            result += View(handler.id).substr(0, 12);
-            result += '\n';
+            if (trusted) status = "trusted";
+            json::append(result, "$ $ [$] $\n$\n/hooks $ $\n", json::Raw{label(handler.action.event)}, handler.matcher,
+                         json::Raw{status}, handler.path, handler.action.command,
+                         json::Raw{trusted ? "disable" : "trust"}, json::Raw{View(handler.id).substr(0, 12)});
         }
         return result;
     }
@@ -507,76 +482,50 @@ bool selects(const Handler& handler, const HookEvent& event) {
     return matches(handler.matcher, alias);
 }
 
-[[gnu::noinline]] void property(std::string& text, const char* key, View value) {
-    if (text.size() > 1) text += ',';
-    json::appendJsonString(text, key);
-    text += ':';
-    json::appendJsonString(text, value);
-}
-
-void toolResponse(std::string& text, const HookEvent& event) {
-    if (View(event.tool->name) == "bash" && object(event.output)) {
+// What the event's tool returned. A command's two streams are joined, as in
+// Codex.
+std::string toolResponse(const HookEvent& event) {
+    if (event.tool->name == "bash" && object(event.output)) {
         const auto out = json::requiredJsonString(event.output, "stdout");
         const auto err = json::requiredJsonString(event.output, "stderr");
-        if (out && err) {
-            property(text, "tool_response", concat({*out, *err}));
-            return;
-        }
+        if (out && err) return *out + *err;
     }
-    property(text, "tool_response", event.output);
+    return std::string(event.output);
 }
 
-std::string payload(const HookTurn& turn, const HookEvent& event, View cwd, bool roots) {
+std::string payload(const HookTurn& turn, const HookEvent& event, const View cwd, const bool roots) {
     std::string text;
-    text += '{';
-    property(text, "hook_event_name", label(event.name));
-    property(text, "session_id", turn.session);
-    if (turn.transcript.empty())
-        append(text, R"(,"transcript_path":null)");
-    else
-        property(text, "transcript_path", turn.transcript);
-    property(text, "cwd", cwd);
-    property(text, "model", turn.model);
-    property(text, "permission_mode", "bypassPermissions");
-    if (event.name == start)
-        property(text, "source", event.text);
-    else
-        property(text, "turn_id", turn.turn);
-    if (event.name == prompt) property(text, "prompt", event.text);
-    if (event.tool) {
-        const auto& call = *event.tool;
-        const auto args = trimmed(call.arguments);
-        property(text, "tool_name", toolName(call.name));
-        property(text, "tool_use_id", call.call_id);
-        append(text, R"(,"tool_input":)");
-        text += object(args) ? args : "null";
-        if (event.name == post) toolResponse(text, event);
+    json::append(text, R"({"hook_event_name":$,"session_id":$,"transcript_path":$,"cwd":$,"model":$)",
+                 label(event.name), turn.session, json::NullIfEmpty{turn.transcript}, cwd, turn.model);
+    text += R"(,"permission_mode":"bypassPermissions")";
+    if (event.name == start) {
+        json::append(text, R"(,"source":$)", event.text);
+    } else {
+        json::append(text, R"(,"turn_id":$)", turn.turn);
+    }
+    if (event.name == prompt) json::append(text, R"(,"prompt":$)", event.text);
+    if (event.tool != nullptr) {
+        const CodexToolCall& call = *event.tool;
+        const View arguments = trimmed(call.arguments);
+        json::append(text, R"(,"tool_name":$,"tool_use_id":$,"tool_input":$)", toolName(call.name), call.call_id,
+                     json::Raw{object(arguments) ? arguments : "null"});
+        if (event.name == post) json::append(text, R"(,"tool_response":$)", toolResponse(event));
     }
     if (event.name == stop) {
-        append(text, R"(,"stop_hook_active":)");
-        append(text, event.stop_active ? "true" : "false");
-        if (event.text.empty())
-            append(text, R"(,"last_assistant_message":null)");
-        else
-            property(text, "last_assistant_message", event.text);
+        json::append(text, R"(,"stop_hook_active":$,"last_assistant_message":$)", event.stop_active,
+                     json::NullIfEmpty{event.text});
     }
-    if (roots && (event.tool || event.name == stop)) {
-        append(text, R"(,"workspace_roots":[)");
-        json::appendJsonString(text, cwd);
-        text += ']';
-    }
-    text += '}';
-    return text;
+    if (roots && (event.tool != nullptr || event.name == stop)) json::append(text, R"(,"workspace_roots":[$])", cwd);
+    return text + '}';
 }
 
 void spill(std::string& text, std::size_t limit) {
     if (limit == 0 || (text.size() + 3) / 4 <= limit) return;
-    const char* dir = std::getenv("TMPDIR");
-    auto path = concat({dir && *dir != '\0' ? dir : "/tmp", "/microcodex-hook.XXXXXX"});
-    const int fd = mkstemp(path.data());
-    const bool saved = fd != -1 && io::writeAll(fd, text);
-    if (fd != -1) close(fd);
-    if (!saved && fd != -1) unlink(path.c_str());
+    const View directory = io::environmentValue("TMPDIR");
+    std::string path = concat({directory.empty() ? "/tmp" : directory, "/microcodex-hook.XXXXXX"});
+    const auto file = io::File::adopt(mkstemp(path.data()));
+    const bool saved = file && io::writeAll(file.get(), text);
+    if (!saved && file) unlink(path.c_str());
     auto left = limit * 2;
     auto right = text.size() - left;
     while (left != 0 && (static_cast<unsigned char>(text[left]) & 0xc0) == 0x80) --left;
@@ -606,9 +555,9 @@ struct Output : Decoder {
         field(explanation, specific, "permissionDecisionReason");
         const auto updated = member(specific, "updatedInput");
         if (permission == 1 && updated.empty() && !trimmed(explanation).empty())
-            assign(effect.block, trimmed(explanation));
+            effect.block = trimmed(explanation);
         else if (permission == -1 && object(updated))
-            assign(effect.updated_input, updated);
+            effect.updated_input = updated;
         else
             require(permission == 0 && explanation.empty() && updated.empty(), "Invalid PreToolUse decision");
     }
@@ -619,17 +568,15 @@ struct Output : Decoder {
             effect.block = std::move(reason);
         else if (!stop_reason.empty())
             effect.block = std::move(stop_reason);
-        else {
-            append(effect.block, label(event));
-            append(effect.block, " hook stopped execution");
-        }
+        else
+            effect.block = concat({label(event), " hook stopped execution"});
     }
 
     void parseOutput(Outcome& result, HookKind event, View data) {
         if (data.empty()) return;
         if (data.front() != '{' && data.front() != '[') {
             require(event != stop, "Invalid hook JSON");
-            if (event == start || event == prompt) assign(result.context, data);
+            if (event == start || event == prompt) result.context = data;
             return;
         }
         require(object(data), "Invalid hook JSON");
@@ -659,17 +606,17 @@ struct Output : Decoder {
             stopExecution(effect, event, reason, stop_reason);
         } else if (choice(data, "decision", {.positive = "block"}) == 1) {
             require(event != start && !trimmed(reason).empty(), "Expected block + reason");
-            assign(effect.block, trimmed(reason));
+            effect.block = trimmed(reason);
         } else if (event == post || event == pre)
             require(reason.empty(), "Expected block + reason");
     }
 };
 
-[[gnu::noinline]] void execute(Outcome& result, const Command& handler, View input, const std::stop_token token) {
+void execute(Outcome& result, const Command& handler, View input, const std::stop_token token) {
     auto command = runHookCommand(handler.command, input, handler.timeout_seconds, token);
     result.finished = std::chrono::steady_clock::now();
     if (command && command->error_code == 2 && handler.event != start && !trimmed(command->errors).empty()) {
-        assign(result.decision.block, trimmed(command->errors));
+        result.decision.block = trimmed(command->errors);
         return;
     }
     Output fields;
@@ -687,13 +634,8 @@ struct Output : Decoder {
         failure = fields.error;
     else
         failure = concat({"exit code ", std::to_string(command->error_code)});
-    result.message.clear();
-    append(result.message, label(handler.event));
-    append(result.message, " hook failed: ");
-    result.message += failure;
-    result.decision.updated_input.clear();
-    result.decision.block.clear();
-    result.decision.stop = false;
+    result.message = concat({label(handler.event), " hook failed: ", failure});
+    result.decision = {};
     result.context.clear();
     if (handler.fail_closed) result.decision.block = result.message;
 }
@@ -703,44 +645,38 @@ struct ReviewHooks {
     std::expected<std::string, std::string> operator()(CodexApi& api) const { return api.reviewHooks(arguments); }
 };
 
-// No job borrows the session or registry once launched. The thread has a
-// stable list node until joined, even across a configuration reload.
+// One command that runs, or has run, for an event. It borrows nothing from the
+// session or the registry, so a configuration reload cannot affect it. Its
+// address must not change while its thread runs.
 struct Job {
     Command action;
     std::string input;
     std::stop_token token;
     Outcome output;
     std::atomic<bool> done = false;
-    pthread_t thread{};
-    bool running = false;
+    // Destroyed first: it joins the thread that uses the members above.
+    std::jthread thread;
 
     Job(Command command, std::string data, const std::stop_token cancel)
         : action(std::move(command)), input(std::move(data)), token(cancel) {}
-    Job(const Job&) = delete;
-    Job& operator=(const Job&) = delete;
-    Job(Job&&) = delete;
-    Job& operator=(Job&&) = delete;
-    ~Job() { join(); }
 
-    void join() {
-        if (running) pthread_join(thread, nullptr);
-        running = false;
-    }
-
-    static void* work(void* context) {
-        auto& self = *static_cast<Job*>(context);
-        execute(self.output, self.action, self.input, self.token);
-        self.done = true;
-        return nullptr;
+    void run() {
+        execute(output, action, input, token);
+        done = true;
     }
 
     void launch() {
-        running = pthread_create(&thread, nullptr, work, this) == 0;
-        if (!running) {
+        try {
+            thread = std::jthread([this] { run(); });
+        } catch (const std::system_error&) {
             output.message = "Cannot launch hook";
             if (action.fail_closed) output.decision.block = output.message;
             done = true;
         }
+    }
+
+    void join() {
+        if (thread.joinable()) thread.join();
     }
 };
 
@@ -781,8 +717,7 @@ struct Hooks::State {
         }
     }
 
-    [[gnu::cold]] static void loadLayers(std::unique_ptr<State>& state, View home, std::size_t depth,
-                                         const std::string& home_file) {
+    static void loadLayers(std::unique_ptr<State>& state, View home, std::size_t depth, const std::string& home_file) {
         std::error_code error;
         const auto cwd = std::filesystem::current_path(error).string();
         if (error) return;
@@ -813,14 +748,14 @@ struct Hooks::State {
         state->registry.readTrust();
     }
 
-    [[gnu::noinline]] void accept(const HookTurn& turn, Outcome& outcome) {
+    void accept(const HookTurn& turn, Outcome& outcome) {
         notice(turn, outcome.message);
         if (!outcome.context.empty()) HookTurn::addItem(pending, std::move(outcome.context));
     }
 
     void launch(const HookTurn& turn, const HookEvent& event, std::list<Job>& jobs);
 
-    [[gnu::noinline]] void collect(const HookTurn& turn) {
+    void collect(const HookTurn& turn) {
         std::erase_if(background, [&](auto& job) {
             if (!job.done) return false;
             accept(turn, job.output);
@@ -829,7 +764,7 @@ struct Hooks::State {
     }
 };
 
-[[gnu::noinline]] HookTurn CodexApi::hookTurn(const std::string_view id, const std::stop_token& token) const {
+HookTurn CodexApi::hookTurn(const std::string_view id, const std::stop_token& token) const {
     return {
         .session = session_id_,
         .turn = id,
@@ -839,14 +774,13 @@ struct Hooks::State {
         .token = token};
 }
 
-[[gnu::noinline]] std::expected<std::string, std::string> CodexApi::reviewHooks(const std::string_view arguments) {
+std::expected<std::string, std::string> CodexApi::reviewHooks(const std::string_view arguments) {
     const std::lock_guard lock(turn_mutex_);
     if (turn_running_) return std::unexpected("Cannot review hooks during a turn");
     return hooks_.review(arguments);
 }
 
-[[gnu::noinline]] std::string Hooks::checkSubmission(const HookTurn& turn, std::string_view& source,
-                                                     const std::string_view message) {
+std::string Hooks::checkSubmission(const HookTurn& turn, std::string_view& source, const std::string_view message) {
     // Defer SessionStart until the worker has a cancellation token. Never
     // invoke user commands or emit callbacks under the conversation lock.
     std::string reason;
@@ -862,8 +796,8 @@ struct Hooks::State {
     return reason;
 }
 
-[[gnu::noinline]] bool Hooks::continueAfterStop(const HookTurn& turn, const std::string_view message, const bool active,
-                                                std::vector<std::string>& items) {
+bool Hooks::continueAfterStop(const HookTurn& turn, const std::string_view message, const bool active,
+                              std::vector<std::string>& items) {
     auto reason = run(turn, {.name = stop, .text = message, .stop_active = active});
     if (turn.token.stop_requested() || reason.empty()) return false;
     notice(turn, reason);
@@ -871,7 +805,7 @@ struct Hooks::State {
     return true;
 }
 
-[[gnu::noinline]] UpdateApi Hooks::command(const std::string_view arguments) {
+UpdateApi Hooks::command(const std::string_view arguments) {
     return UpdateApi{ReviewHooks{.arguments = std::string(arguments)}};
 }
 
@@ -889,7 +823,7 @@ void Hooks::reset() {
     state_->pending.clear();
 }
 
-[[gnu::noinline]] std::expected<std::string, std::string> Hooks::review(View arguments) {
+std::expected<std::string, std::string> Hooks::review(View arguments) {
     if (arguments.empty()) {
         State::discover(state_);
         if (!state_ || (state_->registry.handlers.empty() && state_->registry.warning.empty()))
@@ -927,10 +861,10 @@ void Hooks::State::launch(const HookTurn& turn, const HookEvent& event, std::lis
                                        async ? cancel.get_token() : turn.token);
         if (async || jobs.size() > 1) job.launch();
     }
-    if (!jobs.empty()) Job::work(&jobs.front());
+    if (!jobs.empty()) jobs.front().run();
 }
 
-[[gnu::noinline]] std::string Hooks::run(const HookTurn& turn, const HookEvent& event, std::string* input) {
+std::string Hooks::run(const HookTurn& turn, const HookEvent& event, std::string* input) {
     if (!state_ || turn.token.stop_requested()) return {};
     auto& registry = state_->registry;
     HookDecision decision;
@@ -967,13 +901,11 @@ void Hooks::State::launch(const HookTurn& turn, const HookEvent& event, std::lis
     return std::move(decision.block);
 }
 
-[[gnu::noinline]] void Hooks::appendContext(const HookTurn& turn, std::vector<std::string>& items) {
+void Hooks::appendContext(const HookTurn& turn, std::vector<std::string>& items) {
     state_->collect(turn);
     for (const auto& context : state_->pending) {
-        std::string text;
-        append(text, R"({"type":"message","role":"developer","content":[{"type":"input_text","text":)");
-        quote(text, context);
-        append(text, "}]}");
+        std::string text = json::object(
+            R"({"type":"message","role":"developer","content":[{"type":"input_text","text":$}]})", context);
         HookTurn::addItem(items, std::move(text));
     }
     state_->pending.clear();
