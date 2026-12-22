@@ -16,8 +16,8 @@ bool isSubAgent();
 
 // Creates the filesystem and command tools used by the first coding agent,
 // and the agent tool unless this process is already a sub-agent.
-// `interactive` adds ask_user_question, which needs the terminal UI's user
-// to answer it. The tool definitions are immutable. Callers should still
+// `interactive` adds ask_user_question, which needs a user to answer it,
+// so one-shot prompts leave it out. The tool definitions are immutable. Callers should still
 // avoid overlapping filesystem mutations when executing their calls in parallel.
 std::vector<std::shared_ptr<const ToolBase>> makeCodingTools(bool interactive);
 

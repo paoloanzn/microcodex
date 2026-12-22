@@ -2,18 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <signal.h>  // NOLINT(modernize-deprecated-headers): POSIX declares sigwait here.
-#include <unistd.h>
 
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <csignal>
 #include <cstddef>
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
 #include <limits>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -22,6 +19,8 @@
 #include <thread>
 #include <utility>
 #ifdef MICROCODEX_STATIC_RUNTIME
+#include <unistd.h>
+
 #include <exception>
 #include <new>
 #endif
@@ -30,16 +29,15 @@
 #include "api.h"
 #include "concat.h"
 #include "conversation.h"
-#include "edit.h"
 #include "event-emitter.h"
 #include "io.h"
 #include "json.h"
 #include "model-catalog.h"
 #include "oauth.h"
 #include "response-item.h"
+#include "serve.h"
 #include "size-policy.h"
 #include "slash-command.h"
-#include "turn-worker.h"
 #include "ui.h"
 
 MICROCODEX_SIZE_BEGIN
@@ -300,126 +298,6 @@ int runPrompt(CodexApiConfig config, const std::string_view prompt) {
     return response ? 0 : 1;
 }
 
-// The serve protocol's name for an event, and the key its text goes under.
-struct EventNames {
-    std::string_view event;
-    std::string_view text_key;
-};
-
-constexpr EventNames eventNames(const CodexEventType type) {
-    switch (type) {
-        case CodexEventType::TurnStarted: return {.event = "turn_started", .text_key = {}};
-        case CodexEventType::TextDelta: return {.event = "text_delta", .text_key = "text"};
-        case CodexEventType::ToolStarted: return {.event = "tool_started", .text_key = "args"};
-        case CodexEventType::ToolFinished: return {.event = "tool_finished", .text_key = "output"};
-        case CodexEventType::TurnCompleted: return {.event = "turn_completed", .text_key = "text"};
-        case CodexEventType::TurnInterrupted: return {.event = "turn_interrupted", .text_key = "reason"};
-        case CodexEventType::HookMessage: return {.event = "hook", .text_key = "message"};
-        case CodexEventType::Steered: return {.event = "steered", .text_key = "text"};
-        case CodexEventType::Error: break;
-    }
-    return {.event = "error", .text_key = "message"};
-}
-
-// An edit's display data. Each hunk's lines are prefixed like a unified diff.
-void appendEdit(std::string& line, const EditResult& edit) {
-    const auto add = [&line](const char prefix, const std::string& text) {
-        if (line.back() != '[') line += ',';
-        json::appendJsonString(line, prefix + text);
-    };
-    json::append(line, R"(,"edit":{"path":$,"hunks":[)", edit.path);
-    for (const EditHunk& hunk : edit.hunks) {
-        if (line.back() != '[') line += ',';
-        json::append(line, R"({"old_start":$,"new_start":$,"lines":[)", hunk.old_start, hunk.new_start);
-        if (const auto& before = hunk.context_before) add(' ', *before);
-        for (const std::string& text : hunk.removed_lines) add('-', text);
-        for (const std::string& text : hunk.added_lines) add('+', text);
-        if (const auto& after = hunk.context_after) add(' ', *after);
-        line += "]}";
-    }
-    line += "]}";
-}
-
-// One line of the serve protocol. Empty fields are left out. `id` is the raw
-// JSON id of the command an error is about.
-std::string jsonEvent(const CodexEvent& event, const std::string_view id = {}) {
-    const EventNames names = eventNames(event.type);
-    std::string line;
-    json::append(line, R"({"event":$)", names.event);
-    if (!id.empty()) json::append(line, R"(,"id":$)", json::Raw{id});
-    json::append(line, R"(,"turn":$,"call":$,"tool":$)", json::OmitIfEmpty{event.turn_id},
-                 json::OmitIfEmpty{event.call_id}, json::OmitIfEmpty{event.tool_name});
-    if (!names.text_key.empty() && !event.text.empty()) json::append(line, ",$:$", names.text_key, event.text);
-    if (event.type == CodexEventType::ToolFinished) json::append(line, R"(,"ok":$)", event.succeeded);
-    if (event.edit) appendEdit(line, *event.edit);
-    return line + '}';
-}
-
-void startServedTurn(const CodexApi& agent, detail::TurnWorker& turn, std::string message) {
-    turn.start(std::move(message));
-    // Until the turn runs, so that an interrupt sent right after the send reaches it.
-    while (!agent.turnInProgress() && !turn.ready()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-}
-
-// Waits for the next line of stdin. Meanwhile, while no turn runs, a
-// background command that ended starts one. Returns false when the session is
-// to end.
-bool nextCommand(io::LineReader& input, CodexApi& agent, detail::TurnWorker& turn, std::string& line) {
-    while (detail::end_requested == 0) {
-        if (input.ready(250)) return input.getline(line);
-        if (turn.active() && !turn.ready()) continue;
-        std::string news = agent.takeSteer({}, true);
-        if (!news.empty()) startServedTurn(agent, turn, std::move(news));
-    }
-    return false;
-}
-
-// Serves one conversation as JSON lines: commands on stdin, events on stdout.
-// Turns run on a worker, so stdin is read, and an interrupt honored, while one
-// runs. A client that stops reading stdout pauses the turn at its next event.
-// Closing stdin interrupts a running turn and ends the session.
-int runServe(CodexApiConfig config) {
-    std::mutex output;
-    const auto print = [&output](const CodexEvent& event, const std::string_view id = {}) {
-        const std::lock_guard lock(output);
-        io::out() << jsonEvent(event, id) << '\n' << io::flush;
-    };
-    CodexEventEmitter events([&print](const CodexEvent& event) { print(event); });
-    CodexApi agent(std::move(config), events);
-    connectAgentTool(agent);
-    if (auto ready = agent.initializeConversation(); !ready) {
-        print({.type = CodexEventType::Error, .text = std::move(ready.error())});
-        return 1;
-    }
-    io::out() << json::object(R"({"event":"conversation","id":$})", agent.conversationId().value_or("")) << '\n'
-              << io::flush;
-
-    // A turn's result needs no reply: its last event already reports it.
-    detail::TurnWorker turn(agent);
-    io::LineReader input(io::File::borrow(STDIN_FILENO));
-    detail::watchEndRequests();
-    for (std::string line; nextCommand(input, agent, turn, line);) {
-        const auto op = json::jsonStringMember(line, "op");
-        const auto text = json::jsonStringMember(line, "text");
-        std::string error;
-        if (!op || !text) {
-            error = "Invalid command: " + (op ? text.error() : op.error());
-        } else if (*op == "interrupt") {
-            agent.interrupt();
-        } else if (*op != "send" || text->value_or("").empty()) {
-            error = R"(Expected {"op":"send","text":"..."} or {"op":"interrupt"})";
-        } else if (turn.ready() || !agent.steer(text->value_or(""))) {
-            startServedTurn(agent, turn, text->value_or(""));
-        }
-        if (error.empty()) continue;
-        const auto id = json::findJsonMember(line, "id");
-        print({.type = CodexEventType::Error, .text = std::move(error)},
-              id ? id->value_or(std::string_view()) : std::string_view());
-    }
-    agent.shutdown();
-    return 0;  // turn's destructor waits for a running turn to end.
-}
-
 // A number from the environment, or nothing when the variable is unset or empty.
 std::expected<std::optional<std::size_t>, std::string> sizeSetting(const char* name) {
     const std::string_view text = io::environmentValue(name);
@@ -508,8 +386,8 @@ std::expected<std::optional<std::filesystem::path>, std::string> prepareResume(A
 std::expected<CodexApiConfig, std::string> configureAgent(AgentRequest& request,
                                                           std::optional<std::filesystem::path> resume_path,
                                                           const OAuthCredentials& credentials) {
-    // Only the terminal UI has a user to answer ask_user_question.
-    const bool interactive = !request.serve && !request.prompt;
+    // A one-shot prompt has no user to answer ask_user_question.
+    const bool interactive = !request.prompt;
     auto config = makeCodingAgentConfig(std::move(request.model).value_or(std::string(default_model)), interactive);
     config.resume_conversation = std::move(resume_path);
     applyOAuthCredentials(config, credentials);
@@ -573,9 +451,9 @@ std::expected<int, std::string> run(Arguments arguments, const std::string_view 
     if (!saved) return std::unexpected(concat({"Not logged in. Run '", executable, " login' first."}));
 
     TRY(config, configureAgent(*request, std::move(resume_path), *saved));
-    if (request->serve) return runServe(std::move(config));
     if (const std::optional<std::string>& prompt = request->prompt) return runPrompt(std::move(config), *prompt);
     TRY(commands, makeBuiltinSlashCommands());
+    if (request->serve) return runServe(std::move(config), commands);
     return done(runInteractive(std::move(config), commands));
 }
 

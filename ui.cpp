@@ -18,7 +18,6 @@
 #include <cstdlib>
 #include <ctime>
 #include <deque>
-#include <exception>
 #include <expected>
 #include <initializer_list>
 #include <limits>
@@ -30,27 +29,22 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <variant>
 #include <vector>
 
-#include "agent.h"
 #include "api.h"
 #include "ask-user-question.h"
-#include "bash.h"
 #include "composer.h"
 #include "concat.h"
-#include "conversation.h"
 #include "edit.h"
 #include "event-emitter.h"
 #include "markdown.h"
-#include "response-item.h"
+#include "session.h"
 #include "shell-highlight.h"
 #include "size-policy.h"
 #include "slash-command.h"
 #include "styled-text.h"
 #include "terminal.h"
 #include "tool.h"
-#include "turn-worker.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -70,8 +64,7 @@ using ui::textWidth;
 using ui::wrapStyledSpans;
 using ui::wrapStyledText;
 
-using detail::TurnWorker;
-using detail::Work;
+using Work = Session::Work;
 
 constexpr std::size_t maximum_transcript_bytes = std::size_t{512} * 1024;
 constexpr std::size_t maximum_tool_preview_bytes = std::size_t{16} * 1024;
@@ -261,9 +254,6 @@ struct TranscriptView {
     [[nodiscard]] std::size_t endLine() const { return first_line + static_cast<std::size_t>(rows - first_row); }
 };
 
-using detail::TurnWorker;
-using detail::Work;
-
 class PendingEvents {
 public:
     void push(const CodexEvent& event) noexcept {
@@ -333,14 +323,6 @@ struct TerminalGuard {
         tb_shutdown();
     }
 };
-
-// The notice in a message that the session wrote to the model in the user's
-// place. Empty for a message from the user.
-std::string_view sessionNotice(const std::string_view message) {
-    if (!message.starts_with("<turn_aborted>\n") && !message.starts_with("<background_command>\n")) return {};
-    const std::size_t start = message.find('\n') + 1;
-    return message.substr(start, message.rfind('\n') - start);
-}
 
 std::vector<StyledLine> collapseToolOutput(std::vector<StyledLine> output_lines) {
     if (output_lines.size() <= maximum_collapsed_tool_output_rows) {
@@ -790,26 +772,6 @@ ComposerLayout composerLayout(const Prompt& prompt, const int height, const bool
     return layout;
 }
 
-// The start of a message, as shown in a picker.
-std::string pickerLine(const std::string_view message) {
-    constexpr std::size_t maximum_bytes = 100;
-    std::string line(message.substr(0, message.find('\n')));
-    if (line.size() > maximum_bytes) line.resize(ui::previousUtf8(line, maximum_bytes));
-    return line;
-}
-
-// How long ago `last_used` was, for example: 5m, 3h or 2d.
-std::string ageText(const std::time_t last_used) {
-    const std::time_t minutes = (std::time(nullptr) - last_used) / 60;
-    if (minutes < 60) return std::to_string(minutes) + "m";
-    const std::time_t hours = minutes / 60;
-    return hours < 24 ? std::to_string(hours) + "h" : std::to_string(hours / 24) + "d";
-}
-
-std::string rewindCommand(const bool fork, const std::uint64_t turn) {
-    return (fork ? "/fork " : "/rewind ") + std::to_string(turn);
-}
-
 // The part of a transcript line between two columns, both included.
 std::string lineText(const StyledLine& line, const std::pair<int, int> columns) {
     std::string text;
@@ -887,17 +849,12 @@ std::expected<void, std::string> configureTerminal() {
     return checkTerminal(tb_set_output_mode(TB_OUTPUT_256), "Could not enable 256-color terminal output");
 }
 
-// The conversation on screen, and what keys and the worker do to it. It lives
-// on one thread; the worker reaches it only through `pending_`.
-class Session {
+// The session on screen, and what keys do to it. It lives on one thread; the
+// worker reaches it only through `pending_`.
+class TerminalUi final : public SessionView {
 public:
-    Session(CodexApiConfig config, const SlashCommandRegistry& commands)
-        : commands_(commands),
-          emitter_([this](const CodexEvent& event) { pending_.push(event); }),
-          api_(std::move(config), emitter_),
-          turn_(api_) {
-        connectAgentTool(api_);
-    }
+    TerminalUi(CodexApiConfig config, const SlashCommandRegistry& commands)
+        : session_(std::move(config), commands, *this) {}
 
     // Runs the UI until the user quits.
     std::expected<void, std::string> run();
@@ -905,22 +862,16 @@ public:
 private:
     std::expected<void, std::string> loop();
 
-    // The transcript.
-    void add(UiEntry entry);
+    // What the session shows. A turn's events wait in `pending_` for this thread.
+    void turnEvent(const CodexEvent& event) override { pending_.push(event); }
+    void show(const CodexEvent& event) override;
+    void openPicker(OpenPicker picker) override;
+    void askQuestions(const std::vector<UserQuestion>& questions) override;
+    void busyChanged() override;
     void addMessage(EntryKind kind, std::string_view text);
     void addNoticeOnce(EntryKind kind, std::string_view text);
-    bool refuseWhileActive(std::string_view error);
-    std::expected<void, std::string> addSavedItem(const SavedTurn& saved, const std::string& item);
-    std::expected<void, std::string> loadHistory();
-    void reloadTranscript();
-
-    // The worker.
-    void applyEvent(const CodexEvent& event);
     void applyPendingEvents();
     void refreshAgentStatus();
-    void startWorker(std::string message, Work work = Work::Turn);
-    void reportEndedCommand();
-    void collectFinishedTurn();
 
     // Drawing. The parts return lines; render() puts them on screen.
     [[nodiscard]] StyledLine workingLine() const;
@@ -933,26 +884,8 @@ private:
     [[nodiscard]] int renderWorkingFrame() const;
 
     // Messages and slash commands.
-    void sendMessage(std::string message);
     void submitInput();
-    bool runCommand(const std::string& line);
-    void openPicker(OpenPicker picker, std::string_view empty);
-    void openTurnPicker(bool fork);
-    void openConversationPicker(const ConversationList& recent);
-    bool askToRestoreFiles(std::uint64_t target, bool fork);
-
-    // Carry out what a slash command decided, one function for each effect.
-    void apply(const ShowNotice& notice) { addMessage(EntryKind::Notice, notice.text); }
-    void apply(const ShowError& error) { addMessage(EntryKind::Error, error.text); }
-    void apply(SetComposerText& draft) { composer_.setText(std::move(draft.text)); }
-    void apply(const Quit& /*quit*/) { quitting_ = true; }
-    void apply(const ResetConversation& reset);
-    void apply(const CompactConversation& compact);
-    void apply(const RewindConversation& rewind);
-    void apply(const ResumeConversation& resume);
-    void apply(const StopBackgroundCommand& stop);
-    void apply(OpenPicker& picker);
-    void apply(UpdateApi& update);
+    bool runCommand(std::string_view line);
 
     // Mouse selection.
     [[nodiscard]] std::optional<TextPoint> transcriptPoint(const tb_event& event) const;
@@ -975,13 +908,8 @@ private:
     void interruptOrClearInput();
     void recallMessage(bool older);
 
-    const SlashCommandRegistry& commands_;
     PendingEvents pending_;
-    CodexEventEmitter emitter_;
-    CodexApi api_;
-
     Transcript transcript_;
-    bool has_hooks_ = false;
     std::size_t scroll_ = 0;
     bool tool_output_expanded_ = false;
     std::optional<TextSelection> selection_;
@@ -995,21 +923,13 @@ private:
     std::size_t command_selection_ = 0;
     // The open slash-command picker. While it is set it takes the keys.
     std::optional<OpenPicker> picker_;
-    // The questions of the running turn's last successful ask_user_question
-    // call. They open in `question_` when the turn ends.
-    std::vector<UserQuestion> asked_questions_;
     // The open ask_user_question panel. While it is set it takes the keys.
     std::optional<OpenQuestions> question_;
 
     // What the footer shows.
     std::string status_ = "Ready";
-    std::string active_model_;
-    std::string active_effort_;
-    std::size_t context_percent_ = 0;
-    std::size_t background_commands_ = 0;
+    Session::Status agent_;
 
-    // What the worker does while it is active.
-    Work work_ = Work::Turn;
     std::chrono::steady_clock::time_point turn_started_at_;
     int working_row_ = -1;
     // A steering message is waiting for the running turn to read it.
@@ -1017,98 +937,32 @@ private:
     // The screen no longer shows the state. Every key sets it; everything
     // else that changes the state on its own sets it there.
     bool dirty_ = true;
-    bool quitting_ = false;
 
-    // Destroyed first: it joins the thread that uses the members above.
-    TurnWorker turn_;
+    // Destroyed first: its worker uses the members above.
+    Session session_;
 };
 
-void Session::add(UiEntry entry) {
-    transcript_.add(std::move(entry));
-    if (transcript_.trim()) selection_.reset();
+void TerminalUi::addMessage(const EntryKind kind, const std::string_view text) {
+    transcript_.add({.kind = kind, .text = std::string(text)});
 }
 
-void Session::addMessage(const EntryKind kind, const std::string_view text) {
-    add({.kind = kind, .text = std::string(text)});
-}
-
-void Session::addNoticeOnce(const EntryKind kind, const std::string_view text) {
+void TerminalUi::addNoticeOnce(const EntryKind kind, const std::string_view text) {
     if (transcript_.entries().empty() || transcript_.entries().back().text != text) addMessage(kind, text);
 }
 
-// Shows `error` and returns true while the worker has the agent.
-bool Session::refuseWhileActive(const std::string_view error) {
-    if (turn_.active()) addMessage(EntryKind::Error, error);
-    return turn_.active();
-}
-
-// Adds one saved response item to the transcript: a message, a tool call, or
-// the output of an earlier tool call. Other item types are skipped.
-std::expected<void, std::string> Session::addSavedItem(const SavedTurn& saved, const std::string& item) {
-    TRY(message, responseMessage(item));
-    if (message) {
-        if (has_hooks_ && message->role == "developer") return {};
-        const bool user = message->role == "user";
-        const std::string_view notice = user ? sessionNotice(message->text) : std::string_view{};
-        if (!notice.empty()) {
-            add({.kind = EntryKind::Notice, .turn_id = saved.id, .text = std::string(notice)});
-        } else {
-            add({.kind = user ? EntryKind::User : EntryKind::Assistant,
-                 .turn_id = saved.id,
-                 .text = std::move(message->text)});
-        }
-        return {};
-    }
-    TRY(call, responseToolCall(item));
-    if (call) {
-        add({.kind = EntryKind::Tool,
-             .turn_id = saved.id,
-             .call_id = std::move(call->call_id),
-             .title = std::move(call->name),
-             .text = std::move(call->arguments),
-             .finished = false});
-        return {};
-    }
-    TRY(output, responseToolOutput(item));
-    if (!output) return {};
-    if (UiEntry* entry = transcript_.findTool(output->call_id); entry != nullptr) {
-        const bool succeeded = !output->output.starts_with("Error:");
-        transcript_.finishTool(*entry, std::move(output->output), nullptr, succeeded);
-    }
-    return {};
-}
-
-std::expected<void, std::string> Session::loadHistory() {
-    TRY_VOID(api_.initializeConversation());
-    TRY(turns, api_.readHistoryBefore(api_.savedTurnCount(), maximum_transcript_bytes));
-    has_hooks_ = api_.hasHooks();
-    for (const SavedTurn& saved : turns) {
-        for (const std::string& item : saved.items) TRY_VOID(addSavedItem(saved, item));
-    }
-    scroll_ = 0;
-    return {};
-}
-
-void Session::reloadTranscript() {
-    transcript_.clear();
-    const auto loaded = loadHistory();
-    if (!loaded) addMessage(EntryKind::Error, loaded.error());
-}
-
-void Session::applyEvent(const CodexEvent& event) {
+void TerminalUi::show(const CodexEvent& event) {
     const auto add_tool_call = [&](const std::string& arguments) {
-        add({.kind = EntryKind::Tool,
-             .turn_id = event.turn_id,
-             .call_id = event.call_id,
-             .title = event.tool_name,
-             .text = arguments,
-             .finished = false});
+        transcript_.add({.kind = EntryKind::Tool,
+                         .turn_id = event.turn_id,
+                         .call_id = event.call_id,
+                         .title = event.tool_name,
+                         .text = arguments,
+                         .finished = false});
     };
     switch (event.type) {
         case CodexEventType::TurnStarted:
             status_ = "Thinking...";
-            // An interrupted turn's questions must not open after the next one.
-            asked_questions_.clear();
+            question_.reset();
             turn_started_at_ = std::chrono::steady_clock::now();
             break;
 
@@ -1125,13 +979,6 @@ void Session::applyEvent(const CodexEvent& event) {
             // shows what was called and the result as two distinct rows.
             UiEntry& entry = *transcript_.findTool(event.call_id);
             transcript_.finishTool(entry, event.text, event.edit, event.succeeded);
-            // A successful ask_user_question call has valid questions in its
-            // arguments; they open when the turn ends.
-            if (event.succeeded && event.tool_name == "ask_user_question") {
-                if (auto questions = readUserQuestions(ToolArguments{entry.text})) {
-                    asked_questions_ = std::move(*questions);
-                }
-            }
             status_ = event.succeeded ? "Tool completed" : "Tool failed";
             break;
         }
@@ -1150,16 +997,21 @@ void Session::applyEvent(const CodexEvent& event) {
             status_ = "Turn interrupted";
             break;
 
-        case CodexEventType::Steered:
-            if (const std::string_view notice = sessionNotice(event.text); !notice.empty()) {
-                addMessage(EntryKind::Notice, notice);
-            } else {
-                steering_ = false;
-                addMessage(EntryKind::User, event.text);
-            }
+        case CodexEventType::UserMessage:
+            steering_ = false;
+            addMessage(EntryKind::User, event.text);
             break;
 
-        case CodexEventType::HookMessage: addMessage(EntryKind::Notice, event.text); break;
+        case CodexEventType::HookMessage:
+        case CodexEventType::Notice: addMessage(EntryKind::Notice, event.text); break;
+
+        case CodexEventType::Conversation:
+            transcript_.clear();
+            scroll_ = 0;
+            break;
+
+        case CodexEventType::Status: status_ = event.text; break;
+        case CodexEventType::Draft: composer_.setText(event.text); break;
 
         case CodexEventType::Error:
             transcript_.finishAnswers(event.turn_id);
@@ -1170,9 +1022,9 @@ void Session::applyEvent(const CodexEvent& event) {
     if (transcript_.trim()) selection_.reset();
 }
 
-void Session::applyPendingEvents() {
+void TerminalUi::applyPendingEvents() {
     const std::vector<CodexEvent> events = pending_.take();
-    for (const CodexEvent& event : events) applyEvent(event);
+    for (const CodexEvent& event : events) show(event);
     if (!events.empty()) {
         refreshAgentStatus();
         dirty_ = true;
@@ -1185,78 +1037,32 @@ void Session::applyPendingEvents() {
 
 // Copies what the footer shows about the agent and its commands. Called after
 // each event that can change it.
-void Session::refreshAgentStatus() {
-    active_model_ = api_.model();
-    active_effort_ = api_.reasoningEffort();
-    context_percent_ = api_.contextPercent();
-    background_commands_ = backgroundCommands().size();
-}
+void TerminalUi::refreshAgentStatus() { agent_ = session_.status(); }
 
-// All work owns the same worker slot, so quit and command refusal work the
-// same for a turn, a manual compaction and the conversation list.
-void Session::startWorker(std::string message, const Work work) {
-    try {
-        turn_.start(std::move(message), work);
-        work_ = work;
+void TerminalUi::busyChanged() {
+    applyPendingEvents();
+    if (session_.busy()) {
         turn_started_at_ = std::chrono::steady_clock::now();
-        status_ = work == Work::Turn ? "Starting turn..." : "Running command...";
-    } catch (const std::exception& error) {
-        status_ = work == Work::Turn ? "Could not start turn" : "Could not start the command";
-        addNoticeOnce(EntryKind::Error, concat({status_, ": ", error.what()}));
+        status_ = session_.work() == Work::Turn ? "Starting turn..." : "Running command...";
+    } else if (session_.work() != Work::Turn) {
+        status_ = "Ready";
     }
-    dirty_ = true;
-}
-
-// While no turn runs, a background command that ended starts one, but not
-// under an open picker or question.
-void Session::reportEndedCommand() {
-    if (turn_.active() || picker_ || question_) return;
-    std::string news = api_.takeSteer({}, true);
-    if (!news.empty()) startWorker(std::move(news));
-}
-
-void Session::collectFinishedTurn() {
-    if (!turn_.ready()) return;
-
-    try {
-        auto result = turn_.collect();
-        // All normal terminal events are emitted before sendUserMessage()
-        // returns. Drain once more before deciding whether an error still
-        // needs to be displayed.
-        applyPendingEvents();
-        if (work_ != Work::Turn) {
-            status_ = "Ready";
-            if (!result) {
-                addMessage(EntryKind::Error, result.error());
-            } else if (work_ == Work::Compaction) {
-                addMessage(EntryKind::Notice, "Context compacted");
-            } else {
-                openConversationPicker(turn_.takeConversations());
-            }
-        } else if (!result) {
-            asked_questions_.clear();
-            addNoticeOnce(EntryKind::Error, result.error());
-            if (status_ != "Turn interrupted") status_ = "Turn failed";
-        }
-    } catch (const std::exception& error) {
-        addNoticeOnce(EntryKind::Error, std::string("Turn task failed: ") + error.what());
-        status_ = "Turn failed";
-    } catch (...) {
-        addNoticeOnce(EntryKind::Error, "Turn task failed");
-        status_ = "Turn failed";
-    }
-
     refreshAgentStatus();
     dirty_ = true;
-    // A turn that failed or was interrupted cleared its questions above.
-    if (!asked_questions_.empty()) {
-        OpenQuestions open{.questions = std::exchange(asked_questions_, {})};
-        open.checked.assign(open.current().options.size(), false);
-        question_ = std::move(open);
-    }
 }
 
-StyledLine Session::workingLine() const {
+void TerminalUi::openPicker(OpenPicker picker) {
+    if (picker.options.empty()) return;
+    picker.selected = std::min(picker.selected, picker.options.size() - 1);
+    picker_ = std::move(picker);
+}
+
+void TerminalUi::askQuestions(const std::vector<UserQuestion>& questions) {
+    question_ = OpenQuestions{.questions = questions};
+    question_->checked.assign(question_->current().options.size(), false);
+}
+
+StyledLine TerminalUi::workingLine() const {
     const auto elapsed = std::chrono::steady_clock::now() - turn_started_at_;
     const auto elapsed_milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
     const bool solid_bullet = ((elapsed_milliseconds / 600) % 2) == 0;
@@ -1264,8 +1070,8 @@ StyledLine Session::workingLine() const {
     appendSpan(line, solid_bullet ? "• " : "◦ ", solid_bullet ? TB_DEFAULT : muted_foreground | TB_DIM);
 
     std::string_view label = "Working";
-    if (work_ == Work::Compaction) label = "Compacting context";
-    if (work_ == Work::ConversationList) label = "Loading conversations";
+    if (session_.work() == Work::Compaction) label = "Compacting context";
+    if (session_.work() == Work::Listing) label = "Loading conversations";
     constexpr int padding = 10;
     constexpr int band_half_width = 5;
     const int period = static_cast<int>(label.size()) + (padding * 2);
@@ -1284,12 +1090,13 @@ StyledLine Session::workingLine() const {
     return line;
 }
 
-StyledLine Session::footerLine(const bool menu_open) const {
-    const bool active = turn_.active();
+StyledLine TerminalUi::footerLine(const bool menu_open) const {
+    const bool active = session_.busy();
     std::string text = "  ";
     if (!active && status_ != "Ready") text += status_ + "  ·  ";
-    text += concat({active_model_, " ", active_effort_, "  ·  ", std::to_string(context_percent_), "% context  ·  "});
-    if (background_commands_ != 0) text += std::to_string(background_commands_) + " running /ps  ·  ";
+    text +=
+        concat({agent_.model, " ", agent_.effort, "  ·  ", std::to_string(agent_.context_percent), "% context  ·  "});
+    if (agent_.background_commands != 0) text += std::to_string(agent_.background_commands) + " running /ps  ·  ";
 
     std::string keys = active ? "esc / ctrl + c interrupt   ctrl + q quit"
                               : "enter send   ctrl + j newline   ctrl + r reset   ctrl + d quit";
@@ -1312,15 +1119,15 @@ StyledLine Session::footerLine(const bool menu_open) const {
 
 // The open questions or picker, or the commands matching the composer
 // input, wrapped to the terminal width.
-std::vector<StyledLine> Session::overlayLines(const int width) const {
+std::vector<StyledLine> TerminalUi::overlayLines(const int width) const {
     if (question_) return questionLines(*question_, width);
     if (picker_) return pickerLines(*picker_, width);
-    const std::vector<const SlashCommand*> matches = commands_.completions(composer_.text());
+    const std::vector<const SlashCommand*> matches = session_.commands().completions(composer_.text());
     if (matches.empty()) return {};
     return commandLines(matches, std::min(command_selection_, matches.size() - 1), width);
 }
 
-Prompt Session::promptLines(const int width) const {
+Prompt TerminalUi::promptLines(const int width) const {
     const StyledLine first =
         lineWithPrefix({{.text = "›", .foreground = TB_DEFAULT | TB_BOLD}, {.text = " "}}, surface_background, true);
     const StyledLine continuation = lineWithPrefix({{.text = "  "}}, surface_background, true);
@@ -1334,7 +1141,7 @@ Prompt Session::promptLines(const int width) const {
 
 // Draws the bottom of the transcript into the body rows, honoring and
 // clamping the scroll offset.
-void Session::drawTranscript(const int body_rows) {
+void TerminalUi::drawTranscript(const int body_rows) {
     const int width = tb_width();
     const std::vector<StyledLine> lines = transcriptLines(transcript_, width, tool_output_expanded_);
     const auto visible_rows = static_cast<std::size_t>(body_rows);
@@ -1351,7 +1158,7 @@ void Session::drawTranscript(const int body_rows) {
 }
 
 // Shows the selected transcript cells in reverse video.
-void Session::highlightSelection(const int width) const {
+void TerminalUi::highlightSelection(const int width) const {
     if (!selection_ || !selection_->moved) return;
     for (int row = view_.first_row; row < view_.rows; ++row) {
         const std::size_t line = view_.first_line + static_cast<std::size_t>(row - view_.first_row);
@@ -1363,7 +1170,7 @@ void Session::highlightSelection(const int width) const {
     }
 }
 
-int Session::render() {
+int TerminalUi::render() {
     const int width = tb_width();
     const int height = tb_height();
     if (width <= 0 || height <= 0) return TB_OK;
@@ -1371,7 +1178,7 @@ int Session::render() {
 
     const Prompt prompt = promptLines(width);
     const std::vector<StyledLine> overlay = overlayLines(width);
-    const ComposerLayout layout = composerLayout(prompt, height, turn_.active(), overlay.size());
+    const ComposerLayout layout = composerLayout(prompt, height, session_.busy(), overlay.size());
     const int body_rows = std::max(0, height - layout.lowerRows());
     drawTranscript(body_rows);
 
@@ -1394,7 +1201,7 @@ int Session::render() {
     return result;
 }
 
-int Session::renderWorkingFrame() const {
+int TerminalUi::renderWorkingFrame() const {
     if (working_row_ < 0 || working_row_ >= tb_height()) return TB_OK;
     StyledLine line = workingLine();
     line.fill_background = true;
@@ -1402,193 +1209,41 @@ int Session::renderWorkingFrame() const {
     return tb_present();
 }
 
-void Session::sendMessage(std::string message) {
-    scroll_ = 0;
-    addMessage(EntryKind::User, message);
-    startWorker(std::move(message));
-}
-
 // Runs the composer's slash command, steers the running turn with its message,
 // or starts a turn.
-void Session::submitInput() {
-    if (composer_.text().starts_with('/') && runCommand(composer_.message())) return;
+void TerminalUi::submitInput() {
+    const std::string message = composer_.message();
+    if (message.starts_with('/') && runCommand(message)) return;
     if (composer_.text().empty()) {
         status_ = "Enter a message first";
         return;
     }
-    std::string message = composer_.message();
-    if (turn_.active()) {
-        // Only a turn reads messages. Otherwise the input stays in the composer.
-        if (work_ != Work::Turn || !api_.steer(message)) return;
-        steering_ = true;
-    } else {
-        sendMessage(std::move(message));
+    // Showing the message, because it started a turn or was read, clears this.
+    steering_ = session_.busy();
+    if (!session_.send(message)) {
+        // Only a turn reads messages. The input stays in the composer.
+        steering_ = false;
+        return;
     }
+    if (!steering_) scroll_ = 0;
     composer_.clear();
 }
 
-// Runs `line` when it names a registered command. Returns false otherwise,
-// so the caller can send it as a message.
-bool Session::runCommand(const std::string& line) {
-    CommandSnapshot snapshot{.turn_running = turn_.active(), .agent = std::nullopt, .background = backgroundCommands()};
-    if (!snapshot.turn_running) {
-        if (auto status = api_.status()) snapshot.agent = std::move(*status);
+// Runs `line` when it names a slash command, which can fill the composer again.
+bool TerminalUi::runCommand(const std::string_view line) {
+    ui::Composer input = std::exchange(composer_, {});
+    if (!session_.runCommand(line)) {
+        composer_ = std::move(input);
+        return false;
     }
-    std::optional<std::vector<CommandEffect>> effects = commands_.dispatch(line, snapshot);
-    if (!effects) return false;
-    composer_.clear();
     scroll_ = 0;
-    for (CommandEffect& effect : *effects) {
-        std::visit([this](auto& chosen) { apply(chosen); }, effect);
-    }
     refreshAgentStatus();
     return true;
-}
-
-// Opens `picker`, or shows `empty` as an error when it has no options.
-void Session::openPicker(OpenPicker picker, const std::string_view empty) {
-    if (picker.options.empty()) {
-        addMessage(EntryKind::Error, empty);
-    } else {
-        picker_ = std::move(picker);
-    }
-}
-
-// Opens a picker of recent user messages; choosing one runs /rewind or /fork with its turn.
-void Session::openTurnPicker(const bool fork) {
-    OpenPicker picker{.title = fork ? "Fork from" : "Rewind to"};
-    const auto turns = api_.readHistoryBefore(api_.savedTurnCount(), std::size_t{64} * 1024);
-    for (const SavedTurn& saved : turns.value_or(std::vector<SavedTurn>{})) {
-        const auto message = responseMessage(saved.items.front()).value_or(std::nullopt);
-        // A background command that ended started the turn, not the user.
-        if (!message || !sessionNotice(message->text).empty()) continue;
-        picker.options.push_back({.label = pickerLine(message->text),
-                                  .description = "turn " + std::to_string(saved.number),
-                                  .command = rewindCommand(fork, saved.number)});
-    }
-    if (!picker.options.empty()) picker.selected = picker.options.size() - 1;
-    openPicker(std::move(picker),
-               fork ? "There is no earlier message to fork from" : "There is no earlier message to rewind to");
-}
-
-// Opens a picker of the conversations the worker found, except the open one;
-// choosing one runs /resume with its ID.
-void Session::openConversationPicker(const ConversationList& recent) {
-    OpenPicker picker{.title = "Resume"};
-    for (const auto& [last_used, conversation] : recent) {
-        if (conversation.metadata.id == api_.conversationId()) continue;
-        picker.options.push_back({.label = ageText(conversation.last_used) + " ago",
-                                  .description = pickerLine(conversation.message),
-                                  .command = "/resume " + conversation.metadata.id});
-    }
-    openPicker(std::move(picker), "There is no earlier conversation in this directory");
-}
-
-// Asks whether the files go back too, when the target turn has a workspace
-// snapshot. Returns false when there is nothing to ask.
-bool Session::askToRestoreFiles(const std::uint64_t target, const bool fork) {
-    if (target > api_.savedTurnCount()) return false;
-    const auto saved = api_.readHistoryBefore(static_cast<std::size_t>(target), 1);
-    if (!saved || saved->empty() || saved->back().snapshot.empty()) return false;
-    const std::string command = rewindCommand(fork, target);
-    picker_ = OpenPicker{
-        .title = "Files",
-        .options = {{.label = "Chat and files",
-                     .description = "files go back to how they were before this turn",
-                     .command = command + " files"},
-                    {.label = "Chat only", .description = "files stay as they are now", .command = command + " chat"}},
-        .selected = 0};
-    return true;
-}
-
-void Session::apply(const ResetConversation& /*reset*/) {
-    if (turn_.active()) {
-        status_ = "Interrupt the active turn before resetting";
-        return;
-    }
-    if (const auto reset = api_.resetConversation(); !reset) {
-        status_ = reset.error();
-    } else {
-        transcript_.clear();
-        scroll_ = 0;
-        status_ = "Conversation reset";
-    }
-    refreshAgentStatus();
-}
-
-void Session::apply(const CompactConversation& /*compact*/) {
-    if (refuseWhileActive("Cannot compact context while a turn is running")) return;
-    startWorker({}, Work::Compaction);
-}
-
-// Without a turn, opens a picker of recent user messages. With one whose
-// files can be restored, asks whether they should be. Then rewinds or forks
-// the agent, reloads the transcript and puts that message in the composer.
-void Session::apply(const RewindConversation& rewind) {
-    if (refuseWhileActive(rewind.fork ? "Cannot fork while a turn is running"
-                                      : "Cannot rewind while a turn is running")) {
-        return;
-    }
-    if (!rewind.turn) {
-        openTurnPicker(rewind.fork);
-        return;
-    }
-    const std::uint64_t target = *rewind.turn;
-    if (!rewind.restore_files && askToRestoreFiles(target, rewind.fork)) return;
-    const bool restore_files = rewind.restore_files.value_or(false);
-
-    const std::optional<std::string> previous_id = api_.conversationId();
-    auto text = api_.rewindConversation(target, restore_files, rewind.fork);
-    if (!text) {
-        addMessage(EntryKind::Error, text.error());
-        return;
-    }
-    reloadTranscript();
-    if (rewind.fork && previous_id) {
-        addMessage(EntryKind::Notice,
-                   concat({"Forked from conversation ", *previous_id, " at turn ", std::to_string(target),
-                           ". Resume the original with: microcodex resume ", *previous_id}));
-    }
-    composer_.setText(std::move(*text));
-    status_ = concat({rewind.fork ? "Forked at turn " : "Rewound to turn ", std::to_string(target),
-                      restore_files ? ", files restored" : ""});
-}
-
-// Without an ID, has the worker list this directory's conversations for the
-// picker, because that reads a file for each one.
-void Session::apply(const ResumeConversation& resume) {
-    if (refuseWhileActive("Cannot resume while a turn is running")) return;
-    if (resume.id.empty()) {
-        startWorker({}, Work::ConversationList);
-    } else if (const auto resumed = api_.resumeConversation(resume.id); !resumed) {
-        addMessage(EntryKind::Error, resumed.error());
-    } else {
-        reloadTranscript();
-        status_ = "Conversation resumed";
-    }
-}
-
-void Session::apply(const StopBackgroundCommand& stop) {
-    if (stopBackgroundCommand(stop.pid)) return;
-    addMessage(EntryKind::Error, concat({"No background command ", std::to_string(stop.pid), " is running"}));
-}
-
-void Session::apply(OpenPicker& picker) {
-    if (picker.options.empty()) return;
-    picker.selected = std::min(picker.selected, picker.options.size() - 1);
-    picker_ = std::move(picker);
-}
-
-void Session::apply(UpdateApi& update) {
-    // The worker thread owns the agent during a turn.
-    if (refuseWhileActive("The agent cannot change while a turn is running")) return;
-    const auto result = update.apply(api_);
-    addMessage(result ? EntryKind::Notice : EntryKind::Error, result ? *result : result.error());
 }
 
 // The transcript point under the event's screen cell, clamped to the
 // transcript.
-std::optional<TextPoint> Session::transcriptPoint(const tb_event& event) const {
+std::optional<TextPoint> TerminalUi::transcriptPoint(const tb_event& event) const {
     if (view_.first_line >= view_.line_count) return std::nullopt;
     if (event.y < std::max(0, view_.first_row)) return TextPoint{.line = view_.first_line};
     if (event.y >= view_.rows) {
@@ -1600,7 +1255,7 @@ std::optional<TextPoint> Session::transcriptPoint(const tb_event& event) const {
 
 // A left press clears the old selection and, on the transcript, anchors a
 // new one there.
-void Session::startSelection(const tb_event& event) {
+void TerminalUi::startSelection(const tb_event& event) {
     if (selection_ && selection_->moved) dirty_ = true;
     selection_.reset();
     if (event.y >= view_.rows) return;
@@ -1609,7 +1264,7 @@ void Session::startSelection(const tb_event& event) {
 
 // Moves the selection's free end. Dragging past the top or bottom of the
 // transcript scrolls it by a line.
-void Session::dragSelection(TextSelection& selection, const tb_event& event) {
+void TerminalUi::dragSelection(TextSelection& selection, const tb_event& event) {
     if (event.y <= std::max(0, view_.first_row) && view_.first_line > 0) {
         ++scroll_;
         selection.head = {.line = view_.first_line - 1};
@@ -1625,7 +1280,7 @@ void Session::dragSelection(TextSelection& selection, const tb_event& event) {
 
 // Letting go copies the selection, which stays highlighted until the next
 // click or key. A click that never moved selects nothing.
-void Session::finishSelection(TextSelection& selection) {
+void TerminalUi::finishSelection(TextSelection& selection) {
     selection.dragging = false;
     if (!selection.moved) {
         selection_.reset();
@@ -1639,7 +1294,7 @@ void Session::finishSelection(TextSelection& selection) {
     dirty_ = true;
 }
 
-std::string Session::selectedText(const TextSelection& selection) {
+std::string TerminalUi::selectedText(const TextSelection& selection) {
     const std::vector<StyledLine> lines = transcriptLines(transcript_, tb_width(), tool_output_expanded_);
     const std::size_t first = selection.start().line;
     std::string text;
@@ -1651,7 +1306,7 @@ std::string Session::selectedText(const TextSelection& selection) {
 }
 
 // The mouse wheel scrolls; every other mouse event belongs to selection.
-void Session::handleMouse(const tb_event& event) {
+void TerminalUi::handleMouse(const tb_event& event) {
     if (isScrollKey(event)) {
         handleKey(event);
     } else if (event.key == TB_KEY_MOUSE_LEFT && (event.mod & TB_MOD_MOTION) == 0) {
@@ -1664,7 +1319,7 @@ void Session::handleMouse(const tb_event& event) {
 
 // Applies one terminal event. Keys between the bracketed-paste markers are
 // collected into the pending paste instead of being handled as keys.
-void Session::handleEvent(const tb_event& event) {
+void TerminalUi::handleEvent(const tb_event& event) {
     if (composer_.handlePaste(event)) {
         if (event.type == terminal::paste_end_event) dirty_ = true;
     } else if (event.type == TB_EVENT_MOUSE) {
@@ -1680,7 +1335,7 @@ void Session::handleEvent(const tb_event& event) {
     }
 }
 
-void Session::handleKey(const tb_event& event) {
+void TerminalUi::handleKey(const tb_event& event) {
     dirty_ = true;
     const std::size_t input_size = composer_.text().size();
     // Open questions and pickers are modal: they take every key except
@@ -1700,7 +1355,7 @@ void Session::handleKey(const tb_event& event) {
 // Up and Down select, a digit picks its option (or toggles it with
 // multi_select), any other text goes to the "Other" row, and Esc or Ctrl-C
 // closes the panel so the user can write a message instead.
-void Session::handleQuestionKey(OpenQuestions& open, const tb_event& event) {
+void TerminalUi::handleQuestionKey(OpenQuestions& open, const tb_event& event) {
     const UserQuestion& question = open.current();
     const std::size_t options = question.options.size();
     const bool on_other = open.onOther();
@@ -1733,7 +1388,7 @@ void Session::handleQuestionKey(OpenQuestions& open, const tb_event& event) {
 // Records the answer to the current question. After the last one, closes
 // the panel and sends all answers as the next user message. The composer
 // keeps any draft.
-void Session::answerQuestion(OpenQuestions& open) {
+void TerminalUi::answerQuestion(OpenQuestions& open) {
     const UserQuestion& question = open.current();
     std::string answer;
     if (question.multi_select) {
@@ -1754,28 +1409,26 @@ void Session::answerQuestion(OpenQuestions& open) {
         open.checked.assign(open.current().options.size(), false);
         return;
     }
-    std::string message = "My answers to your questions:";
-    for (std::size_t index = 0; index < open.questions.size(); ++index) {
-        message += concat({"\n- ", open.questions[index].question, " ", open.answers[index]});
-    }
+    const std::vector<std::string> answers = std::move(open.answers);
     question_.reset();
-    sendMessage(std::move(message));
+    scroll_ = 0;
+    if (const auto sent = session_.answer(answers); !sent) addMessage(EntryKind::Error, sent.error());
 }
 
-void Session::handlePickerKey(OpenPicker& picker, const tb_event& event) {
+void TerminalUi::handlePickerKey(OpenPicker& picker, const tb_event& event) {
     if (moveSelection(picker.selected, picker.options.size(), event)) return;
     if (event.key == TB_KEY_ESC || event.key == TB_KEY_CTRL_C) {
         picker_.reset();
     } else if (event.key == TB_KEY_ENTER) {
         const std::string line = std::move(picker.options[picker.selected].command);
         picker_.reset();
-        if (!runCommand(line)) addMessage(EntryKind::Error, concat({"Unknown command '", line, "'"}));
+        runCommand(line);
     }
 }
 
 // Up and Down select a command, Tab completes its name, and Enter runs it.
-bool Session::handleCommandMenuKey(const tb_event& event) {
-    const std::vector<const SlashCommand*> matches = commands_.completions(composer_.text());
+bool TerminalUi::handleCommandMenuKey(const tb_event& event) {
+    const std::vector<const SlashCommand*> matches = session_.commands().completions(composer_.text());
     if (matches.empty()) return false;
     std::size_t selected = std::min(command_selection_, matches.size() - 1);
     const SlashCommand& command = *matches[selected];
@@ -1793,7 +1446,7 @@ bool Session::handleCommandMenuKey(const tb_event& event) {
 }
 
 // Session shortcuts, sending and scrolling run before ordinary composer edits.
-bool Session::handleSessionKey(const tb_event& event) {
+bool TerminalUi::handleSessionKey(const tb_event& event) {
     // Page keys scroll by a screen, the mouse wheel by three rows.
     const auto page = static_cast<std::size_t>(std::max(1, tb_height() - 3));
     constexpr std::size_t wheel_rows = 3;
@@ -1802,11 +1455,13 @@ bool Session::handleSessionKey(const tb_event& event) {
         case TB_KEY_CTRL_C:
         case TB_KEY_ESC: interruptOrClearInput(); return true;
         case TB_KEY_CTRL_D:
-            if (turn_.active() || !composer_.text().empty()) return false;
-            quitting_ = true;
+            if (session_.busy() || !composer_.text().empty()) return false;
+            [[fallthrough]];
+        case TB_KEY_CTRL_Q: session_.runCommand("/quit"); return true;
+        case TB_KEY_CTRL_R:
+            session_.runCommand("/new");
+            refreshAgentStatus();
             return true;
-        case TB_KEY_CTRL_Q: quitting_ = true; return true;
-        case TB_KEY_CTRL_R: apply(ResetConversation{}); return true;
         case TB_KEY_CTRL_L: tb_invalidate(); return true;
         case TB_KEY_CTRL_T:
             tool_output_expanded_ = !tool_output_expanded_;
@@ -1821,7 +1476,7 @@ bool Session::handleSessionKey(const tb_event& event) {
     }
 }
 
-void Session::handleComposerKey(const tb_event& event) {
+void TerminalUi::handleComposerKey(const tb_event& event) {
     const std::size_t cursor = composer_.cursor();
     composer_.handleKey(event);
     const bool older = event.key == TB_KEY_ARROW_UP;
@@ -1831,9 +1486,9 @@ void Session::handleComposerKey(const tb_event& event) {
     }
 }
 
-void Session::interruptOrClearInput() {
-    if (turn_.active()) {
-        api_.interrupt();
+void TerminalUi::interruptOrClearInput() {
+    if (session_.busy()) {
+        session_.interrupt();
         status_ = "Interrupting turn...";
     } else if (!composer_.empty()) {
         composer_.clear();
@@ -1844,7 +1499,7 @@ void Session::interruptOrClearInput() {
 // Up and Down on the first and last line go through the messages of the
 // conversation. Only an empty composer or an unedited message is replaced, so
 // nothing the user typed is lost.
-void Session::recallMessage(const bool older) {
+void TerminalUi::recallMessage(const bool older) {
     const auto& entries = transcript_.entries();
     const std::string_view text = composer_.text();
     std::size_t index = text.empty() ? entries.size() : recalled_;
@@ -1860,14 +1515,13 @@ void Session::recallMessage(const bool older) {
     }
 }
 
-std::expected<void, std::string> Session::loop() {
-    while (!quitting_ && detail::end_requested == 0) {
+std::expected<void, std::string> TerminalUi::loop() {
+    while (!session_.ended()) {
         applyPendingEvents();
-        collectFinishedTurn();
-        reportEndedCommand();
+        session_.update(!picker_ && !question_);
         if (dirty_) TRY_VOID(checkTerminal(render(), "Could not render terminal UI"));
 
-        const bool active = turn_.active();
+        const bool active = session_.busy();
         tb_event event{};
         const int polled = terminal::peekEvent(&event, active ? animation_frame_milliseconds : idle_poll_milliseconds);
         if (polled == TB_OK) {
@@ -1884,26 +1538,19 @@ std::expected<void, std::string> Session::loop() {
     return {};
 }
 
-std::expected<void, std::string> Session::run() {
-    TRY_VOID(loadHistory());
+std::expected<void, std::string> TerminalUi::run() {
+    TRY_VOID(session_.open());
     refreshAgentStatus();
     TRY_VOID(checkTerminal(tb_init(), "Could not initialize terminal UI"));
     const TerminalGuard terminal;
     TRY_VOID(configureTerminal());
-    detail::watchEndRequests();
-
-    auto finished = loop();
-    // Shut down before joining: a newly launched worker may not yet have
-    // installed its stop source when the user quits.
-    api_.shutdown();
-    turn_.wait();
-    return finished;
+    return loop();
 }
 
 }  // namespace
 
 std::expected<void, std::string> runInteractive(CodexApiConfig config, const SlashCommandRegistry& commands) {
-    return Session(std::move(config), commands).run();
+    return TerminalUi(std::move(config), commands).run();
 }
 
 }  // namespace microcodex

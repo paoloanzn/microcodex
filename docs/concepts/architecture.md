@@ -34,10 +34,11 @@ flowchart TB
         main["main.cpp<br/>CLI parsing, subcommands, config"]
     end
     subgraph frontends["Front ends"]
-        ui["ui.cpp<br/>interactive session"]
-        slash["slash-command.cpp · builtin-commands.cpp<br/>registry and effects"]
+        ui["ui.cpp<br/>terminal UI"]
+        serve["serve.cpp<br/>JSON lines over stdio"]
+        session["session.cpp<br/>what both have in common"]
+        slash["slash-command.cpp · builtin-commands.cpp<br/>registry and commands"]
         prompt["runPrompt() in main.cpp<br/>one-shot prompt"]
-        serve["runServe() in main.cpp<br/>JSON lines over stdio"]
     end
     subgraph core["Agent core"]
         api["api.cpp — CodexApi<br/>turn loop"]
@@ -68,9 +69,10 @@ flowchart TB
     end
 
     main --> ui & prompt & serve & agent & catalog & oauth & conversation & slash
-    ui --> api & render & slash
-    slash --> api
-    prompt & serve --> api
+    ui & serve --> session
+    ui --> render
+    session --> api & slash
+    slash & prompt --> api
     agent --> sysprompt & skills & tool & impls
     api --> stream & batch
     stream --> http & events
@@ -86,11 +88,12 @@ flowchart TB
 | Module | Owns |
 |---|---|
 | `main.cpp` | Argument parsing, the `login`, `logout`, `list` and `show` subcommands, and building a `CodexApiConfig` from flags, saved credentials, the model catalog and environment variables. |
-| `ui.cpp` | The interactive session: transcript, key routing, effects and drawing. See [terminal UI](terminal-ui.md#state-events-and-a-reducer). |
+| `session.cpp`, `session.h` | `Session`: an interactive session without its screen, and `SessionView`, what a front end implements to show it. See [below](#one-session-several-front-ends). |
+| `serve.cpp` | [`microcodex serve`](../reference/cli.md#serve): a `SessionView` that prints JSON lines, and the commands it reads. |
+| `ui.cpp` | The terminal UI: a `SessionView` with a transcript, key routing and drawing. See [terminal UI](terminal-ui.md#state-events-and-a-reducer). |
 | `composer.cpp` | UTF-8 editing, cursor movement, and bracketed paste. Only `Composer` edits the buffer and hidden paste contents. |
 | `slash-command.h`, `slash-command.cpp` | Public command and effect types, validation, parsing, dispatch and completions. |
 | `builtin-commands.cpp` | Built-in [slash commands](terminal-ui.md#slash-commands), their menu order and their effects. |
-| `turn-worker.h` | One background turn, manual compaction or list of saved conversations at a time for the UI and `serve`. |
 | `api.cpp`, `api.h` | `CodexApi`: request construction, conversation state, tool rounds, compaction and persistence. See [turn lifecycle](turn-lifecycle.md). |
 | `response-stream.cpp` | HTTP attempts, server-sent event parsing, retry decisions and partial responses. |
 | `tool-execution.cpp` | Batch validation, parallel execution, cancellation, timeouts and ordered tool outputs. |
@@ -100,7 +103,7 @@ flowchart TB
 | `workspace-snapshot.cpp` | Workspace snapshots: the git trees that record the files before each turn, and restoring them for `/rewind` and `/fork`. See [workspace snapshots](conversation-state.md#workspace-snapshots). |
 | `response-item.cpp` | Builds and inspects Responses API items (messages, function calls, function call outputs). |
 | `model-catalog.cpp` | Fetches `/models` and turns a model's context window into compaction limits. |
-| `agent.cpp` | `makeCodingTools()` and `makeCodingAgentConfig()`: the seven built-in definitions, including the `agent` tool that starts sub-agents, `ask_user_question` for the interactive UI, and the instructions sent with every request. |
+| `agent.cpp` | `makeCodingTools()` and `makeCodingAgentConfig()`: the seven built-in definitions, including the `agent` tool that starts sub-agents, `ask_user_question` for interactive sessions, and the instructions sent with every request. |
 | `system-prompt.cpp`, `skills.cpp` | The base instructions, the catalog of `SKILL.md` files appended to them, and the `AGENTS.md` loader. |
 | `tool.h`, `tool.cpp` | The public tool interface. `builtin-tool.h` makes a built-in tool's JSON Schema and adapter from its list of parameters at compile time. See [tools](tools.md). |
 | `read.cpp`, `write.cpp`, `edit.cpp`, `glob.cpp`, `bash.cpp`, `bash-safety.cpp`, `ask-user-question.cpp` | The built-in tools. See [built-in tools](../reference/built-in-tools.md). |
@@ -125,14 +128,28 @@ not start an agent. Otherwise it builds a session in this order:
    `MICROCODEX_EFFORT`, `MICROCODEX_API_ENDPOINT`, the model catalog's
    context limits, and the compaction and timeout variables. A failed catalog
    request only prints a warning and keeps the built-in limits.
-5. With a prompt, run one turn and print the answer (`runPrompt()`). With
-   `serve`, serve the conversation as JSON lines (`runServe()`). Otherwise,
-   build the slash command registry
-   (`makeBuiltinSlashCommands()`) and start the interactive UI
-   (`runInteractive()`).
+5. With a prompt, run one turn and print the answer (`runPrompt()`).
+   Otherwise, build the slash command registry
+   (`makeBuiltinSlashCommands()`) and start `serve` (`runServe()`) or the
+   terminal UI (`runInteractive()`).
 
-The one-shot, serve and interactive paths use the same `CodexApi`. They only
-differ in how they display events and take commands.
+## One session, several front ends
+
+The terminal UI and `serve` have the same features because neither implements
+them. `Session` owns the agent, the thread its turns run on, and what
+messages, slash commands, pickers and answers do. A front end does two things:
+
+- It calls `Session`: `send()`, `runCommand()`, `answer()` and `interrupt()`
+  for the user, and `update()` over and over from its main loop.
+- It implements `SessionView`, which `Session` calls with whatever the user
+  should see: events, a picker, questions, or that `busy()` changed.
+
+What is left in `ui.cpp` is keys, scrolling and drawing, and in `serve.cpp`
+reading and writing JSON. A feature belongs in `Session` when a graphical
+interface needs it too.
+
+A one-shot prompt has no user to interact with, so `runPrompt()` uses
+`CodexApi` directly.
 
 ## Threads
 
@@ -142,13 +159,13 @@ concurrency:
 
 ```mermaid
 sequenceDiagram
-    participant Main as Main thread (UI loop)
-    participant Turn as Turn worker
+    participant Main as Main thread (front end)
+    participant Turn as Session worker
     participant Tools as Tool tasks
 
-    Main->>Turn: TurnWorker.start(message)
+    Main->>Turn: Session.send(message)
     Turn->>Turn: stream model response
-    Turn-->>Main: events via PendingEvents queue
+    Turn-->>Main: SessionView.turnEvent()
     Turn->>Tools: one jthread per tool call
     Tools-->>Turn: notify on each completion
     opt Call exceeds timeout and grace period
@@ -160,8 +177,8 @@ sequenceDiagram
 
 | Thread | Started by | Touches |
 |---|---|---|
-| Main | the process | the UI's `Session`, the terminal, and `CodexApi` only through its public methods: `initializeConversation()` and the history readers before the first turn, then `steer()`, `interrupt()`, `contextPercent()`, `resetConversation()`, `resumeConversation()`, `status()`, `setReasoningEffort()` and `shutdown()`. |
-| Turn worker | `TurnWorker::start()` in `turn-worker.h` | Owns the turn, starts another with a [steering message](turn-lifecycle.md#steering) left unread, reports completion and is joined before reuse. In one-shot mode the main thread runs the turn itself. |
+| Main | the process | the front end, `Session`, and `CodexApi` only through its public methods: `initializeConversation()` and the history readers before the first turn, then `steer()`, `interrupt()`, `contextPercent()`, `resetConversation()`, `resumeConversation()`, `status()`, `setReasoningEffort()` and `shutdown()`. |
+| Session worker | `Session::start()` in `session.cpp` | Owns the turn, starts another with a [steering message](turn-lifecycle.md#steering) left unread, reports completion and is joined before reuse. In one-shot mode the main thread runs the turn itself. |
 | Tool tasks | `ToolBatch::run()` in `tool-execution.cpp` | Each worker owns a call and a shared handle to its tool. It publishes only to its completion slot. After the timeout grace period the collector detaches a stuck worker and ignores its result. |
 
 Two rules keep this safe:
@@ -205,8 +222,8 @@ writes a checkpoint record and leaves the turns it summarized on disk. See
 [conversation files](../reference/conversation-files.md).
 
 **Events go out, commands come in.** `CodexApi` reports progress through
-`CodexEventEmitter` and never calls back into the UI. The UI controls the
-agent only through `CodexApi`'s public methods. Events are plain data
+`CodexEventEmitter` and never calls back into a front end. `Session` controls
+the agent only through `CodexApi`'s public methods. Events are plain data
 (`CodexEvent`), so a front end can copy them into its own queue.
 
 **Bounded memory where it is cheap.** Most buffers that external input can

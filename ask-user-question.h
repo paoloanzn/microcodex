@@ -32,12 +32,12 @@ inline constexpr std::size_t maximum_user_questions = 4;
 // Reads the questions of an ask_user_question call. Question N is the flat
 // members question_N, header_N, multi_select_N and options_N; options_N
 // holds one "Label: description" option per line. Questions left out are
-// skipped. Both the tool's adapter and the terminal UI, which shows the
+// skipped. Both the tool's adapter and the session, which asks the
 // questions, read them with this.
 std::expected<std::vector<UserQuestion>, std::string> readUserQuestions(const ToolArguments& arguments);
 
 // Checks the questions and returns the text the model gets back. The
-// questions are not shown here: the terminal UI shows them once the turn
+// questions are not shown here: the session asks them once the turn
 // ends and sends the answers as the next user message.
 std::expected<std::string, std::string> askUserQuestions(const std::vector<UserQuestion>& questions);
 

@@ -281,11 +281,11 @@ or immutable owned data. `agent` is a special case: `connectAgentTool()`
 connects it to the parent's model and effort before the first turn. Its own
 timeout is disabled, so the session waits for it even after an interruption.
 
-### Tools for the interactive UI only
+### Tools for interactive sessions only
 
 `makeCodingTools(interactive)` adds some tools only when `interactive` is
-true, which `main.cpp` sets for the terminal UI and not for one-shot prompts
-or `serve`. `ask_user_question` is one: it needs a user to answer. Set
+true, which `main.cpp` sets for the terminal UI and `serve` and not for
+one-shot prompts. `ask_user_question` is one: it needs a user to answer. Set
 `.interactive_only = true` in its definition. Set `.parent_only = true`
 for a tool that sub-agents must not receive, as `agent` does.
 

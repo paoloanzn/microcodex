@@ -113,46 +113,68 @@ none is left, it prints `There is no conversation to continue in this directory`
 microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
 ```
 
-Serves one conversation to another program, for example a third-party UI,
-as JSON lines: commands on stdin, events on stdout. It starts a new
-conversation in the current directory, or continues the saved one given with
-`resume ID`, and prints its ID first:
+Serves an interactive session to another program, for example a graphical
+interface, as JSON lines: commands on stdin, events on stdout. It has what the
+terminal UI has, because both are front ends of
+[the same session](../concepts/architecture.md#one-session-several-front-ends):
+slash commands, pickers, questions, history and background commands.
+
+It starts a new conversation in the current directory, or continues the saved
+one given with `resume ID`. MicroCodex opens no network port. A program that
+serves a web page runs `microcodex serve` itself and passes the lines on.
 
 ```text
+← {"event":"commands","commands":[{"name":"model","description":"Choose the model for the next turns","arguments":"[name]","during_turn":false},…]}
 ← {"event":"conversation","id":"f96644a6-…"}
+← {"event":"status","busy":false,"model":"gpt-6.3-astra","effort":"medium","context_percent":0,"background_commands":0}
 → {"op":"send","text":"Fix the typo in edit-target.txt"}
+← {"event":"status","busy":true,…}
+← {"event":"user_message","text":"Fix the typo in edit-target.txt"}
 ← {"event":"turn_started","turn":"7c0e…"}
 ← {"event":"tool_started","turn":"7c0e…","call":"call_edit","tool":"edit","args":"{\"path\":\"edit-target.txt\",…}"}
 ← {"event":"tool_finished","turn":"7c0e…","call":"call_edit","tool":"edit","output":"Edited edit-target.txt","ok":true,"edit":{"path":"edit-target.txt","hunks":[{"old_start":2,"new_start":2,"lines":[" line one","-line two","+line too"," line three"]}]}}
 ← {"event":"text_delta","turn":"7c0e…","text":"Fixed."}
 ← {"event":"turn_completed","turn":"7c0e…","text":"Fixed."}
+← {"event":"status","busy":false,…}
 ```
 
 | Command | Effect |
 |---|---|
-| `{"op":"send","text":"…"}` | Starts a turn. While one runs, [steers](../concepts/turn-lifecycle.md#steering) it instead. |
+| `{"op":"send","text":"…"}` | Starts a turn. While one runs, [steers](../concepts/turn-lifecycle.md#steering) it instead. The text is always a message, even when it starts with `/`. |
+| `{"op":"command","text":"/effort high"}` | Runs a [slash command](#slash-commands), exactly as typed in the terminal UI. |
+| `{"op":"answer","answers":["…"]}` | Answers the last `questions` event, with one string for each question, and sends the answers as the next message. |
 | `{"op":"interrupt"}` | Interrupts the running turn, which ends with `turn_interrupted`. A steering message it had not read then starts the next turn. Does nothing between turns. |
 
-Events are the [turn events](../concepts/turn-lifecycle.md#events), named
-`turn_started`, `text_delta`, `tool_started`, `tool_finished`,
-`turn_completed`, `turn_interrupted`, `steered`, `hook` and `error`. Their text is under `text`,
-`args` (the arguments as a JSON string), `output`, `reason` or `message`.
-A `hook` event carries a status or diagnostic in `message`. It can arrive
-before `turn_started` when a hook checks the prompt. A `steered` event carries
-the steering message, or the news that a
-[background command](built-in-tools.md#background-commands) ended, in `text`.
-It has no `turn` when the message starts the next turn, which a background
-command that ends between turns does by itself.
-Empty fields are left out. `tool_finished` has `ok`, and a successful edit
-adds `edit`: its hunks, each with its lines prefixed `' '`, `'-'` or `'+'` as
-in a unified diff.
+Every event has its name under `event`. Empty fields are left out.
 
-A command that is not valid JSON or is unknown gets an `error` event. When the
-command has an `"id"` member, of any JSON type, the error repeats it.
+| Event | Fields | Meaning |
+|---|---|---|
+| `commands` | `commands`: `name`, `description`, `arguments`, `during_turn` | The slash commands, for a menu. Printed once, at the start. |
+| `conversation` | `id` | A conversation was opened: at the start, and after `/new`, `/resume`, `/rewind` and `/fork`. Clear the transcript; its history follows. |
+| `status` | `busy`, `model`, `effort`, `context_percent`, `background_commands` | What the terminal UI's footer shows. Printed when a value changes. `busy` is true while a turn, `/compact` or the search for conversations runs. |
+| `user_message` | `turn`, `text` | A message was sent, or the running turn read a steering message. |
+| `turn_started` | `turn` | |
+| `text_delta` | `turn`, `text` | The next piece of the answer. |
+| `tool_started` | `turn`, `call`, `tool`, `args` | `args` is the arguments as a JSON string. |
+| `tool_finished` | `turn`, `call`, `tool`, `output`, `ok`, `edit` | `edit` comes with a successful edit: its hunks, each with its lines prefixed `' '`, `'-'` or `'+'` as in a unified diff. |
+| `turn_completed` | `turn`, `text` | `text` repeats the whole answer. |
+| `turn_interrupted` | `turn`, `reason` | |
+| `hook` | `message` | Status or feedback of a [command hook](#command-hooks). It can arrive before `turn_started`. |
+| `notice`, `error` | `message` | Text for the user, such as the output of `/status`. The news that a [background command](built-in-tools.md#background-commands) ended is a `notice` too. |
+| `draft` | `text` | Put this text in the input field: `/rewind` and `/fork` give back the message to edit. |
+| `picker` | `title`, `selected`, `options`: `label`, `description`, `command` | Let the user choose an option, then send its `command` as a `command`. `selected` is the index to start on. To cancel, send nothing. |
+| `questions` | `questions`: `question`, `header`, `multi_select`, `options`: `label`, `description` | The model [asked these](built-in-tools.md#ask_user_question). Reply with `answer`, or ignore them and `send` a message. |
+
+A saved conversation is shown as the events its turns had, without
+`turn_started`, so a client needs no second way to draw it.
+
+A line that is not valid JSON or not a known command gets an `error` event.
+When the line has an `"id"` member, of any JSON type, that error repeats it.
 
 Events are written as they happen. A client that stops reading stdout pauses
-the turn at its next event, until it reads again. Closing stdin ends the
-session: a running turn is interrupted, and MicroCodex exits with status 0.
+the turn at its next event, until it reads again. Closing stdin or `/quit`
+ends the session: a running turn is interrupted, and MicroCodex exits with
+status 0.
 
 ### `list`
 

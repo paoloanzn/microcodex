@@ -4,9 +4,22 @@
 #include "event-emitter.h"
 
 #include <mutex>
+#include <string>
+#include <string_view>
 #include <utility>
 
 namespace microcodex {
+
+CodexEvent userMessageEvent(const std::string_view turn_id, std::string_view message) {
+    const bool notice = message.starts_with("<turn_aborted>\n") || message.starts_with("<background_command>\n");
+    if (notice) {
+        message.remove_prefix(message.find('\n') + 1);
+        message = message.substr(0, message.rfind('\n'));
+    }
+    return {.type = notice ? CodexEventType::Notice : CodexEventType::UserMessage,
+            .turn_id = std::string(turn_id),
+            .text = std::string(message)};
+}
 
 CodexEventEmitter::CodexEventEmitter(CodexEventHandler handler) : handler_(std::move(handler)) {}
 

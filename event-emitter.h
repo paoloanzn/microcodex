@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 #include "edit.h"
 
@@ -22,15 +23,23 @@ enum class CodexEventType : std::uint8_t {
     TurnInterrupted,
     Error,
     HookMessage,
-    Steered,
+    UserMessage,
+    // What a Session tells its view about itself.
+    Conversation,
+    Notice,
+    Status,
+    Draft,
 };
 
 // Events are intentionally plain data so a UI can copy them into
 // its own event queue without depending on CodexApi internals.
 //
 // text contains an assistant delta, tool arguments, tool output, final
-// response, interruption reason, error, or steering message depending on type.
-// Steered has no turn_id when its message starts the next turn. call_id and
+// response, interruption reason, error, or the user's message depending on type.
+// UserMessage has no turn_id when its message starts the next turn. For
+// Conversation, which replaces everything shown before it, text is the ID. A
+// Status is a Notice that only matters until the next one, and a Draft is a
+// message for the user to edit. call_id and
 // tool_name are populated only for tool events. succeeded is meaningful
 // only for ToolFinished. A successful edit also carries compact display
 // data so the UI does not have to parse the model-facing tool output.
@@ -43,6 +52,10 @@ struct CodexEvent {
     std::shared_ptr<const EditResult> edit = nullptr;
     bool succeeded = true;
 };
+
+// The event that shows `message`: a UserMessage, or a Notice for one that the
+// session wrote to the model in the user's place.
+CodexEvent userMessageEvent(std::string_view turn_id, std::string_view message);
 
 using CodexEventHandler = std::function<void(const CodexEvent&)>;
 
