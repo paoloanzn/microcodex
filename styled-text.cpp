@@ -65,15 +65,15 @@ void appendSpan(StyledLine& line, const std::string_view text, const uintattr_t 
 
 StyledLine lineWithPrefix(const std::initializer_list<StyledSpan> prefix, const uintattr_t background,
                           const bool fill_background) {
-    StyledLine line{
-        .spans = {},
-        .background = background,
-        .fill_background = fill_background,
-    };
+    StyledLine line{.background = background, .fill_background = fill_background};
     for (const StyledSpan& span : prefix) {
         appendSpan(line, span.text, span.foreground);
     }
     return line;
+}
+
+void appendLines(std::vector<StyledLine>& destination, std::vector<StyledLine> source) {
+    for (StyledLine& line : source) destination.push_back(std::move(line));
 }
 
 namespace {
@@ -99,6 +99,26 @@ public:
         }
     }
 
+    // The same for one whole text, with the caret's place in it.
+    void appendText(const std::string_view text, const uintattr_t foreground, Caret& caret) {
+        const std::size_t offset = std::min(caret.offset, text.size());
+        appendText(text.substr(0, offset), foreground);
+        const auto place = [&] {
+            caret.line = result_.size() - 1;
+            caret.column = std::min(column_, width_ - 1);
+        };
+        place();
+        if (offset == text.size()) return;
+        // A caret before a character that wraps belongs on the wrapped line,
+        // not beyond the right edge of the previous one.
+        const auto [codepoint, length] = decodeCodepoint(text, offset);
+        if (wraps(codepoint)) {
+            startLine(continuation_template_);
+            place();
+        }
+        appendText(text.substr(offset), foreground);
+    }
+
     std::vector<StyledLine> finish() && { return std::move(result_); }
 
 private:
@@ -122,6 +142,14 @@ private:
         }
     }
 
+    // Whether a printed character does not fit on the line any more.
+    [[nodiscard]] bool wraps(const std::uint32_t codepoint) const {
+        if (codepoint == '\r' || codepoint == '\n' || codepoint == '\t') return false;
+        // An unprintable character shows as a replacement one column wide.
+        const int width = tb_wcwidth(codepoint) < 0 ? 1 : tb_wcwidth(codepoint);
+        return width > 0 && column_ + width > width_ && column_ > content_start_;
+    }
+
     void appendCodepoint(std::uint32_t codepoint, const uintattr_t foreground) {
         if (codepoint == '\r') {
             return;
@@ -135,13 +163,11 @@ private:
             return;
         }
 
+        if (wraps(codepoint)) startLine(continuation_template_);
         int codepoint_width = tb_wcwidth(codepoint);
         if (codepoint_width < 0) {
             codepoint = 0xfffd;
             codepoint_width = 1;
-        }
-        if (codepoint_width > 0 && column_ + codepoint_width > width_ && column_ > content_start_) {
-            startLine(continuation_template_);
         }
 
         std::array<char, 7> utf8{};
@@ -171,9 +197,14 @@ std::vector<StyledLine> wrapStyledSpans(const std::span<const StyledSpan> spans,
 }
 
 std::vector<StyledLine> wrapStyledText(const std::string_view text, const int width, const StyledLine& first_template,
-                                       const StyledLine& continuation_template, const uintattr_t foreground) {
+                                       const StyledLine& continuation_template, const uintattr_t foreground,
+                                       Caret* const caret) {
     SpanWrapper wrapper(first_template, width, continuation_template);
-    wrapper.appendText(text, foreground);
+    if (caret != nullptr) {
+        wrapper.appendText(text, foreground, *caret);
+    } else {
+        wrapper.appendText(text, foreground);
+    }
     return std::move(wrapper).finish();
 }
 

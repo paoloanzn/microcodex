@@ -69,8 +69,6 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-std::string errorText(const int error) { return std::generic_category().message(error); }
-
 // Parses the leading digits of `text` in base 10 or 16; nullopt when there is
 // no digit or the value overflows.
 std::optional<std::uint64_t> parseNumber(const std::string_view text, const unsigned base) {
@@ -270,27 +268,26 @@ constexpr int send_flags = 0;  // macOS: SO_NOSIGPIPE is set on the socket inste
 #endif
 
 // A non-blocking, close-on-exec stream socket that never raises SIGPIPE.
-int openSocket(const int family) {
+io::File openSocket(const int family) {
     const int enable = 1;
 #ifndef __APPLE__
-    const int socket = ::socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
-    if (socket < 0) return -1;
+    io::File socket = io::File::adopt(::socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP));
+    if (!socket) return socket;
 #else
-    const int socket = ::socket(family, SOCK_STREAM, IPPROTO_TCP);
-    if (socket < 0) return -1;
+    io::File socket = io::File::adopt(::socket(family, SOCK_STREAM, IPPROTO_TCP));
+    if (!socket) return socket;
     // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg): fcntl(2) is variadic for its argument.
-    const int status_flags = ::fcntl(socket, F_GETFL);
-    if (::fcntl(socket, F_SETFD, FD_CLOEXEC) != 0 || status_flags < 0 ||
-        ::fcntl(socket, F_SETFL, status_flags | O_NONBLOCK) != 0 ||
-        ::setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &enable, sizeof enable) != 0) {
-        ::close(socket);
-        return -1;
+    const int status_flags = ::fcntl(socket.get(), F_GETFL);
+    if (::fcntl(socket.get(), F_SETFD, FD_CLOEXEC) != 0 || status_flags < 0 ||
+        ::fcntl(socket.get(), F_SETFL, status_flags | O_NONBLOCK) != 0 ||
+        ::setsockopt(socket.get(), SOL_SOCKET, SO_NOSIGPIPE, &enable, sizeof enable) != 0) {
+        return {};
     }
     // NOLINTEND(cppcoreguidelines-pro-type-vararg)
 #endif
     // A request is written in parts (head, then body). Without Nagle's delay
     // the last part leaves at once instead of waiting for an acknowledgement.
-    static_cast<void>(::setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &enable, sizeof enable));
+    static_cast<void>(::setsockopt(socket.get(), IPPROTO_TCP, TCP_NODELAY, &enable, sizeof enable));
     return socket;
 }
 
@@ -309,9 +306,7 @@ public:
     Connection& operator=(const Connection&) = delete;
     Connection(Connection&&) = delete;
     Connection& operator=(Connection&&) = delete;
-    ~Connection() {
-        if (socket_ >= 0) ::close(socket_);
-    }
+    ~Connection() = default;
 
     std::optional<Failure> connect(const std::string& host, const std::string& port) {
         const auto idle_deadline = idleDeadline();
@@ -328,7 +323,7 @@ public:
             if (*result == 0) return std::nullopt;
             last_error = *result;
         }
-        return Failure{.message = concat({"Failed to connect to ", host, " port ", port, ": ", errorText(last_error)}),
+        return Failure{.message = io::systemError(concat({"Failed to connect to ", host, " port ", port}), last_error),
                        .transient = true};
     }
 
@@ -416,24 +411,17 @@ private:
     // Zero on success, socket errno for an unusable address, or a request wait error.
     std::expected<int, Failure> connectAddress(const sockaddr* address, const socklen_t length,
                                                const Clock::time_point idle_deadline) {
-        const int socket = openSocket(address->sa_family);
-        if (socket < 0) return errno;
+        io::File socket = openSocket(address->sa_family);
+        if (!socket) return errno;
         int error = 0;
-        if (::connect(socket, address, length) != 0 && errno != EINPROGRESS) {
+        if (::connect(socket.get(), address, length) != 0 && errno != EINPROGRESS) {
             error = errno;
         } else {
-            if (auto waited = waitFor(socket, POLLOUT, idle_deadline)) {
-                ::close(socket);
-                return std::unexpected(std::move(*waited));
-            }
+            if (auto waited = waitFor(socket.get(), POLLOUT, idle_deadline)) return std::unexpected(std::move(*waited));
             socklen_t size = sizeof error;
-            if (::getsockopt(socket, SOL_SOCKET, SO_ERROR, &error, &size) != 0) error = errno;
+            if (::getsockopt(socket.get(), SOL_SOCKET, SO_ERROR, &error, &size) != 0) error = errno;
         }
-        if (error == 0) {
-            socket_ = socket;
-        } else {
-            ::close(socket);
-        }
+        if (error == 0) socket_ = std::move(socket);
         return error;
     }
 
@@ -557,35 +545,36 @@ private:
             pollfd entry{.fd = socket, .events = events, .revents = 0};
             const int ready = ::poll(&entry, 1, 100);
             if (ready > 0) return std::nullopt;
-            if (ready < 0 && errno != EINTR) return Failure{.message = errorText(errno), .transient = true};
+            if (ready < 0 && errno != EINTR)
+                return Failure{.message = std::generic_category().message(errno), .transient = true};
         }
     }
 
     ssize_t receive(void* data, const std::size_t size) {
         for (;;) {
-            const ssize_t count = ::recv(socket_, data, size, 0);
+            const ssize_t count = ::recv(socket_.get(), data, size, 0);
             if (count >= 0) {
                 end_of_stream_ = count == 0;
                 return count;
             }
             if (errno != EAGAIN && errno != EINTR) {  // EWOULDBLOCK is EAGAIN on Linux and macOS
-                failure_ = Failure{.message = "Receive failure: " + errorText(errno), .transient = true};
+                failure_ = Failure{.message = io::systemError("Receive failure", errno), .transient = true};
                 return -1;
             }
-            failure_ = waitFor(socket_, POLLIN);
+            failure_ = waitFor(socket_.get(), POLLIN);
             if (failure_) return -1;
         }
     }
 
     ssize_t send(const void* data, const std::size_t size) {
         for (;;) {
-            const ssize_t count = ::send(socket_, data, size, send_flags);
+            const ssize_t count = ::send(socket_.get(), data, size, send_flags);
             if (count >= 0) return count;
             if (errno != EAGAIN && errno != EINTR) {  // EWOULDBLOCK is EAGAIN on Linux and macOS
-                failure_ = Failure{.message = "Send failure: " + errorText(errno), .transient = true};
+                failure_ = Failure{.message = io::systemError("Send failure", errno), .transient = true};
                 return -1;
             }
-            failure_ = waitFor(socket_, POLLOUT);
+            failure_ = waitFor(socket_.get(), POLLOUT);
             if (failure_) return -1;
         }
     }
@@ -603,7 +592,7 @@ private:
 
     const HttpRequest& request_;
     Clock::time_point deadline_;
-    int socket_ = -1;
+    io::File socket_;
     bool end_of_stream_ = false;
     std::unique_ptr<Tls> tls_;
     std::optional<Failure> failure_;
