@@ -4,10 +4,8 @@
 #include <signal.h>  // NOLINT(modernize-deprecated-headers): POSIX declares sigwait here.
 #include <unistd.h>
 
-#include <algorithm>
 #include <array>
 #include <atomic>
-#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstddef>
@@ -15,7 +13,6 @@
 #include <expected>
 #include <filesystem>
 #include <limits>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -47,210 +44,167 @@
 
 MICROCODEX_SIZE_BEGIN
 
+namespace microcodex {
 namespace {
 
-using microcodex::concat;
-
 constexpr std::string_view default_model = "gpt-6.3-astra";
-constexpr std::string_view default_reasoning_effort = "medium";
 
-std::string effortValueList() {
-    std::string list;
-    for (const std::string_view value : microcodex::reasoningEffortValues()) {
-        if (!list.empty()) list += ", ";
-        list += value;
-    }
-    return list;
-}
+using Status = std::expected<void, std::string>;
 
 void printUsage(const std::string_view executable) {
-    microcodex::io::out() << "Usage:\n"
-                          << "  " << executable << " login [--device-auth]\n"
-                          << "  " << executable << " logout\n"
-                          << "  " << executable << " list\n"
-                          << "  " << executable << " show ID\n"
-                          << "  " << executable << " [--model MODEL] [--effort EFFORT] resume ID [PROMPT]\n"
-                          << "  " << executable << " [--model MODEL] [--effort EFFORT] --continue [PROMPT]\n"
-                          << "  " << executable << " [--model MODEL] [--effort EFFORT] serve [resume ID]\n"
-                          << "  " << executable << " [--model MODEL] [--effort EFFORT]\n"
-                          << "  " << executable << " [--model MODEL] [--effort EFFORT] PROMPT\n"
-                          << "\n"
-                          << "Effort values: " << effortValueList() << " (default: medium)\n"
-                          << "  MICROCODEX_EFFORT selects the effort when --effort is absent.\n";
+    io::out() << "Usage:\n";
+    for (const std::string_view arguments : {
+             "login [--device-auth]",
+             "logout",
+             "list",
+             "show ID",
+             "[--model MODEL] [--effort EFFORT] resume ID [PROMPT]",
+             "[--model MODEL] [--effort EFFORT] --continue [PROMPT]",
+             "[--model MODEL] [--effort EFFORT] serve [resume ID]",
+             "[--model MODEL] [--effort EFFORT]",
+             "[--model MODEL] [--effort EFFORT] PROMPT",
+         }) {
+        io::out() << "  " << executable << ' ' << arguments << '\n';
+    }
+    io::out() << "\nEffort values: " << reasoningEffortList() << " (default: medium)\n"
+              << "  MICROCODEX_EFFORT selects the effort when --effort is absent.\n";
 }
 
-// Prints the message to stderr and returns the failure exit status.
-int fail(const std::string_view message) {
-    microcodex::io::err() << message << '\n';
-    return 1;
-}
+// The command line, read from the front.
+class Arguments {
+public:
+    explicit Arguments(const std::span<char* const> words) : rest_(words) {}
+
+    [[nodiscard]] std::size_t size() const { return rest_.size(); }
+    // The next word, or an empty view at the end.
+    std::string_view next() {
+        if (rest_.empty()) return {};
+        const std::string_view word = rest_.front();
+        rest_ = rest_.subspan(1);
+        return word;
+    }
+    // Moves past the next word when it is `word`.
+    bool take(const std::string_view word) {
+        if (rest_.empty() || rest_.front() != word) return false;
+        next();
+        return true;
+    }
+
+private:
+    std::span<char* const> rest_;
+};
 
 struct AgentRequest {
-    std::string model{default_model};
-    bool model_explicit = false;
-    std::string reasoning_effort{default_reasoning_effort};
-    bool reasoning_effort_explicit = false;
+    std::optional<std::string> model;
+    std::optional<std::string> reasoning_effort;
     bool serve = false;
     // Empty for --continue, until prepareResume() finds the conversation.
     std::optional<std::string> resume_id;
     std::optional<std::string> prompt;
 };
 
-// Parse the leading --model and --effort options, advancing argument past them.
-std::expected<void, std::string> parseAgentOptions(const std::span<char* const> arguments, std::size_t& argument,
-                                                   AgentRequest& request) {
-    while (argument < arguments.size()) {
-        const std::string_view flag(arguments[argument]);
-        if (flag == "--model") {
-            ++argument;
-            if (argument == arguments.size()) {
-                return std::unexpected("--model requires a model name");
-            }
-            const std::string_view value(arguments[argument]);
+std::expected<AgentRequest, std::string> parseAgentRequest(Arguments arguments) {
+    AgentRequest request;
+    for (;;) {
+        if (arguments.take("--model")) {
+            request.model = arguments.next();
             // An option-looking token is not a model name; --model is
             // still missing its value.
-            if (value.empty() || value.starts_with("--")) {
+            if (request.model->empty() || request.model->starts_with("--")) {
                 return std::unexpected("--model requires a model name");
             }
-            request.model = value;
-            ++argument;
-            request.model_explicit = true;
-        } else if (flag == "--effort") {
-            ++argument;
-            if (argument == arguments.size()) {
-                return std::unexpected(
-                    concat({"--effort requires an effort value (expected one of: ", effortValueList(), ")"}));
-            }
-            auto valid = microcodex::validateReasoningEffort(arguments[argument], "--effort");
-            if (!valid) return std::unexpected(valid.error());
-            request.reasoning_effort = arguments[argument];
-            ++argument;
-            request.reasoning_effort_explicit = true;
-        } else if (flag == "--continue") {
-            ++argument;
+        } else if (arguments.take("--effort")) {
+            request.reasoning_effort = arguments.next();
+            TRY_VOID(validateReasoningEffort(*request.reasoning_effort, "--effort"));
+        } else if (arguments.take("--continue")) {
             request.resume_id.emplace();
         } else {
             break;
         }
     }
-    return {};
-}
 
-std::expected<AgentRequest, std::string> parseAgentRequest(const std::span<char* const> arguments) {
-    AgentRequest request;
-    std::size_t argument = 1;
-    auto options = parseAgentOptions(arguments, argument, request);
-    if (!options) return std::unexpected(options.error());
-
-    request.serve = argument < arguments.size() && std::string_view(arguments[argument]) == "serve";
-    if (request.serve) ++argument;
-    if (argument < arguments.size() && std::string_view(arguments[argument]) == "resume") {
-        ++argument;
-        if (argument == arguments.size() || std::string_view(arguments[argument]).empty()) {
-            return std::unexpected("resume requires a conversation ID");
-        }
-        request.resume_id = arguments[argument];
-        ++argument;
+    request.serve = arguments.take("serve");
+    if (arguments.take("resume")) {
+        request.resume_id = arguments.next();
+        if (request.resume_id->empty()) return std::unexpected("resume requires a conversation ID");
     }
 
     std::string prompt;
-    for (const std::string_view word : arguments.subspan(std::min(argument, arguments.size()))) {
-        if (!prompt.empty()) {
-            prompt += ' ';
-        }
-        prompt += word;
+    while (arguments.size() != 0) {
+        if (!prompt.empty()) prompt += ' ';
+        prompt += arguments.next();
     }
     if (request.serve && !prompt.empty()) return std::unexpected("serve does not take a prompt");
     if (!prompt.empty()) request.prompt = std::move(prompt);
     return request;
 }
 
-int listSavedConversations() {
-    auto conversations = microcodex::listConversations(false);
-    if (!conversations) return fail(conversations.error());
-    for (const auto& [created_at, conversation] : *conversations) {
-        microcodex::io::out() << conversation.metadata.id << '\t' << created_at << '\t' << conversation.metadata.model
-                              << '\t' << conversation.metadata.working_directory << '\n';
-    }
-    return 0;
-}
-
-std::expected<void, std::string> printSavedTurn(const microcodex::SavedTurn& turn) {
-    for (const std::string& item : turn.items) {
-        auto message = microcodex::responseMessage(item);
-        if (!message) return std::unexpected(message.error());
-        if (const auto& found = *message) {
-            microcodex::io::out() << found->role << ": " << found->text << '\n';
-            continue;
-        }
-        auto call = microcodex::responseToolCall(item);
-        if (!call) return std::unexpected(call.error());
-        if (const auto& found = *call) {
-            microcodex::io::out() << "tool " << found->name << ": " << found->arguments << '\n';
-            continue;
-        }
-        auto output = microcodex::responseToolOutput(item);
-        if (!output) return std::unexpected(output.error());
-        if (const auto& found = *output) {
-            microcodex::io::out() << "tool output " << found->call_id << ": " << found->output << '\n';
-        }
+Status listSavedConversations() {
+    TRY(conversations, listConversations(false));
+    for (const auto& [created_at, conversation] : conversations) {
+        const ConversationMetadata& metadata = conversation.metadata;
+        io::out() << metadata.id << '\t' << created_at << '\t' << metadata.model << '\t' << metadata.working_directory
+                  << '\n';
     }
     return {};
 }
 
-int showSavedConversation(const std::string_view id) {
-    auto path = microcodex::conversationPath(id);
-    if (!path) return fail(path.error());
-    auto file = microcodex::ConversationFile::openReadOnly(*path);
-    if (!file) return fail(file.error());
-    auto resumed = file->resume();
-    if (!resumed) return fail(resumed.error());
-    auto turns = file->readTurnsBefore(file->turnCount(), std::numeric_limits<std::size_t>::max());
-    if (!turns) return fail(turns.error());
-    for (const microcodex::SavedTurn& turn : *turns) {
-        auto printed = printSavedTurn(turn);
-        if (!printed) return fail(printed.error());
+Status printSavedItem(const std::string_view item) {
+    TRY(message, responseMessage(item));
+    if (message) io::out() << message->role << ": " << message->text << '\n';
+    TRY(call, responseToolCall(item));
+    if (call) io::out() << "tool " << call->name << ": " << call->arguments << '\n';
+    TRY(output, responseToolOutput(item));
+    if (output) io::out() << "tool output " << output->call_id << ": " << output->output << '\n';
+    return {};
+}
+
+Status showSavedConversation(const std::string_view id) {
+    TRY(path, conversationPath(id));
+    TRY(file, ConversationFile::openReadOnly(path));
+    TRY_VOID(file.resume());
+    TRY(turns, file.readTurnsBefore(file.turnCount(), std::numeric_limits<std::size_t>::max()));
+    for (const SavedTurn& turn : turns) {
+        for (const std::string& item : turn.items) TRY_VOID(printSavedItem(item));
     }
-    return 0;
+    return {};
 }
 
-int completeLogin(const std::expected<microcodex::OAuthCredentials, std::string>& credentials) {
-    if (!credentials) return fail("Login failed: " + credentials.error());
-    auto saved = microcodex::saveOAuthCredentials(*credentials);
-    if (!saved) return fail("Login succeeded, but credentials could not be saved: " + saved.error());
-    microcodex::io::out() << "Logged in.\n";
-    return 0;
+Status completeLogin(const std::expected<OAuthCredentials, std::string>& credentials) {
+    if (!credentials) return std::unexpected("Login failed: " + credentials.error());
+    const auto saved = saveOAuthCredentials(*credentials);
+    if (!saved) return std::unexpected("Login succeeded, but credentials could not be saved: " + saved.error());
+    io::out() << "Logged in.\n";
+    return {};
 }
 
-int runLogin() {
-    auto login = microcodex::OAuthLogin::start();
-    if (!login) return fail("Login failed: " + login.error());
-
-    microcodex::io::out() << "Open this URL to log in:\n"
-                          << login->authorizationUrl() << "\n\n"
-                          << "Waiting for the browser callback on port " << login->callbackPort() << "...\n"
-                          << "On a remote machine? Run 'microcodex login --device-auth' instead.\n";
-    return completeLogin(login->finish(std::chrono::minutes(5)));
+Status browserLogin() {
+    auto login = OAuthLogin::start();
+    if (!login) return std::unexpected("Login failed: " + login.error());
+    io::out() << "Open this URL to log in:\n"
+              << login->authorizationUrl() << "\n\n"
+              << "Waiting for the browser callback on port " << login->callbackPort() << "...\n"
+              << "On a remote machine? Run 'microcodex login --device-auth' instead.\n";
+    return completeLogin(login->finish());
 }
 
-int deviceLogin() {
-    auto login = microcodex::startOAuthDeviceLogin();
-    if (!login) return fail("Login failed: " + login.error());
-
-    microcodex::io::out() << "Open this URL in your browser:\n"
-                          << login->verification_url << "\n\n"
-                          << "Enter this one-time code (expires in 15 minutes):\n"
-                          << login->user_code << "\n\n"
-                          << "Continue only if you started this login in MicroCodex.\n"
-                          << "Waiting for authorization...\n";
-    return completeLogin(microcodex::finishOAuthDeviceLogin(*login));
+Status deviceLogin() {
+    const auto login = startOAuthDeviceLogin();
+    if (!login) return std::unexpected("Login failed: " + login.error());
+    io::out() << "Open this URL in your browser:\n"
+              << login->verification_url << "\n\n"
+              << "Enter this one-time code (expires in 15 minutes):\n"
+              << login->user_code << "\n\n"
+              << "Continue only if you started this login in MicroCodex.\n"
+              << "Waiting for authorization...\n";
+    return completeLogin(finishOAuthDeviceLogin(*login));
 }
 
-int runLogout() {
-    auto logged_out = microcodex::logoutOAuth();
-    if (!logged_out) return fail("Logout failed: " + logged_out.error());
-    microcodex::io::out() << (*logged_out ? "Logged out.\n" : "Already logged out.\n");
-    return 0;
+Status logout() {
+    const auto logged_out = logoutOAuth();
+    if (!logged_out) return std::unexpected("Logout failed: " + logged_out.error());
+    io::out() << (*logged_out ? "Logged out.\n" : "Already logged out.\n");
+    return {};
 }
 
 // Turns SIGINT, SIGTERM and SIGHUP during a headless turn into
@@ -262,7 +216,7 @@ class HeadlessInterrupts {
 public:
     // Must run before any other thread starts, so every thread blocks the
     // signals and only the watcher receives them.
-    explicit HeadlessInterrupts(microcodex::CodexApi& agent) {
+    explicit HeadlessInterrupts(CodexApi& agent) {
         sigemptyset(&signals_);
         for (const int signal_number : {SIGINT, SIGTERM, SIGHUP}) {
             struct sigaction action {};
@@ -305,81 +259,78 @@ private:
     std::thread watcher_;
 };
 
-int runPrompt(microcodex::CodexApiConfig config, const std::string_view prompt) {
+int runPrompt(CodexApiConfig config, const std::string_view prompt) {
     bool received_text = false;
-    microcodex::CodexEventEmitter events([&received_text](const microcodex::CodexEvent& event) {
+    CodexEventEmitter events([&received_text](const CodexEvent& event) {
         switch (event.type) {
-            case microcodex::CodexEventType::TextDelta:
-                microcodex::io::out() << event.text << microcodex::io::flush;
+            case CodexEventType::TextDelta:
+                io::out() << event.text << io::flush;
                 received_text = true;
                 break;
-            case microcodex::CodexEventType::HookMessage:
-                microcodex::io::err() << "[hook] " << event.text << '\n';
+            case CodexEventType::HookMessage: io::err() << "[hook] " << event.text << '\n'; break;
+            case CodexEventType::ToolStarted:
+                io::err() << "\n[tool " << event.tool_name << "] " << event.text << '\n';
                 break;
-            case microcodex::CodexEventType::ToolStarted:
-                microcodex::io::err() << "\n[tool " << event.tool_name << "] " << event.text << '\n';
-                break;
-            case microcodex::CodexEventType::ToolFinished:
-                microcodex::io::err() << "[tool " << event.tool_name << (event.succeeded ? " completed]" : " failed]")
-                                      << ' ' << event.text << '\n';
+            case CodexEventType::ToolFinished:
+                io::err() << "[tool " << event.tool_name << (event.succeeded ? " completed]" : " failed]") << ' '
+                          << event.text << '\n';
                 break;
             default: break;
         }
     });
 
     config.instructions += "\n\nThis session ends with your turn, and background commands stop with it.";
-    microcodex::CodexApi agent(std::move(config), events);
-    microcodex::connectAgentTool(agent);
-    std::expected<microcodex::CodexApiResponse, std::string> response;
+    CodexApi agent(std::move(config), events);
+    connectAgentTool(agent);
+    std::expected<CodexApiResponse, std::string> response;
     {
         const HeadlessInterrupts interrupts(agent);
         response = agent.sendUserMessage(prompt);
     }
-    int status = 0;
-    if (!response) {
-        status = fail("Agent failed: " + response.error());
+    if (response) {
+        if (!received_text) io::out() << response->text;
+        if (received_text || !response->text.empty()) io::out() << '\n';
     } else {
-        if (!received_text && !response->text.empty()) {
-            microcodex::io::out() << response->text;
-        }
-        if (received_text || !response->text.empty()) {
-            microcodex::io::out() << '\n';
-        }
+        io::err() << "Agent failed: " << response.error() << '\n';
     }
     // A sub-agent's parent reads the ID from this last line of stderr.
-    if (const std::optional<std::string> id = agent.conversationId(); id && microcodex::isSubAgent()) {
-        microcodex::io::err() << "[conversation " << *id << "]\n";
+    if (const std::optional<std::string> id = agent.conversationId(); id && isSubAgent()) {
+        io::err() << "[conversation " << *id << "]\n";
     }
-    return status;
+    return response ? 0 : 1;
 }
 
-// The serve protocol's name for each CodexEventType, in enum order, and the
-// key its text goes under.
-constexpr std::array<std::pair<std::string_view, std::string_view>, 9> json_events{{
-    {"turn_started", ""},
-    {"text_delta", "text"},
-    {"tool_started", "args"},
-    {"tool_finished", "output"},
-    {"turn_completed", "text"},
-    {"turn_interrupted", "reason"},
-    {"error", "message"},
-    {"hook", "message"},
-    {"steered", "text"},
-}};
+// The serve protocol's name for an event, and the key its text goes under.
+struct EventNames {
+    std::string_view event;
+    std::string_view text_key;
+};
+
+constexpr EventNames eventNames(const CodexEventType type) {
+    switch (type) {
+        case CodexEventType::TurnStarted: return {.event = "turn_started", .text_key = {}};
+        case CodexEventType::TextDelta: return {.event = "text_delta", .text_key = "text"};
+        case CodexEventType::ToolStarted: return {.event = "tool_started", .text_key = "args"};
+        case CodexEventType::ToolFinished: return {.event = "tool_finished", .text_key = "output"};
+        case CodexEventType::TurnCompleted: return {.event = "turn_completed", .text_key = "text"};
+        case CodexEventType::TurnInterrupted: return {.event = "turn_interrupted", .text_key = "reason"};
+        case CodexEventType::HookMessage: return {.event = "hook", .text_key = "message"};
+        case CodexEventType::Steered: return {.event = "steered", .text_key = "text"};
+        case CodexEventType::Error: break;
+    }
+    return {.event = "error", .text_key = "message"};
+}
 
 // An edit's display data. Each hunk's lines are prefixed like a unified diff.
-void appendEdit(std::string& line, const microcodex::EditResult& edit) {
+void appendEdit(std::string& line, const EditResult& edit) {
     const auto add = [&line](const char prefix, const std::string& text) {
         if (line.back() != '[') line += ',';
-        microcodex::json::appendJsonString(line, prefix + text);
+        json::appendJsonString(line, prefix + text);
     };
-    line += R"(,"edit":{"path":)";
-    microcodex::json::appendJsonString(line, edit.path);
-    line += R"(,"hunks":[)";
-    for (const microcodex::EditHunk& hunk : edit.hunks) {
+    json::append(line, R"(,"edit":{"path":$,"hunks":[)", edit.path);
+    for (const EditHunk& hunk : edit.hunks) {
         if (line.back() != '[') line += ',';
-        line += concat({R"({"old_start":)", std::to_string(hunk.old_start), R"(,"new_start":)",
-                        std::to_string(hunk.new_start), R"(,"lines":[)"});
+        json::append(line, R"({"old_start":$,"new_start":$,"lines":[)", hunk.old_start, hunk.new_start);
         if (const auto& before = hunk.context_before) add(' ', *before);
         for (const std::string& text : hunk.removed_lines) add('-', text);
         for (const std::string& text : hunk.added_lines) add('+', text);
@@ -391,26 +342,20 @@ void appendEdit(std::string& line, const microcodex::EditResult& edit) {
 
 // One line of the serve protocol. Empty fields are left out. `id` is the raw
 // JSON id of the command an error is about.
-std::string jsonEvent(const microcodex::CodexEvent& event, const std::string_view id = {}) {
-    const auto& [name, text_key] = json_events.at(static_cast<std::size_t>(event.type));
-    std::string line = R"({"event":")" + std::string(name) + '"';
-    const auto member = [&line](const std::string_view key, const std::string_view value) {
-        if (key.empty() || value.empty()) return;
-        line.append(",\"").append(key).append("\":");
-        microcodex::json::appendJsonString(line, value);
-    };
-    if (!id.empty()) line.append(R"(,"id":)").append(id);
-    member("turn", event.turn_id);
-    member("call", event.call_id);
-    member("tool", event.tool_name);
-    member(text_key, event.text);
-    if (event.type == microcodex::CodexEventType::ToolFinished)
-        line += event.succeeded ? R"(,"ok":true)" : R"(,"ok":false)";
+std::string jsonEvent(const CodexEvent& event, const std::string_view id = {}) {
+    const EventNames names = eventNames(event.type);
+    std::string line;
+    json::append(line, R"({"event":$)", names.event);
+    if (!id.empty()) json::append(line, R"(,"id":$)", json::Raw{id});
+    json::append(line, R"(,"turn":$,"call":$,"tool":$)", json::OmitIfEmpty{event.turn_id},
+                 json::OmitIfEmpty{event.call_id}, json::OmitIfEmpty{event.tool_name});
+    if (!names.text_key.empty() && !event.text.empty()) json::append(line, ",$:$", names.text_key, event.text);
+    if (event.type == CodexEventType::ToolFinished) json::append(line, R"(,"ok":$)", event.succeeded);
     if (event.edit) appendEdit(line, *event.edit);
     return line + '}';
 }
 
-void startServedTurn(const microcodex::CodexApi& agent, microcodex::detail::TurnWorker& turn, std::string message) {
+void startServedTurn(const CodexApi& agent, detail::TurnWorker& turn, std::string message) {
     turn.start(std::move(message));
     // Until the turn runs, so that an interrupt sent right after the send reaches it.
     while (!agent.turnInProgress() && !turn.ready()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -419,9 +364,8 @@ void startServedTurn(const microcodex::CodexApi& agent, microcodex::detail::Turn
 // Waits for the next line of stdin. Meanwhile, while no turn runs, a
 // background command that ended starts one. Returns false when the session is
 // to end.
-bool nextCommand(microcodex::io::LineReader& input, microcodex::CodexApi& agent, microcodex::detail::TurnWorker& turn,
-                 std::string& line) {
-    while (microcodex::detail::end_requested == 0) {
+bool nextCommand(io::LineReader& input, CodexApi& agent, detail::TurnWorker& turn, std::string& line) {
+    while (detail::end_requested == 0) {
         if (input.ready(250)) return input.getline(line);
         if (turn.active() && !turn.ready()) continue;
         std::string news = agent.takeSteer({}, true);
@@ -434,30 +378,29 @@ bool nextCommand(microcodex::io::LineReader& input, microcodex::CodexApi& agent,
 // Turns run on a worker, so stdin is read, and an interrupt honored, while one
 // runs. A client that stops reading stdout pauses the turn at its next event.
 // Closing stdin interrupts a running turn and ends the session.
-int runServe(microcodex::CodexApiConfig config) {
+int runServe(CodexApiConfig config) {
     std::mutex output;
-    const auto print = [&output](const microcodex::CodexEvent& event, const std::string_view id = {}) {
+    const auto print = [&output](const CodexEvent& event, const std::string_view id = {}) {
         const std::lock_guard lock(output);
-        microcodex::io::out() << jsonEvent(event, id) << '\n' << microcodex::io::flush;
+        io::out() << jsonEvent(event, id) << '\n' << io::flush;
     };
-    microcodex::CodexEventEmitter events([&print](const microcodex::CodexEvent& event) { print(event); });
-    microcodex::CodexApi agent(std::move(config), events);
-    microcodex::connectAgentTool(agent);
+    CodexEventEmitter events([&print](const CodexEvent& event) { print(event); });
+    CodexApi agent(std::move(config), events);
+    connectAgentTool(agent);
     if (auto ready = agent.initializeConversation(); !ready) {
-        print({.type = microcodex::CodexEventType::Error, .text = std::move(ready.error())});
+        print({.type = CodexEventType::Error, .text = std::move(ready.error())});
         return 1;
     }
-    std::string conversation = R"({"event":"conversation","id":)";
-    microcodex::json::appendJsonString(conversation, agent.conversationId().value_or(""));
-    microcodex::io::out() << conversation << "}\n" << microcodex::io::flush;
+    io::out() << json::object(R"({"event":"conversation","id":$})", agent.conversationId().value_or("")) << '\n'
+              << io::flush;
 
     // A turn's result needs no reply: its last event already reports it.
-    microcodex::detail::TurnWorker turn(agent);
-    microcodex::io::LineReader input(microcodex::io::File::borrow(STDIN_FILENO));
-    microcodex::detail::watchEndRequests();
+    detail::TurnWorker turn(agent);
+    io::LineReader input(io::File::borrow(STDIN_FILENO));
+    detail::watchEndRequests();
     for (std::string line; nextCommand(input, agent, turn, line);) {
-        const auto op = microcodex::json::jsonStringMember(line, "op");
-        const auto text = microcodex::json::jsonStringMember(line, "text");
+        const auto op = json::jsonStringMember(line, "op");
+        const auto text = json::jsonStringMember(line, "text");
         std::string error;
         if (!op || !text) {
             error = "Invalid command: " + (op ? text.error() : op.error());
@@ -469,32 +412,40 @@ int runServe(microcodex::CodexApiConfig config) {
             startServedTurn(agent, turn, text->value_or(""));
         }
         if (error.empty()) continue;
-        const auto id = microcodex::json::findJsonMember(line, "id");
-        print({.type = microcodex::CodexEventType::Error, .text = std::move(error)},
+        const auto id = json::findJsonMember(line, "id");
+        print({.type = CodexEventType::Error, .text = std::move(error)},
               id ? id->value_or(std::string_view()) : std::string_view());
     }
     agent.shutdown();
     return 0;  // turn's destructor waits for a running turn to end.
 }
 
-std::expected<void, std::string> applySizeEnvironment(const char* name, std::size_t& destination) {
-    const char* text = std::getenv(name);
-    if (text == nullptr || *text == '\0') return {};
-    const std::string_view digits(text);
-    const char* const end = std::to_address(digits.end());
-    std::size_t value = 0;
-    const auto [parsed_end, error] = std::from_chars(std::to_address(digits.begin()), end, value);
-    if (error != std::errc{} || parsed_end != end) {
-        return std::unexpected(std::string(name) + " must be an unsigned integer");
-    }
-    destination = value;
-    return {};
+// A number from the environment, or nothing when the variable is unset or empty.
+std::expected<std::optional<std::size_t>, std::string> sizeSetting(const char* name) {
+    const std::string_view text = io::environmentValue(name);
+    if (text.empty()) return std::nullopt;
+    const std::optional<std::size_t> value = json::unsignedInteger<std::size_t>(text);
+    if (!value) return std::unexpected(concat({name, " must be an unsigned integer"}));
+    return value;
 }
 
-std::expected<void, std::string> applyToolTimeoutEnvironment(microcodex::CodexApiConfig& config) {
-    auto parsed =
-        applySizeEnvironment("MICROCODEX_TOOL_EXECUTION_TIMEOUT_SECONDS", config.tool_execution_timeout_seconds);
-    if (!parsed) return parsed;
+std::expected<void, std::string> applyEnvironment(CodexApiConfig& config) {
+    TRY(compact_at, sizeSetting("MICROCODEX_COMPACT_AT_TOKENS"));
+    if (compact_at) {
+        config.compaction.compact_at_tokens = *compact_at;
+        // Kept as an override too, so /model does not replace it with the new
+        // model's catalog threshold.
+        config.compact_at_tokens_override = compact_at;
+    }
+    TRY(retained, sizeSetting("MICROCODEX_RETAINED_CONTEXT_TOKENS"));
+    config.compaction.retained_context_tokens = retained.value_or(config.compaction.retained_context_tokens);
+    // A sub-agent works on its parent's files, which the parent's turn
+    // snapshot already holds.
+    config.sub_agent = isSubAgent();
+    config.workspace_snapshots = !config.sub_agent && io::environmentValue("MICROCODEX_WORKSPACE_SNAPSHOTS") != "0";
+
+    TRY(tool_timeout, sizeSetting("MICROCODEX_TOOL_EXECUTION_TIMEOUT_SECONDS"));
+    config.tool_execution_timeout_seconds = tool_timeout.value_or(config.tool_execution_timeout_seconds);
     // Zero disables the timeout. Anything above a year is almost certainly
     // a mistake, and it would overflow std::chrono::seconds' signed
     // representation, silently disabling the timeout instead of erroring.
@@ -507,180 +458,131 @@ std::expected<void, std::string> applyToolTimeoutEnvironment(microcodex::CodexAp
     return {};
 }
 
-std::expected<void, std::string> applyConversationEnvironment(microcodex::CodexApiConfig& config) {
-    // Kept as an override too, so /model does not replace it with the new
-    // model's catalog threshold.
-    if (const char* text = std::getenv("MICROCODEX_COMPACT_AT_TOKENS"); text != nullptr && *text != '\0') {
-        std::size_t compact_at_tokens = 0;
-        auto compact_at = applySizeEnvironment("MICROCODEX_COMPACT_AT_TOKENS", compact_at_tokens);
-        if (!compact_at) return compact_at;
-        config.compaction.compact_at_tokens = compact_at_tokens;
-        config.compact_at_tokens_override = compact_at_tokens;
-    }
-    auto retained =
-        applySizeEnvironment("MICROCODEX_RETAINED_CONTEXT_TOKENS", config.compaction.retained_context_tokens);
-    if (!retained) return retained;
-    // A sub-agent works on its parent's files, which the parent's turn
-    // snapshot already holds.
-    const char* snapshots = std::getenv("MICROCODEX_WORKSPACE_SNAPSHOTS");
-    config.sub_agent = microcodex::isSubAgent();
-    config.workspace_snapshots = !config.sub_agent && (snapshots == nullptr || std::string_view(snapshots) != "0");
-    return applyToolTimeoutEnvironment(config);
-}
-
-std::expected<void, std::string> applyEffortEnvironment(microcodex::CodexApiConfig& config,
-                                                        const bool effort_explicit) {
-    // An explicit --effort flag wins over the environment.
-    if (effort_explicit) return {};
-    const char* value = std::getenv("MICROCODEX_EFFORT");
-    if (value == nullptr) return {};
-    auto valid = microcodex::validateReasoningEffort(value, "MICROCODEX_EFFORT");
-    if (!valid) return std::unexpected(valid.error());
-    config.reasoning_effort = value;
-    return {};
-}
-
-std::expected<void, std::string> applyModelContextLimits(microcodex::CodexApiConfig& config) {
-    auto models = microcodex::fetchModelContextLimits(config.endpoint, config.access_token, config.account_id);
-    if (!models) return std::unexpected(models.error());
+std::expected<void, std::string> applyModelContextLimits(CodexApiConfig& config) {
+    TRY(models, fetchModelContextLimits(config.endpoint, config.access_token, config.account_id));
     // Kept even when it does not list the starting model, so /model can
     // still switch to a model it does list.
-    config.models = std::move(*models);
-    const microcodex::ModelContextLimits* model = microcodex::findModelContextLimits(config.models, config.model);
+    config.models = std::move(models);
+    const ModelContextLimits* model = findModelContextLimits(config.models, config.model);
     if (model == nullptr)
         return std::unexpected(concat({"Models API did not return metadata for '", config.model, "'"}));
-    config.compaction = microcodex::compactionConfigForModel(*model, config.compaction.retained_context_tokens);
+    config.compaction = compactionConfigForModel(*model, config.compaction.retained_context_tokens);
     return {};
-}
-
-// Run the subcommands that do not start an agent session. Returns nullopt when
-// the arguments select an agent session instead.
-std::optional<int> runCommand(const std::span<char* const> arguments, const std::string_view executable) {
-    if (arguments.size() <= 1) return std::nullopt;
-    const std::string_view command(arguments[1]);
-    if (command == "--help" || command == "-h") {
-        printUsage(executable);
-        return 0;
-    }
-    if (command == "login") {
-        if (arguments.size() == 2) return runLogin();
-        if (arguments.size() == 3 && std::string_view(arguments[2]) == "--device-auth") return deviceLogin();
-        printUsage(executable);
-        return 1;
-    }
-    if (command == "logout") {
-        return runLogout();
-    }
-    if (command == "list") {
-        return listSavedConversations();
-    }
-    if (command == "show") {
-        if (arguments.size() != 3) return fail("show requires one conversation ID");
-        return showSavedConversation(arguments[2]);
-    }
-    return std::nullopt;
 }
 
 // For a resumed conversation, restore its newest model (unless --model was
 // given) and its working directory, and return the path of its file.
 std::expected<std::optional<std::filesystem::path>, std::string> prepareResume(AgentRequest& request) {
     std::optional<std::string>& resume_id = request.resume_id;
-    if (!resume_id) return std::optional<std::filesystem::path>{};
+    if (!resume_id) return std::nullopt;
     if (resume_id->empty()) {
-        auto recent = microcodex::listConversations(true);
-        if (!recent) return std::unexpected(recent.error());
-        if (recent->empty()) return std::unexpected("There is no conversation to continue in this directory");
-        resume_id = std::move(recent->begin()->second.metadata.id);
+        TRY(recent, listConversations(true));
+        if (recent.empty()) return std::unexpected("There is no conversation to continue in this directory");
+        resume_id = std::move(recent.begin()->second.metadata.id);
     }
 
-    auto path = microcodex::conversationPath(*resume_id);
-    if (!path) return std::unexpected(path.error());
+    TRY(path, conversationPath(*resume_id));
     // resume() checks every record and reports the newest model record as
     // the metadata's model.
-    auto file = microcodex::ConversationFile::openReadOnly(*path);
-    if (!file) return std::unexpected(file.error());
-    auto resumed = file->resume();
-    if (!resumed) return std::unexpected(resumed.error());
-    if (!request.model_explicit) request.model = std::move(resumed->metadata.model);
+    TRY(file, ConversationFile::openReadOnly(path));
+    TRY(resumed, file.resume());
+    if (!request.model) request.model = std::move(resumed.metadata.model);
 
     std::error_code error;
-    std::filesystem::current_path(resumed->metadata.working_directory, error);
+    std::filesystem::current_path(resumed.metadata.working_directory, error);
     if (error) {
         return std::unexpected("Could not restore conversation working directory: " + error.message());
     }
-    return std::optional<std::filesystem::path>{std::move(*path)};
+    return std::move(path);
 }
 
 // Build the agent configuration from the request, the saved credentials and
 // the environment. A missing model catalog only prints a warning.
-std::expected<microcodex::CodexApiConfig, std::string> configureAgent(AgentRequest& request,
-                                                                      std::optional<std::filesystem::path> resume_path,
-                                                                      const microcodex::OAuthCredentials& credentials) {
+std::expected<CodexApiConfig, std::string> configureAgent(AgentRequest& request,
+                                                          std::optional<std::filesystem::path> resume_path,
+                                                          const OAuthCredentials& credentials) {
     // Only the terminal UI has a user to answer ask_user_question.
     const bool interactive = !request.serve && !request.prompt;
-    auto config = microcodex::makeCodingAgentConfig(std::move(request.model), interactive);
-    config.reasoning_effort = std::move(request.reasoning_effort);
+    auto config = makeCodingAgentConfig(std::move(request.model).value_or(std::string(default_model)), interactive);
     config.resume_conversation = std::move(resume_path);
-    microcodex::applyOAuthCredentials(config, credentials);
+    applyOAuthCredentials(config, credentials);
     // Validate the effort before any network attempt so a bad value fails
     // with its own clear error instead of following a models-API warning.
-    auto effort_config = applyEffortEnvironment(config, request.reasoning_effort_explicit);
-    if (!effort_config) return std::unexpected(effort_config.error());
+    // An explicit --effort flag wins over the environment.
+    if (request.reasoning_effort) {
+        config.reasoning_effort = std::move(*request.reasoning_effort);
+    } else if (const char* effort = std::getenv("MICROCODEX_EFFORT"); effort != nullptr) {
+        TRY_VOID(validateReasoningEffort(effort, "MICROCODEX_EFFORT"));
+        config.reasoning_effort = effort;
+    }
     // Keep transport selection at the executable boundary so black-box tests
     // can exercise the real CLI against a deterministic loopback server. The
     // default remains the production Codex endpoint.
-    if (const char* endpoint = std::getenv("MICROCODEX_API_ENDPOINT"); endpoint != nullptr && *endpoint != '\0') {
+    if (const std::string_view endpoint = io::environmentValue("MICROCODEX_API_ENDPOINT"); !endpoint.empty()) {
         config.endpoint = endpoint;
     }
-    auto model_context = applyModelContextLimits(config);
-    if (!model_context) {
-        microcodex::io::err() << "Warning: " << model_context.error() << ". Using built-in context limits.\n";
+    if (const auto applied = applyModelContextLimits(config); !applied) {
+        io::err() << "Warning: " << applied.error() << ". Using built-in context limits.\n";
     }
-    auto configured = applyConversationEnvironment(config);
-    if (!configured) return std::unexpected(configured.error());
+    TRY_VOID(applyEnvironment(config));
     return config;
 }
 
-int runAgent(const std::span<char* const> arguments, const std::string_view executable) {
-    auto request = parseAgentRequest(arguments);
-    if (!request) {
-        microcodex::io::err() << request.error() << '\n';
+// Runs the command line and returns the exit status. An error is one line for
+// the user.
+std::expected<int, std::string> run(Arguments arguments, const std::string_view executable) {
+    const auto done = [](const Status& status) -> std::expected<int, std::string> {
+        TRY_VOID(status);
+        return 0;
+    };
+    Arguments command = arguments;
+    if (command.take("--help") || command.take("-h")) {
+        printUsage(executable);
+        return 0;
+    }
+    if (command.take("login")) {
+        if (command.size() == 0) return done(browserLogin());
+        if (command.size() == 1 && command.take("--device-auth")) return done(deviceLogin());
         printUsage(executable);
         return 1;
     }
-
-    auto resume_path = prepareResume(*request);
-    if (!resume_path) return fail(resume_path.error());
-    auto credentials = microcodex::loadOAuthCredentials();
-    if (!credentials) return fail("Could not load saved credentials: " + credentials.error());
-    const std::optional<microcodex::OAuthCredentials>& saved_credentials = *credentials;
-    if (!saved_credentials) return fail(concat({"Not logged in. Run '", executable, " login' first."}));
-
-    auto config = configureAgent(*request, std::move(*resume_path), *saved_credentials);
-    if (!config) return fail(config.error());
-    if (request->serve) {
-        return runServe(std::move(*config));
-    }
-    if (const std::optional<std::string>& prompt = request->prompt) {
-        return runPrompt(std::move(*config), *prompt);
+    if (command.take("logout")) return done(logout());
+    if (command.take("list")) return done(listSavedConversations());
+    if (command.take("show")) {
+        if (command.size() != 1) return std::unexpected("show requires one conversation ID");
+        return done(showSavedConversation(command.next()));
     }
 
-    auto commands = microcodex::makeBuiltinSlashCommands();
-    if (!commands) return fail(commands.error());
-    auto result = microcodex::runInteractive(std::move(*config), *commands);
-    if (!result) return fail(result.error());
-    return 0;
+    auto request = parseAgentRequest(arguments);
+    if (!request) {
+        io::err() << request.error() << '\n';
+        printUsage(executable);
+        return 1;
+    }
+    TRY(resume_path, prepareResume(*request));
+    const auto credentials = loadOAuthCredentials();
+    if (!credentials) return std::unexpected("Could not load saved credentials: " + credentials.error());
+    const std::optional<OAuthCredentials>& saved = *credentials;
+    if (!saved) return std::unexpected(concat({"Not logged in. Run '", executable, " login' first."}));
+
+    TRY(config, configureAgent(*request, std::move(resume_path), *saved));
+    if (request->serve) return runServe(std::move(config));
+    if (const std::optional<std::string>& prompt = request->prompt) return runPrompt(std::move(config), *prompt);
+    TRY(commands, makeBuiltinSlashCommands());
+    return done(runInteractive(std::move(config), commands));
 }
 
 }  // namespace
+}  // namespace microcodex
 
 int main(const int argc, char* argv[]) {
     const std::span<char* const> arguments(argv, static_cast<std::size_t>(argc));
     const std::string_view executable = arguments.empty() ? std::string_view("microcodex") : arguments.front();
-    if (const std::optional<int> status = runCommand(arguments, executable)) {
-        return *status;
-    }
-    return runAgent(arguments, executable);
+    const auto status =
+        microcodex::run(microcodex::Arguments(arguments.subspan(arguments.empty() ? 0 : 1)), executable);
+    if (status) return *status;
+    microcodex::io::err() << status.error() << '\n';
+    return 1;
 }
 
 MICROCODEX_SIZE_END

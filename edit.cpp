@@ -23,6 +23,8 @@
 
 MICROCODEX_SIZE_BEGIN
 
+namespace microcodex {
+
 namespace {
 
 constexpr std::size_t maximum_edit_size = static_cast<std::size_t>(-1);
@@ -116,9 +118,9 @@ ChangedRange changedRange(const EditLines& lines, const std::pair<std::size_t, s
     return {.old_first = old_first, .old_last = old_last, .new_first = new_first, .new_last = new_last};
 }
 
-microcodex::EditHunk makeHunk(const EditLines& lines, const ChangedRange& range) {
+EditHunk makeHunk(const EditLines& lines, const ChangedRange& range) {
     const std::vector<Line>& new_lines = lines.new_lines;
-    microcodex::EditHunk hunk{
+    EditHunk hunk{
         .old_start = range.old_first + 1,
         .new_start = range.new_first + 1,
         .context_before =
@@ -137,9 +139,9 @@ microcodex::EditHunk makeHunk(const EditLines& lines, const ChangedRange& range)
     return hunk;
 }
 
-std::vector<microcodex::EditHunk> makeHunks(const std::string& before, const std::string& after,
-                                            const std::vector<std::pair<std::size_t, std::size_t>>& positions,
-                                            const ReplacementLengths lengths) {
+std::vector<EditHunk> makeHunks(const std::string& before, const std::string& after,
+                                const std::vector<std::pair<std::size_t, std::size_t>>& positions,
+                                const ReplacementLengths lengths) {
     if (before == after) {
         return {};
     }
@@ -157,7 +159,7 @@ std::vector<microcodex::EditHunk> makeHunks(const std::string& before, const std
         }
     }
 
-    std::vector<microcodex::EditHunk> hunks;
+    std::vector<EditHunk> hunks;
     hunks.reserve(ranges.size());
     for (const ChangedRange& range : ranges) {
         hunks.push_back(makeHunk(lines, range));
@@ -166,8 +168,6 @@ std::vector<microcodex::EditHunk> makeHunks(const std::string& before, const std
 }
 
 }  // namespace
-
-namespace microcodex {
 
 std::expected<EditResult, std::string> edit(const std::string& path, const std::string_view old_content,
                                             const std::string_view new_content, const bool replace_all) {

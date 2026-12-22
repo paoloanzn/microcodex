@@ -23,24 +23,23 @@
 
 MICROCODEX_SIZE_BEGIN
 
-namespace {
+namespace microcodex {
 
-using microcodex::concat;
-namespace json = microcodex::json;
+namespace {
 
 constexpr std::string_view incomplete_response_prefix = "The Codex response was incomplete: ";
 
 // State belongs to one HTTP attempt. Callbacks can accumulate a partial
 // response and emit deltas, but have no access to the conversation history.
 struct StreamState {
-    microcodex::CodexApiResponse response;
+    CodexApiResponse response;
     std::vector<std::string> output_items;
     std::string fallback_text;
     std::string line_buffer;
     std::string event_data;
     std::string turn_state;
     std::string turn_id;
-    microcodex::CodexEventEmitter* events = nullptr;
+    CodexEventEmitter* events = nullptr;
     bool completed = false;
 };
 
@@ -49,7 +48,7 @@ void emitTextDelta(StreamState& state, const std::string_view text) {
         return;
     }
     state.events->emit({
-        .type = microcodex::CodexEventType::TextDelta,
+        .type = CodexEventType::TextDelta,
         .turn_id = state.turn_id,
         .call_id = {},
         .tool_name = {},
@@ -74,9 +73,9 @@ std::expected<void, std::string> handleOutputItemDone(const std::string_view dat
     // function calls exactly as the server returned them.
     state.output_items.emplace_back(*item);
 
-    TRY(call, microcodex::responseToolCall(*item));
+    TRY(call, responseToolCall(*item));
     if (call) state.response.tool_calls.push_back(std::move(*call));
-    TRY(message, microcodex::responseMessage(*item));
+    TRY(message, responseMessage(*item));
     if (message) state.fallback_text += message->text;
     return {};
 }
@@ -189,9 +188,8 @@ std::expected<void, std::string> finishSse(StreamState& state) {
 std::expected<void, std::string> receiveResponseHeader(const std::string_view line, void* user_data) {
     auto& state = *static_cast<StreamState*>(user_data);
     const std::size_t colon = line.find(':');
-    if (colon != std::string_view::npos &&
-        microcodex::equalsIgnoringCase(line.substr(0, colon), "x-codex-turn-state")) {
-        state.turn_state = microcodex::trim(line.substr(colon + 1));
+    if (colon != std::string_view::npos && equalsIgnoringCase(line.substr(0, colon), "x-codex-turn-state")) {
+        state.turn_state = trim(line.substr(colon + 1));
     }
     return {};
 }
@@ -204,32 +202,27 @@ std::string responseErrorMessage(const std::string_view body, const long status)
     return message;
 }
 
-std::expected<void, microcodex::HttpError> receiveModelStream(const microcodex::HttpRequest& request,
-                                                              StreamState& state) {
-    auto response = microcodex::performHttpRequest(request, receiveResponseBody, receiveResponseHeader, &state);
+std::expected<void, HttpError> receiveModelStream(const HttpRequest& request, StreamState& state) {
+    auto response = performHttpRequest(request, receiveResponseBody, receiveResponseHeader, &state);
     if (!response) return std::unexpected(std::move(response.error()));
     if (!response->succeeded()) {
         const long status = response->status;
         return std::unexpected(
-            microcodex::HttpError{.message = responseErrorMessage(response->body, status),
-                                  .retryable = status == 500 || status == 502 || status == 503 || status == 504});
+            HttpError{.message = responseErrorMessage(response->body, status),
+                      .retryable = status == 500 || status == 502 || status == 503 || status == 504});
     }
     auto final_event = finishSse(state);
-    if (!final_event) return std::unexpected(microcodex::HttpError{.message = std::move(final_event.error())});
-    if (!state.completed)
-        return std::unexpected(microcodex::HttpError{.message = "Codex stream closed before response.completed"});
+    if (!final_event) return std::unexpected(HttpError{.message = std::move(final_event.error())});
+    if (!state.completed) return std::unexpected(HttpError{.message = "Codex stream closed before response.completed"});
     return {};
 }
 
 }  // namespace
 
-namespace microcodex {
-
-std::expected<CodexApi::ModelResponse, std::string> CodexApi::performRequest(const std::string& request_body,
-                                                                             const std::stop_token stop_token,
-                                                                             const std::string_view turn_id,
-                                                                             const bool emit_events,
-                                                                             ModelResponse* partial_response) const {
+std::expected<void, std::string> CodexApi::performRequest(const std::string& request_body,
+                                                          const std::stop_token stop_token,
+                                                          const std::string_view turn_id, const bool emit_events,
+                                                          ModelResponse& received) const {
     std::vector<std::string> headers{
         "Authorization: Bearer " + config_.access_token,
         "Content-Type: application/json",
@@ -238,10 +231,10 @@ std::expected<CodexApi::ModelResponse, std::string> CodexApi::performRequest(con
         "session-id: " + session_id_,
         "thread-id: " + session_id_,
         "x-client-request-id: " + session_id_,
-        concat({"x-codex-window-id: ", session_id_, ":", std::to_string(turn_number_ - 1)}),
+        concat({"x-codex-window-id: ", session_id_, ":", std::to_string(context_.turn_number - 1)}),
     };
     if (!config_.account_id.empty()) headers.push_back("ChatGPT-Account-ID: " + config_.account_id);
-    if (emit_events && !turn_state_.empty()) headers.push_back("x-codex-turn-state: " + turn_state_);
+    if (emit_events && !context_.turn_state.empty()) headers.push_back("x-codex-turn-state: " + context_.turn_state);
 
     const HttpRequest request{
         .method = HttpMethod::Post,
@@ -257,10 +250,10 @@ std::expected<CodexApi::ModelResponse, std::string> CodexApi::performRequest(con
     for (unsigned attempt = 0;; ++attempt) {
         if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
         StreamState state{.turn_id = std::string(turn_id), .events = emit_events ? events_ : nullptr};
-        auto received = receiveModelStream(request, state);
+        auto completed = receiveModelStream(request, state);
         // Retry this sampling round, never the tools that produced its input.
         // Once the stream has produced text or items we cannot replay it transparently.
-        if (!received && received.error().retryable && attempt < maximum_retries && state.response.text.empty() &&
+        if (!completed && completed.error().retryable && attempt < maximum_retries && state.response.text.empty() &&
             state.output_items.empty() && !state.completed) {
             std::mutex mutex;
             std::unique_lock lock(mutex);
@@ -268,13 +261,12 @@ std::expected<CodexApi::ModelResponse, std::string> CodexApi::performRequest(con
             wake.wait_for(lock, stop_token, std::chrono::seconds(1U << attempt), [] { return false; });
             continue;
         }
-        ModelResponse result{.response = std::move(state.response),
-                             .output_items = std::move(state.output_items),
-                             .turn_state = std::move(state.turn_state)};
-        if (received) return result;
-        if (partial_response != nullptr) *partial_response = std::move(result);
+        received = {.response = std::move(state.response),
+                    .output_items = std::move(state.output_items),
+                    .turn_state = std::move(state.turn_state)};
+        if (completed) return {};
         if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
-        return std::unexpected(std::move(received.error().message));
+        return std::unexpected(std::move(completed.error().message));
     }
 }
 

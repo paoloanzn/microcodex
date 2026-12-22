@@ -20,16 +20,9 @@
 
 MICROCODEX_SIZE_BEGIN
 
-namespace {
+namespace microcodex::ui {
 
-using microcodex::ui::appendSpan;
-using microcodex::ui::highlightShell;
-using microcodex::ui::lineWithPrefix;
-using microcodex::ui::StyledLine;
-using microcodex::ui::StyledSpan;
-using microcodex::ui::textWidth;
-using microcodex::ui::wrapStyledSpans;
-using microcodex::ui::wrapStyledText;
+namespace {
 
 constexpr uintattr_t code_color = 14;
 constexpr uintattr_t link_color = 14;
@@ -603,8 +596,6 @@ private:
 };
 
 }  // namespace
-
-namespace microcodex::ui {
 
 std::vector<StyledLine> renderMarkdown(const std::string_view source, const int width) {
     return MarkdownRenderer(width).render(source);

@@ -18,11 +18,9 @@
 // of ;|&(), and a flag must follow whitespace within the same command segment
 // and end the input or be followed by whitespace or ;|&.
 
-namespace {
+namespace microcodex {
 
-using microcodex::equalsIgnoringCase;
-using microcodex::isSpace;
-using microcodex::lowercase;
+namespace {
 
 bool isWordBreak(const char c) { return isSpace(c) || c == ';' || c == '|' || c == '&' || c == '(' || c == ')'; }
 bool isFlagEnd(const char c) { return isSpace(c) || c == ';' || c == '|' || c == '&'; }
@@ -149,8 +147,6 @@ std::optional<std::string_view> reason(const Denial denial) {
 }
 
 }  // namespace
-
-namespace microcodex {
 
 std::optional<std::string_view> deniedBashCommandReason(const std::string_view command) {
     // Every command word is checked, and the pattern listed first wins, as

@@ -19,11 +19,13 @@
 
 MICROCODEX_SIZE_BEGIN
 
+namespace microcodex {
+
 namespace {
 
 constexpr std::string_view whitespace = " \t\r\n";
 
-using microcodex::builtin::isCommandNameCharacter;
+using builtin::isCommandNameCharacter;
 
 bool isValidName(const std::string_view name) {
     return !name.empty() && std::ranges::all_of(name, isCommandNameCharacter);
@@ -47,8 +49,6 @@ std::optional<CommandLine> parseCommandLine(const std::string_view input) {
 }
 
 }  // namespace
-
-namespace microcodex {
 
 std::expected<void, std::string> SlashCommandRegistry::add(std::shared_ptr<const SlashCommand> command) {
     if (!command) return std::unexpected("Slash command cannot be null");

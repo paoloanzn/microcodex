@@ -14,9 +14,9 @@
 #include "concat.h"
 #include "styled-text.h"
 
-namespace {
+namespace microcodex::ui {
 
-using microcodex::isSpace;
+namespace {
 
 constexpr uintattr_t command_style = 14 | TB_BOLD;
 constexpr uintattr_t keyword_style = 13 | TB_BOLD;
@@ -141,7 +141,7 @@ class ShellHighlighter {
 public:
     explicit ShellHighlighter(const std::string_view source) : source_(source) {}
 
-    std::vector<microcodex::ui::StyledSpan> run() && {
+    std::vector<StyledSpan> run() && {
         while (position_ < source_.size()) {
             const char character = source_[position_];
             if (isSpace(character)) {
@@ -165,7 +165,7 @@ public:
 
 private:
     void append(const std::size_t end, const uintattr_t style = TB_DEFAULT) {
-        microcodex::ui::appendSpan(line_, source_.substr(position_, end - position_), style);
+        appendSpan(line_, source_.substr(position_, end - position_), style);
         position_ = end;
     }
 
@@ -230,14 +230,12 @@ private:
 
     std::string_view source_;
     std::size_t position_ = 0;
-    microcodex::ui::StyledLine line_;
+    StyledLine line_;
     bool expect_command_ = true;
     bool at_word_start_ = true;
 };
 
 }  // namespace
-
-namespace microcodex::ui {
 
 std::vector<StyledSpan> highlightShell(const std::string_view source) { return ShellHighlighter(source).run(); }
 

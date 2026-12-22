@@ -6,7 +6,7 @@
 #include <fcntl.h>
 #include <poll.h>    // IWYU pragma: keep
 #include <signal.h>  // NOLINT(modernize-deprecated-headers): POSIX declares kill here.
-#include <stdlib.h>  // NOLINT(modernize-deprecated-headers): POSIX declares mkstemp here.
+#include <stdlib.h>  // NOLINT(modernize-deprecated-headers): POSIX declares mkostemp here.
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -20,13 +20,11 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
-#include <exception>
 #include <expected>
 #include <filesystem>
 #include <mutex>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -37,6 +35,7 @@
 #include "bash-safety.h"
 #include "builtin-tool.h"
 #include "concat.h"
+#include "io.h"
 #include "json.h"
 #include "size-policy.h"
 
@@ -47,16 +46,11 @@ MICROCODEX_SIZE_BEGIN
 // NOLINTNEXTLINE(readability-redundant-declaration,cppcoreguidelines-avoid-non-const-global-variables)
 extern char** environ;
 
+namespace microcodex {
+
 namespace {
 
-using microcodex::concat;
-
-void closeDescriptor(int& descriptor) {
-    if (descriptor != -1) {
-        close(descriptor);
-        descriptor = -1;
-    }
-}
+using Clock = std::chrono::steady_clock;
 
 void signalProcess(const pid_t pid, const int signal_number) {
     // The child creates its own process group before exec. Signalling the
@@ -70,93 +64,109 @@ void signalProcess(const pid_t pid, const int signal_number) {
     kill(pid, signal_number);
 }
 
-void killAndReap(const pid_t pid) {
-    signalProcess(pid, SIGKILL);
+int reap(const pid_t pid) {
     int status = 0;
     while (waitpid(pid, &status, 0) == -1 && errno == EINTR) {}
+    return status;
 }
 
-std::string systemError(const std::string_view operation, const int error_number) {
-    return concat({operation, ": ", std::generic_category().message(error_number)});
+void killAndReap(const pid_t pid) {
+    signalProcess(pid, SIGKILL);
+    reap(pid);
 }
 
-using PipeDescriptors = std::array<int, 2>;
+// The two ends of a connection to a child process. Commands start in parallel,
+// and one that inherits another's pipe keeps it open for as long as it runs,
+// so every end closes on exec.
+struct Channel {
+    io::File ours;
+    io::File child;
+};
 
-// Commands start in parallel, and one that inherits another's pipe keeps it
-// open for as long as it runs, so every pipe closes on exec.
-bool outputPipe(PipeDescriptors& descriptors) {
+bool closesOnExec([[maybe_unused]] const int descriptor) {
 #ifdef __linux__
-    return pipe2(descriptors.data(), O_CLOEXEC) == 0;
+    return true;  // both ends are created that way
 #else
-    if (pipe(descriptors.data()) != 0) return false;
-    for (int descriptor : descriptors) {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): POSIX fcntl is variadic.
-        if (fcntl(descriptor, F_SETFD, FD_CLOEXEC) == -1) {
-            for (int& end : descriptors) closeDescriptor(end);
-            return false;
-        }
-    }
-    return true;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): POSIX fcntl is variadic.
+    return fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0;
 #endif
 }
 
-void createPipes(PipeDescriptors& stdout_pipe, PipeDescriptors& stderr_pipe) {
-    if (!outputPipe(stdout_pipe)) {
-        throw std::runtime_error(systemError("pipe failed", errno));
-    }
-    if (!outputPipe(stderr_pipe)) {
-        const int error_number = errno;
-        closeDescriptor(stdout_pipe[0]);
-        closeDescriptor(stdout_pipe[1]);
-        throw std::runtime_error(systemError("pipe failed", error_number));
-    }
+// A pipe for one of the child's output streams. Returns false and sets errno
+// when it cannot be created.
+bool openOutput(Channel& channel) {
+    std::array<int, 2> ends{-1, -1};
+#ifdef __linux__
+    if (pipe2(ends.data(), O_CLOEXEC) != 0) return false;
+#else
+    if (pipe(ends.data()) != 0) return false;
+#endif
+    channel = {.ours = io::File::adopt(ends[0]), .child = io::File::adopt(ends[1])};
+    return closesOnExec(ends[0]) && closesOnExec(ends[1]);
 }
 
-// Runs in the forked child: redirects output into the pipes and execs the
-// command. Only async-signal-safe calls are allowed here. A program, run by
-// runProgram(), comes with its complete environment. A background command
-// leaves the terminal's session, so nothing it runs can wait for the terminal.
-[[noreturn]] void execChild(PipeDescriptors& stdout_pipe, PipeDescriptors& stderr_pipe, std::vector<char*>& argv,
-                            char** program_environment, PipeDescriptors& input, const bool background) {
-    closeDescriptor(stdout_pipe[0]);
-    closeDescriptor(stderr_pipe[0]);
+// A socket for the child's stdin, so that writing to a child that has closed
+// it is an error instead of a SIGPIPE.
+bool openInput(Channel& channel) {
+    std::array<int, 2> ends{-1, -1};
+#ifdef __linux__
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends.data()) != 0) return false;
+#else
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, ends.data()) != 0) return false;
+#endif
+    channel = {.ours = io::File::adopt(ends[1]), .child = io::File::adopt(ends[0])};
+#ifdef __APPLE__
+    const int enable = 1;
+    if (setsockopt(ends[1], SOL_SOCKET, SO_NOSIGPIPE, &enable, sizeof enable) != 0) return false;
+#endif
+    return closesOnExec(ends[0]) && closesOnExec(ends[1]);
+}
 
+// What a new process gets, beside its arguments. Descriptors that are -1 are
+// left as they are.
+struct ProcessSetup {
+    int input = -1;
+    int output = -1;
+    int errors = -1;
+    // The complete environment of a program or hook; a command inherits ours.
+    char** environment = nullptr;
+    // Leave the terminal's session, so nothing it runs can wait for the terminal.
+    bool background = false;
+};
+
+// Runs in the forked child: redirects its streams and execs the command. Only
+// async-signal-safe calls are allowed here. The descriptors it was given close
+// on exec.
+[[noreturn]] void execChild(std::vector<char*>& argv, const ProcessSetup& setup) {
     // A separate group lets interruption terminate the whole command
     // tree instead of leaving grandchildren running in the background.
-    if (background) {
+    if (setup.background) {
         setsid();
     } else {
         setpgid(0, 0);
     }
-    if (dup2(stdout_pipe[1], STDOUT_FILENO) == -1 || dup2(stderr_pipe[1], STDERR_FILENO) == -1) {
-        _exit(126);
-    }
-    closeDescriptor(stdout_pipe[1]);
-    closeDescriptor(stderr_pipe[1]);
+    if (dup2(setup.output, STDOUT_FILENO) == -1 || dup2(setup.errors, STDERR_FILENO) == -1) _exit(126);
     // The forking thread may block signals (a headless run waits for them
     // with sigwait()), and the mask survives exec.
     sigset_t no_signals;
     sigemptyset(&no_signals);
     // NOLINTNEXTLINE(concurrency-mt-unsafe): the forked child runs a single thread.
     sigprocmask(SIG_SETMASK, &no_signals, nullptr);
-    if (input[0] != -1) {
-        closeDescriptor(input[1]);
-        if (dup2(input[0], STDIN_FILENO) == -1) _exit(126);
-        closeDescriptor(input[0]);
-    } else if (program_environment != nullptr) {
+    int input = setup.input;
+    if (input == -1 && setup.environment != nullptr) {
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): open(2) is variadic for its mode argument.
-        int null_input = open("/dev/null", O_RDONLY);
-        if (null_input == -1 || dup2(null_input, STDIN_FILENO) == -1) _exit(126);
-        closeDescriptor(null_input);
+        input = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        if (input == -1) _exit(126);
     }
-    if (program_environment != nullptr) {
+    if (input != -1 && dup2(input, STDIN_FILENO) == -1) _exit(126);
+    if (setup.environment != nullptr) {
         // An ignored SIGINT survives exec, as in a background job; a stop
         // must still reach the program. Nothing can report a failure here.
         static_cast<void>(std::signal(SIGINT, SIG_DFL));
         static_cast<void>(std::signal(SIGTERM, SIG_DFL));
         // Replacing the pointer is a plain store, so unlike setenv() it is
         // safe here, and execvp() passes it on.
-        environ = program_environment;
+        environ = setup.environment;
     }
 
     execvp(argv.front(), argv.data());
@@ -171,38 +181,41 @@ void createPipes(PipeDescriptors& stdout_pipe, PipeDescriptors& stderr_pipe) {
     _exit(127);
 }
 
-// Everything the parent tracks while it waits for the child and drains its
-// stdout and stderr pipes.
+// Everything the parent tracks while it waits for the child, feeds its stdin
+// and drains its output.
 struct ChildProcess {
-    static constexpr nfds_t stream_count = 3;
     pid_t pid = -1;
-    std::array<pollfd, stream_count> descriptors{};
+    std::string_view unsent_input;
+    BashCommandResult result{};
+    io::File input;
+    io::File output;
+    io::File errors;
     bool hook = false;
-    int open_streams = 2;
     int status = 0;
     bool exited = false;
     bool sent_interrupt = false;
     bool sent_kill = false;
     bool timed_out = false;
     std::chrono::seconds interrupt_grace{1};  // three for a program, which stops its own commands first
-    std::chrono::steady_clock::time_point interrupt_time;
+    Clock::time_point interrupt_time;
 };
 
 // Kills the child at the deadline, interrupts it on stop, and escalates an
 // interrupt that has been ignored for its grace period.
 void signalChild(ChildProcess& child, const std::stop_token& stop_token,
-                 const std::optional<std::chrono::steady_clock::time_point>& deadline) {
+                 const std::optional<Clock::time_point>& deadline) {
+    const auto now = Clock::now();
+    const bool overdue = deadline && now >= *deadline;
     if (child.exited) {
         // A background descendant may still hold the output pipes open.
-        if (child.hook && deadline && (stop_token.stop_requested() || std::chrono::steady_clock::now() >= *deadline)) {
+        if (child.hook && deadline && (stop_token.stop_requested() || overdue)) {
             kill(-child.pid, SIGKILL);
-            for (auto& stream : child.descriptors) closeDescriptor(stream.fd);
-            child.open_streams = 0;
+            for (io::File* stream : {&child.input, &child.output, &child.errors}) *stream = io::File();
             child.timed_out = true;
         }
         return;
     }
-    if (deadline && std::chrono::steady_clock::now() >= *deadline && !child.sent_kill) {
+    if (overdue && !child.sent_kill) {
         signalProcess(child.pid, SIGKILL);
         child.sent_kill = true;
         child.timed_out = true;
@@ -210,10 +223,9 @@ void signalChild(ChildProcess& child, const std::stop_token& stop_token,
     if (stop_token.stop_requested() && !child.sent_interrupt) {
         signalProcess(child.pid, SIGINT);
         child.sent_interrupt = true;
-        child.interrupt_time = std::chrono::steady_clock::now();
+        child.interrupt_time = now;
     }
-    if (child.sent_interrupt && !child.sent_kill &&
-        std::chrono::steady_clock::now() - child.interrupt_time >= child.interrupt_grace) {
+    if (child.sent_interrupt && !child.sent_kill && now - child.interrupt_time >= child.interrupt_grace) {
         // SIGINT gives well-behaved commands time to clean up. SIGKILL
         // guarantees that interrupt() cannot wait forever otherwise.
         signalProcess(child.pid, SIGKILL);
@@ -221,60 +233,16 @@ void signalChild(ChildProcess& child, const std::stop_token& stop_token,
     }
 }
 
-void reapChild(ChildProcess& child) {
-    if (child.exited) return;
-    const pid_t wait_result = waitpid(child.pid, &child.status, WNOHANG);
-    if (wait_result == child.pid) {
-        child.exited = true;
-    } else if (wait_result == -1 && errno != EINTR) {
-        const int error_number = errno;
-        for (auto& stream : child.descriptors) closeDescriptor(stream.fd);
-        throw std::runtime_error(systemError("waitpid failed", error_number));
-    }
-}
-
-// Waits briefly for output. Returns false when there is nothing to read yet.
-bool waitForOutput(ChildProcess& child) {
-    if (child.open_streams == 0 && child.descriptors[2].fd < 0) {
-        // poll() with no live descriptors provides a short cancellable
-        // wait while the process finishes after closing its streams.
-        poll(nullptr, 0, 50);
-        return false;
-    }
-
-    const nfds_t stream_count = child.hook ? ChildProcess::stream_count : 2;
-    const int poll_result = poll(child.descriptors.data(), stream_count, 100);
-    if (poll_result == -1) {
-        if (errno == EINTR) {
-            return false;
-        }
-        const int error_number = errno;
-        for (auto& stream : child.descriptors) closeDescriptor(stream.fd);
-        if (!child.hook || !child.exited) killAndReap(child.pid);
-        throw std::runtime_error(systemError("poll failed", error_number));
-    }
-    return true;
-}
-
-void readStream(pollfd& descriptor, std::string& destination, const std::span<char> buffer, int& open_streams) {
-    if (descriptor.fd == -1) {
-        return;
-    }
-
-    if ((descriptor.revents & (POLLIN | POLLHUP)) != 0) {
-        const ssize_t count = ::read(descriptor.fd, buffer.data(), buffer.size());
+void readStream(const pollfd& ready, io::File& stream, std::string& destination, const std::span<char> buffer) {
+    if ((ready.revents & (POLLIN | POLLHUP)) != 0) {
+        const ssize_t count = ::read(stream.get(), buffer.data(), buffer.size());
         if (count > 0) {
             destination.append(buffer.data(), static_cast<std::size_t>(count));
         } else if (count == 0 || errno != EINTR) {
-            closeDescriptor(descriptor.fd);
-            --open_streams;
+            stream = io::File();
         }
     }
-
-    if (descriptor.fd != -1 && (descriptor.revents & (POLLERR | POLLNVAL)) != 0) {
-        closeDescriptor(descriptor.fd);
-        --open_streams;
-    }
+    if ((ready.revents & (POLLERR | POLLNVAL)) != 0) stream = io::File();
 }
 
 // status stays non-const: macOS's W* macros cast its address to int*.
@@ -288,120 +256,125 @@ int exitCode(int status) {
     return -1;
 }
 
-bool inputChannel(PipeDescriptors& channel) {
-#ifdef __APPLE__
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, channel.data()) != 0) return false;
-    const int enable = 1;
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg): POSIX fcntl is variadic.
-    return fcntl(channel[0], F_SETFD, FD_CLOEXEC) == 0 && fcntl(channel[1], F_SETFD, FD_CLOEXEC) == 0 &&
-           setsockopt(channel[1], SOL_SOCKET, SO_NOSIGPIPE, &enable, sizeof enable) == 0;
-    // NOLINTEND(cppcoreguidelines-pro-type-vararg)
-#else
-    return socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, channel.data()) == 0;
-#endif
-}
-
 // Send stdin incrementally while draining both output streams. A hook may
 // exit without reading anything or write more than a pipe buffer first.
-void sendInput(pollfd& stream, std::string_view& input) {
-    if (stream.fd < 0 || stream.revents == 0) return;
+void sendInput(const pollfd& ready, ChildProcess& child) {
+    if (ready.revents == 0) return;
 #ifdef __APPLE__
     constexpr int flags = MSG_DONTWAIT;
 #else
     constexpr int flags = MSG_DONTWAIT | MSG_NOSIGNAL;
 #endif
-    const auto count = send(stream.fd, input.data(), input.size(), flags);
+    std::string_view& input = child.unsent_input;
+    const auto count = send(child.input.get(), input.data(), input.size(), flags);
     if (count < 0 && (errno == EINTR || errno == EAGAIN)) return;
     if (count > 0) input.remove_prefix(static_cast<std::size_t>(count));
     if (count <= 0 || input.empty()) {
-        shutdown(stream.fd, SHUT_WR);
-        closeDescriptor(stream.fd);
+        shutdown(child.input.get(), SHUT_WR);
+        child.input = io::File();
     }
 }
 
-// Forks and execs a command. Returns -1 and sets errno when fork() fails.
-pid_t startProcess(const std::vector<std::string>& arguments, PipeDescriptors& stdout_pipe,
-                   PipeDescriptors& stderr_pipe, char** program_environment, PipeDescriptors& input,
-                   const bool background = false) {
-    // execvp() takes mutable strings, so it gets its own copies.
-    std::vector<std::string> writable_arguments = arguments;
-    std::vector<char*> argv;
-    argv.reserve(writable_arguments.size() + 1);
-    for (std::string& argument : writable_arguments) {
-        argv.push_back(argument.data());
+std::expected<void, std::string> reapChild(ChildProcess& child) {
+    if (child.exited) return {};
+    const pid_t ended = waitpid(child.pid, &child.status, WNOHANG);
+    if (ended == -1 && errno != EINTR) return std::unexpected(io::systemError("waitpid failed"));
+    child.exited = ended == child.pid;
+    return {};
+}
+
+// Waits briefly for the child's streams and moves what is ready.
+std::expected<void, std::string> exchangeData(ChildProcess& child) {
+    // poll() skips closed streams. Without an open one this is a short
+    // cancellable wait for a process that has closed its output.
+    std::array<pollfd, 3> streams{{{.fd = child.input.get(), .events = POLLOUT, .revents = 0},
+                                   {.fd = child.output.get(), .events = POLLIN, .revents = 0},
+                                   {.fd = child.errors.get(), .events = POLLIN, .revents = 0}}};
+    const bool any_open = child.input || child.output || child.errors;
+    if (poll(streams.data(), streams.size(), any_open ? 100 : 50) == -1) {
+        if (errno == EINTR) return {};
+        std::string error = io::systemError("poll failed");
+        if (!child.hook || !child.exited) killAndReap(child.pid);
+        return std::unexpected(std::move(error));
     }
+    std::array<char, 4096> buffer{};
+    sendInput(streams[0], child);
+    readStream(streams[1], child.output, child.result.output, buffer);
+    readStream(streams[2], child.errors, child.result.errors, buffer);
+    return {};
+}
+
+// Forks and execs a command. Returns -1 and sets errno when fork() fails.
+// execvp() takes mutable strings, so this has its own copies.
+pid_t startProcess(std::vector<std::string> arguments, const ProcessSetup& setup) {
+    std::vector<char*> argv;
+    argv.reserve(arguments.size() + 1);
+    for (std::string& argument : arguments) argv.push_back(argument.data());
     // execvp() requires a null-terminated argument vector.
     argv.push_back(nullptr);
 
     const pid_t pid = fork();
-    if (pid == 0) execChild(stdout_pipe, stderr_pipe, argv, program_environment, input, background);
+    if (pid == 0) execChild(argv, setup);
     return pid;
 }
 
-microcodex::BashCommandResult runProcess(
-    const std::vector<std::string>& arguments, const std::stop_token stop_token,
-    const std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
-    char** program_environment = nullptr, std::string_view input = {}) {
-    if (stop_token.stop_requested()) {
-        throw std::runtime_error("Command interrupted");
-    }
-    if (arguments.empty()) {
-        throw std::invalid_argument("command must not be empty");
-    }
+struct ProcessOptions {
+    std::optional<Clock::time_point> deadline;
+    char** environment = nullptr;
+    // Only a hook has any.
+    std::string_view input;
+};
 
-    PipeDescriptors stdout_pipe{-1, -1};
-    PipeDescriptors stderr_pipe{-1, -1};
-    createPipes(stdout_pipe, stderr_pipe);
+std::expected<BashCommandResult, std::string> runProcess(const std::vector<std::string>& arguments,
+                                                         const std::stop_token stop_token,
+                                                         const ProcessOptions& options = {}) {
+    if (stop_token.stop_requested()) return std::unexpected("Command interrupted");
 
-    PipeDescriptors channel{-1, -1};
-    const bool ready = input.empty() || inputChannel(channel);
-    const pid_t pid = ready ? startProcess(arguments, stdout_pipe, stderr_pipe, program_environment, channel) : -1;
-    if (pid == -1) {
-        const int error_number = errno;
-        closeDescriptor(stdout_pipe[0]);
-        closeDescriptor(stdout_pipe[1]);
-        closeDescriptor(stderr_pipe[0]);
-        closeDescriptor(stderr_pipe[1]);
-        closeDescriptor(channel[0]);
-        closeDescriptor(channel[1]);
-        throw std::runtime_error(systemError(ready ? "fork failed" : "socketpair failed", error_number));
+    const bool hook = !options.input.empty();
+    Channel stdin_channel;
+    Channel stdout_channel;
+    Channel stderr_channel;
+    if (!openOutput(stdout_channel) || !openOutput(stderr_channel)) {
+        return std::unexpected(io::systemError("pipe failed"));
     }
-    closeDescriptor(channel[0]);
-
-    closeDescriptor(stdout_pipe[1]);
-    closeDescriptor(stderr_pipe[1]);
+    if (hook && !openInput(stdin_channel)) return std::unexpected(io::systemError("socketpair failed"));
+    const pid_t pid = startProcess(arguments, {.input = stdin_channel.child.get(),
+                                               .output = stdout_channel.child.get(),
+                                               .errors = stderr_channel.child.get(),
+                                               .environment = options.environment});
+    if (pid == -1) return std::unexpected(io::systemError("fork failed"));
+    for (Channel* channel : {&stdin_channel, &stdout_channel, &stderr_channel}) channel->child = io::File();
     // The child also calls setpgid(); doing it in the parent closes the
     // short race before the child reaches that line. EACCES/ESRCH are safe
     // here because the child has either exec'd or already exited.
     setpgid(pid, pid);
 
-    microcodex::BashCommandResult result{};
-    std::array<char, 4096> buffer{};
     ChildProcess child{
         .pid = pid,
-        .descriptors = {{{.fd = stdout_pipe[0], .events = POLLIN, .revents = 0},
-                         {.fd = stderr_pipe[0], .events = POLLIN, .revents = 0},
-                         {.fd = channel[1], .events = POLLOUT, .revents = 0}}},
-        .hook = !input.empty(),
+        .unsent_input = options.input,
+        .input = std::move(stdin_channel.ours),
+        .output = std::move(stdout_channel.ours),
+        .errors = std::move(stderr_channel.ours),
+        .hook = hook,
     };
-    if (program_environment != nullptr && input.empty()) child.interrupt_grace = std::chrono::seconds(3);
+    if (options.environment != nullptr && !hook) child.interrupt_grace = std::chrono::seconds(3);
 
-    while (child.open_streams > 0 || !child.exited) {
-        signalChild(child, stop_token, deadline);
-        reapChild(child);
-        if (!waitForOutput(child)) {
-            continue;
-        }
-        sendInput(child.descriptors[2], input);
-        readStream(child.descriptors[0], result.output, buffer, child.open_streams);
-        readStream(child.descriptors[1], result.errors, buffer, child.open_streams);
+    while (child.output || child.errors || !child.exited) {
+        signalChild(child, stop_token, options.deadline);
+        TRY_VOID(reapChild(child));
+        TRY_VOID(exchangeData(child));
     }
+    if (child.timed_out) return std::unexpected("Command timed out");
+    child.result.error_code = exitCode(child.status);
+    return std::move(child.result);
+}
 
-    closeDescriptor(child.descriptors[2].fd);
-    if (child.timed_out) {
-        throw std::runtime_error("Command timed out");
-    }
-    result.error_code = exitCode(child.status);
+// The same for a caller that reports an interrupted command as an error.
+std::expected<BashCommandResult, std::string> runToEnd(const std::vector<std::string>& arguments,
+                                                       const std::stop_token stop_token,
+                                                       const ProcessOptions& options = {}) {
+    auto result = runProcess(arguments, stop_token, options);
+    if (result && stop_token.stop_requested()) return std::unexpected("Command interrupted");
     return result;
 }
 
@@ -429,40 +402,36 @@ std::string shellRcPrefix(const std::filesystem::path& shell) {
     return R"(if [ -n "$ENV" ] && [ -r "$ENV" ]; then . "$ENV"; fi; )";
 }
 
-// Creates an empty private file for the user's temporary directory and sets
-// `path` to it. Returns its descriptor, or -1.
-int temporaryFile(const std::string_view name, std::string& path) {
+// Creates an empty private file in the user's temporary directory and sets
+// `path` to it.
+io::File temporaryFile(const std::string_view name, std::string& path) {
     std::error_code error;
     path = concat({std::filesystem::temp_directory_path(error).native(), "/microcodex-", name, ".XXXXXX"});
-    return error ? -1 : mkstemp(path.data());
+    return error ? io::File() : io::File::adopt(mkostemp(path.data(), O_CLOEXEC));
 }
 
 class UserShellContext {
 public:
     explicit UserShellContext(const std::stop_token stop_token) {
-        const char* configured = std::getenv("SHELL");
-        const std::string_view configured_shell = configured != nullptr ? configured : "";
-        shell_ = configured_shell.empty() ? std::filesystem::path("/bin/sh") : std::filesystem::path(configured_shell);
+        const std::string_view configured = io::environmentValue("SHELL");
         std::error_code error;
-        if (!std::filesystem::is_regular_file(shell_, error)) {
-            shell_ = "/bin/sh";
-        }
+        shell_ = configured.empty() ? "/bin/sh" : configured;
+        if (!std::filesystem::is_regular_file(shell_, error)) shell_ = "/bin/sh";
 
         std::string path;
-        const int descriptor = temporaryFile("shell-snapshot", path);
-        if (descriptor == -1) return;
-        close(descriptor);
-        snapshot_ = path;
-
-        const std::string snapshot_path = shellSingleQuote(snapshot_.string());
+        if (!temporaryFile("shell-snapshot", path)) return;
+        // Run the login shell once to export its environment. Shell startup is
+        // best-effort: on any failure commands run in the login shell, which
+        // still sources its interactive rc file.
         const std::string script =
-            concat({shellRcPrefix(shell_), "unset PWD OLDPWD; export -p > '", snapshot_path, "'"});
-        if (captureSnapshot(script, stop_token)) {
-            valid_snapshot_ = true;
-            return;
+            concat({shellRcPrefix(shell_), "unset PWD OLDPWD; export -p > '", shellSingleQuote(path), "'"});
+        const auto captured = runProcess({shell_.string(), "-lc", script}, stop_token,
+                                         {.deadline = Clock::now() + std::chrono::seconds(10)});
+        if (captured && captured->error_code == 0 && std::filesystem::file_size(path, error) != 0 && !error) {
+            snapshot_ = std::move(path);
+        } else {
+            unlink(path.c_str());
         }
-        std::filesystem::remove(snapshot_, error);
-        snapshot_.clear();
     }
 
     UserShellContext(const UserShellContext&) = delete;
@@ -471,46 +440,19 @@ public:
     UserShellContext& operator=(UserShellContext&&) = delete;
 
     ~UserShellContext() {
-        if (!snapshot_.empty()) {
-            std::error_code error;
-            std::filesystem::remove(snapshot_, error);
-        }
+        if (!snapshot_.empty()) unlink(snapshot_.c_str());
     }
 
     [[nodiscard]] std::vector<std::string> command(const std::string_view script) const {
-        if (valid_snapshot_) {
-            const std::string snapshot_path = shellSingleQuote(snapshot_.string());
-            return {
-                shell_.string(),
-                "-c",
-                concat({"if . '", snapshot_path, "' >/dev/null 2>&1; then :; fi\n\n", script}),
-            };
-        }
-        return {
-            shell_.string(),
-            "-lc",
-            shellRcPrefix(shell_) + std::string(script),
-        };
+        if (snapshot_.empty()) return {shell_.string(), "-lc", concat({shellRcPrefix(shell_), script})};
+        return {shell_.string(), "-c",
+                concat({"if . '", shellSingleQuote(snapshot_), "' >/dev/null 2>&1; then :; fi\n\n", script})};
     }
 
 private:
-    // Runs the login shell once to export its environment into snapshot_.
-    // Shell startup is best-effort: on any failure the caller falls back to
-    // the user's login shell, which still sources its interactive rc file.
-    [[nodiscard]] bool captureSnapshot(const std::string& script, const std::stop_token stop_token) const {
-        try {
-            const auto captured = runProcess({shell_.string(), "-lc", script}, stop_token,
-                                             std::chrono::steady_clock::now() + std::chrono::seconds(10));
-            std::error_code error;
-            return captured.error_code == 0 && std::filesystem::file_size(snapshot_, error) != 0 && !error;
-        } catch (...) {
-            return false;
-        }
-    }
-
     std::filesystem::path shell_;
-    std::filesystem::path snapshot_;
-    bool valid_snapshot_ = false;
+    // The file with the exported environment, or empty without one.
+    std::string snapshot_;
 };
 
 const UserShellContext& userShellContext(const std::stop_token stop_token) {
@@ -523,10 +465,11 @@ const UserShellContext& userShellContext(const std::stop_token stop_token) {
 // The program and arguments that run `command` in the user's shell. Blocks
 // lexically recognized destructive commands before starting it, for example:
 // `rm -rf path`, `git reset --hard`, `git clean -fd`, or `mkfs.ext4 device`.
-std::vector<std::string> shellArguments(const std::string& command, const std::stop_token stop_token) {
-    if (command.empty()) throw std::invalid_argument("command must not be empty");
-    if (const auto reason = microcodex::deniedBashCommandReason(command)) {
-        throw std::invalid_argument(concat({"command denied: ", *reason}));
+std::expected<std::vector<std::string>, std::string> shellArguments(const std::string& command,
+                                                                    const std::stop_token stop_token) {
+    if (command.empty()) return std::unexpected("command must not be empty");
+    if (const auto reason = deniedBashCommandReason(command)) {
+        return std::unexpected(concat({"command denied: ", *reason}));
     }
     return userShellContext(stop_token).command(command);
 }
@@ -536,7 +479,7 @@ std::vector<std::string> shellArguments(const std::string& command, const std::s
 // no thread has to watch it. When MicroCodex exits, they are stopped and the
 // files are removed.
 class BackgroundCommands {
-    using Command = microcodex::BackgroundCommand;
+    using Command = BackgroundCommand;
 
 public:
     BackgroundCommands() = default;
@@ -553,18 +496,16 @@ public:
         for (const std::string& output : outputs_) unlink(output.c_str());
     }
 
-    Command start(const std::string& text, const std::stop_token stop_token) {
-        const std::vector<std::string> arguments = shellArguments(text, stop_token);
+    std::expected<Command, std::string> start(const std::string& text, const std::stop_token stop_token) {
+        TRY(arguments, shellArguments(text, stop_token));
         std::string output;
-        PipeDescriptors file{-1, temporaryFile("output", output)};
-        if (file[1] == -1) throw std::runtime_error(systemError("Could not create the output file", errno));
+        const io::File file = temporaryFile("output", output);
+        if (!file) return std::unexpected(io::systemError("Could not create the output file"));
         const std::scoped_lock lock(mutex_);
         outputs_.push_back(output);
-        PipeDescriptors no_input{-1, -1};
-        const pid_t pid = startProcess(arguments, file, file, environ, no_input, true);
-        const int error_number = errno;
-        closeDescriptor(file[1]);
-        if (pid == -1) throw std::runtime_error(systemError("fork failed", error_number));
+        const pid_t pid =
+            startProcess(std::move(arguments), {.output = file.get(), .errors = file.get(), .background = true});
+        if (pid == -1) return std::unexpected(io::systemError("fork failed"));
         return commands_.emplace_back(Command{.pid = pid, .text = text, .output = std::move(output)});
     }
 
@@ -591,8 +532,7 @@ public:
         // The shell is still unreaped, so its group ID cannot name another
         // group yet. Whatever it left running stops with it.
         kill(-command->pid, SIGTERM);
-        int status = 0;
-        while (waitpid(command->pid, &status, 0) == -1 && errno == EINTR) {}
+        const int status = reap(command->pid);
         const std::string_view text = command->text;
         std::string message = concat({"<background_command>\nProcess ", std::to_string(command->pid),
                                       command->stopped ? " was stopped by the user" : " ended", " with exit code ",
@@ -623,20 +563,11 @@ BackgroundCommands& background() {
 
 }  // namespace
 
-namespace microcodex {
-
 std::expected<BashCommandResult, std::string> bash(const std::string& cmd) { return bash(cmd, {}); }
 
 std::expected<BashCommandResult, std::string> bash(const std::string& cmd, const std::stop_token stop_token) {
-    try {
-        BashCommandResult result = runProcess(shellArguments(cmd, stop_token), stop_token);
-        if (stop_token.stop_requested()) {
-            return std::unexpected("Command interrupted");
-        }
-        return result;
-    } catch (const std::exception& error) {
-        return std::unexpected(error.what());
-    }
+    TRY(arguments, shellArguments(cmd, stop_token));
+    return runToEnd(arguments, stop_token);
 }
 
 std::vector<BackgroundCommand> backgroundCommands() { return background().running(); }
@@ -659,7 +590,20 @@ bool restrictedVariable(const std::string_view variable) {
         "OPENAI_WORKLOAD_IDENTITY_CONTEXT",
     });
     const auto key = variable.substr(0, variable.find('='));
-    return std::ranges::any_of(restricted, [key](auto name) { return name == key; });
+    return std::ranges::contains(restricted, key);
+}
+
+// The environment of a program: `variable`, unless it is null, and then ours.
+std::vector<char*> programEnvironment(char* variable, const bool restricted) {
+    std::vector<char*> environment;
+    // getenv() returns the first match, so the variable goes first.
+    if (variable != nullptr) environment.push_back(variable);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): environ is a null-terminated C array.
+    for (char** entry = environ; *entry != nullptr; ++entry) {
+        if (!restricted || !restrictedVariable(*entry)) environment.push_back(*entry);
+    }
+    environment.push_back(nullptr);
+    return environment;
 }
 
 }  // namespace
@@ -667,39 +611,18 @@ bool restrictedVariable(const std::string_view variable) {
 std::expected<BashCommandResult, std::string> runHookCommand(const std::string& command, const std::string_view input,
                                                              const std::size_t timeout_seconds,
                                                              const std::stop_token stop_token) {
-    try {
-        const char* shell = std::getenv("SHELL");
-        if (shell == nullptr || *shell == '\0') shell = "/bin/sh";
-        std::vector<char*> environment;
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): environ is a null-terminated C array.
-        for (char** entry = environ; *entry != nullptr; ++entry) {
-            if (!restrictedVariable(*entry)) environment.push_back(*entry);
-        }
-        environment.push_back(nullptr);
-        return runProcess({shell, "-lc", command}, stop_token,
-                          std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds), environment.data(),
-                          input);
-    } catch (const std::exception& error) {
-        return std::unexpected(error.what());
-    }
+    const std::string_view shell = io::environmentValue("SHELL");
+    std::vector<char*> environment = programEnvironment(nullptr, true);
+    return runProcess({std::string(shell.empty() ? "/bin/sh" : shell), "-lc", command}, stop_token,
+                      {.deadline = Clock::now() + std::chrono::seconds(timeout_seconds),
+                       .environment = environment.data(),
+                       .input = input});
 }
 
 std::expected<BashCommandResult, std::string> runProgram(const std::vector<std::string>& arguments,
                                                          std::string variable, const std::stop_token stop_token) {
-    try {
-        // getenv() returns the first match, so the variable goes first.
-        std::vector<char*> environment{variable.data()};
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): environ is a null-terminated C array.
-        for (char** entry = environ; *entry != nullptr; ++entry) environment.push_back(*entry);
-        environment.push_back(nullptr);
-        BashCommandResult result = runProcess(arguments, stop_token, std::nullopt, environment.data());
-        if (stop_token.stop_requested()) {
-            return std::unexpected("Command interrupted");
-        }
-        return result;
-    } catch (const std::exception& error) {
-        return std::unexpected(error.what());
-    }
+    std::vector<char*> environment = programEnvironment(variable.data(), false);
+    return runToEnd(arguments, stop_token, {.environment = environment.data()});
 }
 
 namespace builtin {
@@ -710,12 +633,8 @@ constexpr std::array bash_parameters{text("command"), optionalFlag("background")
 std::expected<std::string, std::string> runCommand(const std::string& command, const bool in_background,
                                                    const std::stop_token stop_token) {
     if (in_background) {
-        try {
-            const BackgroundCommand started = background().start(command, stop_token);
-            return json::object(R"({"pid":$,"output_file":$})", started.pid, started.output);
-        } catch (const std::exception& error) {
-            return std::unexpected(error.what());
-        }
+        TRY(started, background().start(command, stop_token));
+        return json::object(R"({"pid":$,"output_file":$})", started.pid, started.output);
     }
     TRY(result, bash(command, stop_token));
     return json::object(R"({"stdout":$,"stderr":$,"exit_code":$})", result.output, result.errors, result.error_code);

@@ -54,20 +54,20 @@
 
 MICROCODEX_SIZE_BEGIN
 
+namespace microcodex {
+
 namespace {
 
-using microcodex::concat;
-
-using microcodex::ui::appendSpan;
-using microcodex::ui::decodeCodepoint;
-using microcodex::ui::highlightShell;
-using microcodex::ui::lineWithPrefix;
-using microcodex::ui::renderMarkdown;
-using microcodex::ui::StyledLine;
-using microcodex::ui::StyledSpan;
-using microcodex::ui::textWidth;
-using microcodex::ui::wrapStyledSpans;
-using microcodex::ui::wrapStyledText;
+using ui::appendSpan;
+using ui::decodeCodepoint;
+using ui::highlightShell;
+using ui::lineWithPrefix;
+using ui::renderMarkdown;
+using ui::StyledLine;
+using ui::StyledSpan;
+using ui::textWidth;
+using ui::wrapStyledSpans;
+using ui::wrapStyledText;
 
 constexpr std::size_t maximum_transcript_bytes = std::size_t{512} * 1024;
 constexpr std::size_t maximum_tool_preview_bytes = std::size_t{16} * 1024;
@@ -115,13 +115,13 @@ struct UiEntry {
     MarkdownRenderCache markdown_cache;
     bool finished = true;
     bool succeeded = true;
-    std::shared_ptr<const microcodex::EditResult> edit;
+    std::shared_ptr<const EditResult> edit;
 };
 
 // The ask_user_question panel. It walks through the questions one at a time;
 // row options.size() is the "Other" row, which takes typed text.
 struct OpenQuestions {
-    std::vector<microcodex::UserQuestion> questions;
+    std::vector<UserQuestion> questions;
     std::vector<std::string> answers;
     std::vector<bool> checked;
     std::string other;
@@ -158,13 +158,13 @@ struct TranscriptView {
     int rows = 0;
 };
 
-using microcodex::detail::TurnWorker;
-using microcodex::detail::Work;
+using detail::TurnWorker;
+using detail::Work;
 
 struct UiState {
     bool has_hooks = false;
     std::deque<UiEntry> transcript;
-    microcodex::ui::Composer composer;
+    ui::Composer composer;
     std::string status = "Ready";
     std::string active_model;
     std::string active_effort;
@@ -173,10 +173,10 @@ struct UiState {
     // The transcript entry whose message Up or Down put in the composer.
     std::size_t recalled = 0;
     // The open slash-command picker. While it is set it takes the keys.
-    std::optional<microcodex::OpenPicker> picker;
+    std::optional<OpenPicker> picker;
     // The questions of the running turn's last successful ask_user_question
     // call. They open in `question` when the turn ends.
-    std::vector<microcodex::UserQuestion> asked_questions;
+    std::vector<UserQuestion> asked_questions;
     // The open ask_user_question panel. While it is set it takes the keys.
     std::optional<OpenQuestions> question;
     // Selected row of the command menu. The menu's entries are not stored:
@@ -199,12 +199,12 @@ struct UiState {
 
 class PendingEvents {
 public:
-    void push(const microcodex::CodexEvent& event) noexcept {
+    void push(const CodexEvent& event) noexcept {
         try {
             std::string text;
-            if (event.type != microcodex::CodexEventType::TurnCompleted) {
-                const bool is_tool_event = event.type == microcodex::CodexEventType::ToolStarted ||
-                                           event.type == microcodex::CodexEventType::ToolFinished;
+            if (event.type != CodexEventType::TurnCompleted) {
+                const bool is_tool_event =
+                    event.type == CodexEventType::ToolStarted || event.type == CodexEventType::ToolFinished;
                 const std::size_t length =
                     is_tool_event ? std::min(event.text.size(), maximum_tool_preview_bytes) : event.text.size();
                 text.assign(event.text, 0, length);
@@ -213,7 +213,7 @@ public:
                 }
             }
 
-            microcodex::CodexEvent copy{
+            CodexEvent copy{
                 .type = event.type,
                 .turn_id = event.turn_id,
                 .call_id = event.call_id,
@@ -224,9 +224,8 @@ public:
             };
 
             const std::lock_guard lock(mutex_);
-            if (copy.type == microcodex::CodexEventType::TextDelta && !events_.empty() &&
-                events_.back().type == microcodex::CodexEventType::TextDelta &&
-                events_.back().turn_id == copy.turn_id) {
+            if (copy.type == CodexEventType::TextDelta && !events_.empty() &&
+                events_.back().type == CodexEventType::TextDelta && events_.back().turn_id == copy.turn_id) {
                 // Model streams often contain many tiny deltas. Combining
                 // adjacent ones avoids one allocation and redraw per token.
                 events_.back().text += copy.text;
@@ -241,8 +240,8 @@ public:
         }
     }
 
-    std::vector<microcodex::CodexEvent> take() {
-        std::vector<microcodex::CodexEvent> result;
+    std::vector<CodexEvent> take() {
+        std::vector<CodexEvent> result;
         const std::lock_guard lock(mutex_);
         result.swap(events_);
         return result;
@@ -252,7 +251,7 @@ public:
 
 private:
     std::mutex mutex_;
-    std::vector<microcodex::CodexEvent> events_;
+    std::vector<CodexEvent> events_;
     std::atomic<bool> dropped_event_ = false;
 };
 
@@ -263,7 +262,7 @@ struct TerminalGuard {
     TerminalGuard(TerminalGuard&&) = delete;
     TerminalGuard& operator=(TerminalGuard&&) = delete;
     ~TerminalGuard() {
-        microcodex::terminal::disableBracketedPaste();
+        terminal::disableBracketedPaste();
         tb_shutdown();
     }
 };
@@ -274,10 +273,10 @@ struct WrappedText {
     int cursor_column = 0;
 };
 
-std::size_t editBytes(const std::shared_ptr<const microcodex::EditResult>& edit) {
+std::size_t editBytes(const std::shared_ptr<const EditResult>& edit) {
     if (!edit) return 0;
     std::size_t bytes = edit->path.size();
-    for (const microcodex::EditHunk& hunk : edit->hunks) {
+    for (const EditHunk& hunk : edit->hunks) {
         if (hunk.context_before) bytes += hunk.context_before->size();
         if (hunk.context_after) bytes += hunk.context_after->size();
         for (const std::string& line : hunk.removed_lines) bytes += line.size();
@@ -313,7 +312,7 @@ void replaceEntryOutput(UiState& state, UiEntry& entry, std::string output) {
     state.transcript_bytes += entry.output.size();
 }
 
-void replaceEntryEdit(UiState& state, UiEntry& entry, std::shared_ptr<const microcodex::EditResult> edit) {
+void replaceEntryEdit(UiState& state, UiEntry& entry, std::shared_ptr<const EditResult> edit) {
     state.transcript_bytes -= editBytes(entry.edit);
     entry.edit = std::move(edit);
     state.transcript_bytes += editBytes(entry.edit);
@@ -342,9 +341,8 @@ std::string_view sessionNotice(const std::string_view message) {
     return message.substr(start, message.rfind('\n') - start);
 }
 
-std::expected<void, std::string> addSavedItem(UiState& state, const microcodex::SavedTurn& turn,
-                                              const std::string& item) {
-    auto message = microcodex::responseMessage(item);
+std::expected<void, std::string> addSavedItem(UiState& state, const SavedTurn& turn, const std::string& item) {
+    auto message = responseMessage(item);
     if (!message) return std::unexpected(message.error());
     if (auto& value = *message; value) {
         if (state.has_hooks && value->role == "developer") return {};
@@ -367,7 +365,7 @@ std::expected<void, std::string> addSavedItem(UiState& state, const microcodex::
         return {};
     }
 
-    auto call = microcodex::responseToolCall(item);
+    auto call = responseToolCall(item);
     if (!call) return std::unexpected(call.error());
     if (auto& value = *call; value) {
         addEntry(state, {
@@ -384,7 +382,7 @@ std::expected<void, std::string> addSavedItem(UiState& state, const microcodex::
         return {};
     }
 
-    auto output = microcodex::responseToolOutput(item);
+    auto output = responseToolOutput(item);
     if (!output) return std::unexpected(output.error());
     if (auto& value = *output; value) {
         UiEntry* entry = findToolEntry(state, value->call_id);
@@ -397,14 +395,14 @@ std::expected<void, std::string> addSavedItem(UiState& state, const microcodex::
     return {};
 }
 
-std::expected<void, std::string> loadSavedHistory(UiState& state, microcodex::CodexApi& api) {
+std::expected<void, std::string> loadSavedHistory(UiState& state, CodexApi& api) {
     auto initialized = api.initializeConversation();
     if (!initialized) return std::unexpected(initialized.error());
 
     auto turns = api.readHistoryBefore(api.savedTurnCount(), maximum_transcript_bytes);
     if (!turns) return std::unexpected(turns.error());
     state.has_hooks = api.hasHooks();
-    for (const microcodex::SavedTurn& turn : *turns) {
+    for (const SavedTurn& turn : *turns) {
         for (const std::string& item : turn.items) {
             auto added = addSavedItem(state, turn, item);
             if (!added) return added;
@@ -443,8 +441,7 @@ void addNoticeOnce(UiState& state, const EntryKind kind, const std::string_view 
     addMessage(state, kind, text);
 }
 
-void applyEvent(UiState& state, const microcodex::CodexEvent& event) {
-    using microcodex::CodexEventType;
+void applyEvent(UiState& state, const CodexEvent& event) {
 
     switch (event.type) {
         case CodexEventType::TurnStarted:
@@ -512,7 +509,7 @@ void applyEvent(UiState& state, const microcodex::CodexEvent& event) {
             // A successful ask_user_question call has valid questions in its
             // arguments; they open when the turn ends.
             if (event.succeeded && event.tool_name == "ask_user_question") {
-                if (auto questions = microcodex::readUserQuestions(microcodex::ToolArguments{entry->text})) {
+                if (auto questions = readUserQuestions(ToolArguments{entry->text})) {
                     state.asked_questions = std::move(*questions);
                 }
             }
@@ -557,16 +554,16 @@ void applyEvent(UiState& state, const microcodex::CodexEvent& event) {
 
 // Copies what the footer shows about the agent and its commands. Called after
 // each event that can change it.
-void refreshAgentStatus(UiState& state, microcodex::CodexApi& api) {
+void refreshAgentStatus(UiState& state, CodexApi& api) {
     state.active_model = api.model();
     state.active_effort = api.reasoningEffort();
     state.context_percent = api.contextPercent();
-    state.background_commands = microcodex::backgroundCommands().size();
+    state.background_commands = backgroundCommands().size();
 }
 
-void applyPendingEvents(UiState& state, microcodex::CodexApi& api, PendingEvents& pending) {
-    const std::vector<microcodex::CodexEvent> events = pending.take();
-    for (const microcodex::CodexEvent& event : events) {
+void applyPendingEvents(UiState& state, CodexApi& api, PendingEvents& pending) {
+    const std::vector<CodexEvent> events = pending.take();
+    for (const CodexEvent& event : events) {
         applyEvent(state, event);
     }
     if (!events.empty()) refreshAgentStatus(state, api);
@@ -727,9 +724,9 @@ std::string toolInvocation(const UiEntry& entry) {
         return entry.title;
     }
     if (entry.title == "ask_user_question") {
-        if (auto questions = microcodex::readUserQuestions(microcodex::ToolArguments{entry.text})) {
+        if (auto questions = readUserQuestions(ToolArguments{entry.text})) {
             std::string asked = "Asked: ";
-            for (const microcodex::UserQuestion& question : *questions) {
+            for (const UserQuestion& question : *questions) {
                 if (&question != &questions->front()) asked += " · ";
                 asked += question.question;
             }
@@ -743,7 +740,7 @@ std::optional<std::string> bashCommand(const UiEntry& entry) {
     if (entry.title != "bash") {
         return std::nullopt;
     }
-    auto command = microcodex::ToolArguments(entry.text).string("command");
+    auto command = ToolArguments(entry.text).string("command");
     if (!command) {
         return std::nullopt;
     }
@@ -789,11 +786,11 @@ void appendDiffLine(std::vector<StyledLine>& lines, const std::size_t number_wid
     appendLines(lines, wrapStyledText(line.text, width, first, continuation, colors.foreground));
 }
 
-void appendEditLines(std::vector<StyledLine>& lines, const microcodex::EditResult& edit, const int width) {
+void appendEditLines(std::vector<StyledLine>& lines, const EditResult& edit, const int width) {
     std::size_t added = 0;
     std::size_t removed = 0;
     std::size_t maximum_line = 1;
-    for (const microcodex::EditHunk& hunk : edit.hunks) {
+    for (const EditHunk& hunk : edit.hunks) {
         added += hunk.added_lines.size();
         removed += hunk.removed_lines.size();
         if (!hunk.removed_lines.empty()) {
@@ -821,7 +818,7 @@ void appendEditLines(std::vector<StyledLine>& lines, const microcodex::EditResul
                                        lineWithPrefix({{.text = "  ", .foreground = TB_DEFAULT}})));
 
     for (std::size_t hunk_index = 0; hunk_index < edit.hunks.size(); ++hunk_index) {
-        const microcodex::EditHunk& hunk = edit.hunks[hunk_index];
+        const EditHunk& hunk = edit.hunks[hunk_index];
         if (hunk_index != 0) {
             StyledLine separator;
             appendSpan(separator, std::string(5 + number_width, ' '));
@@ -1109,7 +1106,7 @@ void appendOverlayRow(std::vector<StyledLine>& lines, const bool selected, const
 // The question being answered, its options and the "Other" row.
 std::vector<StyledLine> questionLines(const OpenQuestions& open, const int width) {
     std::vector<StyledLine> lines;
-    const microcodex::UserQuestion& question = open.questions[open.answers.size()];
+    const UserQuestion& question = open.questions[open.answers.size()];
     StyledLine prefix;
     if (!question.header.empty())
         appendSpan(prefix, concat({"  [", question.header, "]"}), question_foreground | TB_BOLD);
@@ -1124,7 +1121,7 @@ std::vector<StyledLine> questionLines(const OpenQuestions& open, const int width
     }
     appendWrappedAfter(lines, prefix, text.spans, width);
     std::size_t label_width = 0;
-    for (const microcodex::QuestionOption& option : question.options) {
+    for (const QuestionOption& option : question.options) {
         label_width = std::max(label_width, option.label.size());
     }
     for (std::size_t index = 0; index < question.options.size(); ++index) {
@@ -1148,32 +1145,31 @@ std::vector<StyledLine> questionLines(const OpenQuestions& open, const int width
 
 // The open questions or picker, or the commands matching the composer
 // input, wrapped to the terminal width.
-std::vector<StyledLine> overlayLines(const UiState& state, const microcodex::SlashCommandRegistry& commands,
-                                     const int width) {
+std::vector<StyledLine> overlayLines(const UiState& state, const SlashCommandRegistry& commands, const int width) {
     if (state.question) return questionLines(*state.question, width);
     std::vector<StyledLine> lines;
     if (state.picker) {
-        const microcodex::OpenPicker& picker = *state.picker;
+        const OpenPicker& picker = *state.picker;
         const StyledSpan title{.text = picker.title, .foreground = TB_DEFAULT | TB_BOLD};
         appendWrappedAfter(lines, lineWithPrefix({{.text = "  "}}), {&title, 1}, width);
         std::size_t label_width = 0;
-        for (const microcodex::PickerOption& option : picker.options) {
+        for (const PickerOption& option : picker.options) {
             label_width = std::max(label_width, option.label.size());
         }
         const std::size_t rows = std::min(picker.options.size(), maximum_overlay_rows);
         const std::size_t start = overlayWindowStart(picker.selected, rows);
         for (std::size_t index = start; index < start + rows; ++index) {
-            const microcodex::PickerOption& option = picker.options[index];
+            const PickerOption& option = picker.options[index];
             appendOverlayRow(lines, index == picker.selected, option.label, label_width, option.description, width);
         }
         return lines;
     }
 
-    const std::vector<const microcodex::SlashCommand*> matches = commands.completions(state.composer.text());
+    const std::vector<const SlashCommand*> matches = commands.completions(state.composer.text());
     if (matches.empty()) return lines;
     std::vector<std::string> labels;
     std::size_t label_width = 0;
-    for (const microcodex::SlashCommand* command : matches) {
+    for (const SlashCommand* command : matches) {
         std::string label = "/" + std::string(command->name());
         if (!command->argumentHint().empty()) label += " " + std::string(command->argumentHint());
         label_width = std::max(label_width, label.size());
@@ -1310,7 +1306,7 @@ void drawPrompt(const UiState& state, const WrappedText& prompt, const ComposerL
     }
 }
 
-int render(UiState& state, const microcodex::SlashCommandRegistry& commands, const bool turn_active) {
+int render(UiState& state, const SlashCommandRegistry& commands, const bool turn_active) {
     const int width = tb_width();
     const int height = tb_height();
     if (width <= 0 || height <= 0) {
@@ -1394,7 +1390,7 @@ void startWorker(UiState& state, TurnWorker& turn, std::string message, const Wo
 void sendMessage(UiState& state, TurnWorker& turn, std::string message);
 
 // Starts a turn with the composer's message, or steers the running one.
-void startTurn(UiState& state, microcodex::CodexApi& api, TurnWorker& turn) {
+void startTurn(UiState& state, CodexApi& api, TurnWorker& turn) {
     state.dirty = true;
     if (state.composer.text().empty()) {
         state.status = "Enter a message first";
@@ -1420,16 +1416,15 @@ void sendMessage(UiState& state, TurnWorker& turn, std::string message) {
 
 // While no turn runs, a background command that ended starts one, but not
 // under an open picker or question.
-void reportEndedCommand(UiState& state, microcodex::CodexApi& api, TurnWorker& turn) {
+void reportEndedCommand(UiState& state, CodexApi& api, TurnWorker& turn) {
     if (turn.active() || state.picker || state.question) return;
     std::string news = api.takeSteer({}, true);
     if (!news.empty()) startWorker(state, turn, std::move(news));
 }
 
-void openConversationPicker(UiState& state, const microcodex::CodexApi& api,
-                            const microcodex::ConversationList& recent);
+void openConversationPicker(UiState& state, const CodexApi& api, const ConversationList& recent);
 
-void collectFinishedTurn(UiState& state, microcodex::CodexApi& api, PendingEvents& pending, TurnWorker& turn) {
+void collectFinishedTurn(UiState& state, CodexApi& api, PendingEvents& pending, TurnWorker& turn) {
     if (!turn.ready()) {
         return;
     }
@@ -1475,7 +1470,7 @@ void collectFinishedTurn(UiState& state, microcodex::CodexApi& api, PendingEvent
     }
 }
 
-void resetConversation(UiState& state, microcodex::CodexApi& api, const TurnWorker& turn) {
+void resetConversation(UiState& state, CodexApi& api, const TurnWorker& turn) {
     if (turn.active()) {
         state.status = "Interrupt the active turn before resetting";
         state.dirty = true;
@@ -1499,12 +1494,12 @@ void resetConversation(UiState& state, microcodex::CodexApi& api, const TurnWork
 std::string pickerLine(const std::string_view message) {
     constexpr std::size_t maximum_bytes = 100;
     std::string line(message.substr(0, message.find('\n')));
-    if (line.size() > maximum_bytes) line.resize(microcodex::ui::previousUtf8(line, maximum_bytes));
+    if (line.size() > maximum_bytes) line.resize(ui::previousUtf8(line, maximum_bytes));
     return line;
 }
 
 // Opens `picker`, or shows `empty` as an error when it has no options.
-void openPicker(UiState& state, microcodex::OpenPicker picker, const std::string_view empty) {
+void openPicker(UiState& state, OpenPicker picker, const std::string_view empty) {
     if (picker.options.empty()) {
         addMessage(state, EntryKind::Error, empty);
     } else {
@@ -1513,14 +1508,14 @@ void openPicker(UiState& state, microcodex::OpenPicker picker, const std::string
 }
 
 // Opens a picker of recent user messages; choosing one runs /rewind or /fork with its turn.
-void openTurnPicker(UiState& state, const microcodex::CodexApi& api, const bool fork) {
+void openTurnPicker(UiState& state, const CodexApi& api, const bool fork) {
     auto turns = api.readHistoryBefore(api.savedTurnCount(), std::size_t{64} * 1024);
-    microcodex::OpenPicker picker{.title = fork ? "Fork from" : "Rewind to", .options = {}, .selected = 0};
+    OpenPicker picker{.title = fork ? "Fork from" : "Rewind to", .options = {}, .selected = 0};
     if (turns) {
-        for (const microcodex::SavedTurn& saved : *turns) {
-            auto message = microcodex::responseMessage(saved.items.front());
+        for (const SavedTurn& saved : *turns) {
+            auto message = responseMessage(saved.items.front());
             if (!message) continue;
-            const std::optional<microcodex::ResponseMessage>& value = *message;
+            const std::optional<ResponseMessage>& value = *message;
             // A background command that ended started the turn, not the user.
             if (!value || !sessionNotice(value->text).empty()) continue;
             picker.options.push_back({.label = pickerLine(value->text),
@@ -1535,12 +1530,12 @@ void openTurnPicker(UiState& state, const microcodex::CodexApi& api, const bool 
 
 // Asks whether the files go back too, when saved turn `turn` has a workspace
 // snapshot. Returns false when there is nothing to ask.
-bool askToRestoreFiles(UiState& state, const microcodex::CodexApi& api, const std::uint64_t turn, const bool fork) {
+bool askToRestoreFiles(UiState& state, const CodexApi& api, const std::uint64_t turn, const bool fork) {
     if (turn > api.savedTurnCount()) return false;
     auto saved = api.readHistoryBefore(static_cast<std::size_t>(turn), 1);
     if (!saved || saved->empty() || saved->back().snapshot.empty()) return false;
     const std::string command = (fork ? "/fork " : "/rewind ") + std::to_string(turn);
-    state.picker = microcodex::OpenPicker{
+    state.picker = OpenPicker{
         .title = "Files",
         .options = {{.label = "Chat and files",
                      .description = "files go back to how they were before this turn",
@@ -1550,7 +1545,7 @@ bool askToRestoreFiles(UiState& state, const microcodex::CodexApi& api, const st
     return true;
 }
 
-void reloadTranscript(UiState& state, microcodex::CodexApi& api) {
+void reloadTranscript(UiState& state, CodexApi& api) {
     state.transcript.clear();
     state.transcript_bytes = 0;
     auto loaded = loadSavedHistory(state, api);
@@ -1559,9 +1554,8 @@ void reloadTranscript(UiState& state, microcodex::CodexApi& api) {
 
 // Opens a picker of the conversations the worker found, except the open one;
 // choosing one runs /resume with its ID.
-void openConversationPicker(UiState& state, const microcodex::CodexApi& api,
-                            const microcodex::ConversationList& recent) {
-    microcodex::OpenPicker picker{.title = "Resume", .options = {}, .selected = 0};
+void openConversationPicker(UiState& state, const CodexApi& api, const ConversationList& recent) {
+    OpenPicker picker{.title = "Resume", .options = {}, .selected = 0};
     for (const auto& [last_used, conversation] : recent) {
         if (conversation.metadata.id == api.conversationId()) continue;
         std::time_t age = (std::time(nullptr) - conversation.last_used) / 60;
@@ -1583,7 +1577,7 @@ void openConversationPicker(UiState& state, const microcodex::CodexApi& api,
 
 // Without an ID, has the worker list this directory's conversations for the
 // picker, because that reads a file for each one.
-void resumeConversation(UiState& state, microcodex::CodexApi& api, TurnWorker& turn, const std::string& id) {
+void resumeConversation(UiState& state, CodexApi& api, TurnWorker& turn, const std::string& id) {
     if (turn.active()) {
         addMessage(state, EntryKind::Error, "Cannot resume while a turn is running");
         return;
@@ -1604,8 +1598,7 @@ void resumeConversation(UiState& state, microcodex::CodexApi& api, TurnWorker& t
 // Without a turn, opens a picker of recent user messages. With one whose
 // files can be restored, asks whether they should be. Then rewinds or forks
 // the agent, reloads the transcript and puts that message in the composer.
-void rewindConversation(UiState& state, microcodex::CodexApi& api, const TurnWorker& turn,
-                        const microcodex::RewindConversation& rewind) {
+void rewindConversation(UiState& state, CodexApi& api, const TurnWorker& turn, const RewindConversation& rewind) {
     if (turn.active()) {
         addMessage(state, EntryKind::Error,
                    rewind.fork ? "Cannot fork while a turn is running" : "Cannot rewind while a turn is running");
@@ -1642,34 +1635,34 @@ struct Overloaded : Handlers... {
 };
 
 // The only place slash-command effects are carried out.
-void applyCommandEffect(UiState& state, microcodex::CodexApi& api, TurnWorker& turn, microcodex::CommandEffect effect) {
+void applyCommandEffect(UiState& state, CodexApi& api, TurnWorker& turn, CommandEffect effect) {
     std::visit(Overloaded{
-                   [&state](microcodex::ShowNotice& notice) { addMessage(state, EntryKind::Notice, notice.text); },
-                   [&state](microcodex::ShowError& error) { addMessage(state, EntryKind::Error, error.text); },
-                   [&state](microcodex::SetComposerText& draft) { setComposerText(state, std::move(draft.text)); },
-                   [&](microcodex::ResetConversation& /*reset*/) { resetConversation(state, api, turn); },
-                   [&](microcodex::CompactConversation& /*compact*/) {
+                   [&state](ShowNotice& notice) { addMessage(state, EntryKind::Notice, notice.text); },
+                   [&state](ShowError& error) { addMessage(state, EntryKind::Error, error.text); },
+                   [&state](SetComposerText& draft) { setComposerText(state, std::move(draft.text)); },
+                   [&](ResetConversation& /*reset*/) { resetConversation(state, api, turn); },
+                   [&](CompactConversation& /*compact*/) {
                        if (turn.active()) {
                            addMessage(state, EntryKind::Error, "Cannot compact context while a turn is running");
                            return;
                        }
                        startWorker(state, turn, {}, Work::Compaction);
                    },
-                   [&](microcodex::RewindConversation& rewind) { rewindConversation(state, api, turn, rewind); },
-                   [&](microcodex::ResumeConversation& resume) { resumeConversation(state, api, turn, resume.id); },
-                   [&state](microcodex::StopBackgroundCommand& stop) {
-                       if (!microcodex::stopBackgroundCommand(stop.pid)) {
+                   [&](RewindConversation& rewind) { rewindConversation(state, api, turn, rewind); },
+                   [&](ResumeConversation& resume) { resumeConversation(state, api, turn, resume.id); },
+                   [&state](StopBackgroundCommand& stop) {
+                       if (!stopBackgroundCommand(stop.pid)) {
                            addMessage(state, EntryKind::Error,
                                       concat({"No background command ", std::to_string(stop.pid), " is running"}));
                        }
                    },
-                   [&state](microcodex::Quit& /*quit*/) { state.quitting = true; },
-                   [&state](microcodex::OpenPicker& picker) {
+                   [&state](Quit& /*quit*/) { state.quitting = true; },
+                   [&state](OpenPicker& picker) {
                        if (picker.options.empty()) return;
                        picker.selected = std::min(picker.selected, picker.options.size() - 1);
                        state.picker = std::move(picker);
                    },
-                   [&](microcodex::UpdateApi& update) {
+                   [&](UpdateApi& update) {
                        // The worker thread owns the agent during a turn.
                        if (turn.active()) {
                            addMessage(state, EntryKind::Error, "The agent cannot change while a turn is running");
@@ -1683,9 +1676,8 @@ void applyCommandEffect(UiState& state, microcodex::CodexApi& api, TurnWorker& t
                effect);
 }
 
-microcodex::CommandSnapshot commandSnapshot(const microcodex::CodexApi& api, const TurnWorker& turn) {
-    microcodex::CommandSnapshot snapshot{
-        .turn_running = turn.active(), .agent = std::nullopt, .background = microcodex::backgroundCommands()};
+CommandSnapshot commandSnapshot(const CodexApi& api, const TurnWorker& turn) {
+    CommandSnapshot snapshot{.turn_running = turn.active(), .agent = std::nullopt, .background = backgroundCommands()};
     if (!snapshot.turn_running) {
         if (auto status = api.status()) snapshot.agent = std::move(*status);
     }
@@ -1694,13 +1686,13 @@ microcodex::CommandSnapshot commandSnapshot(const microcodex::CodexApi& api, con
 
 // Runs `line` when it names a registered command. Returns false otherwise,
 // so the caller can send it as a message.
-bool runCommand(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
-                const microcodex::SlashCommandRegistry& commands, const std::string& line) {
-    std::optional<std::vector<microcodex::CommandEffect>> effects = commands.dispatch(line, commandSnapshot(api, turn));
+bool runCommand(UiState& state, CodexApi& api, TurnWorker& turn, const SlashCommandRegistry& commands,
+                const std::string& line) {
+    std::optional<std::vector<CommandEffect>> effects = commands.dispatch(line, commandSnapshot(api, turn));
     if (!effects) return false;
     state.composer.clear();
     state.scroll = 0;
-    for (microcodex::CommandEffect& effect : *effects) {
+    for (CommandEffect& effect : *effects) {
         applyCommandEffect(state, api, turn, std::move(effect));
     }
     refreshAgentStatus(state, api);
@@ -1708,8 +1700,7 @@ bool runCommand(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
     return true;
 }
 
-void submitInput(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
-                 const microcodex::SlashCommandRegistry& commands) {
+void submitInput(UiState& state, CodexApi& api, TurnWorker& turn, const SlashCommandRegistry& commands) {
     if (state.composer.text().starts_with('/') && runCommand(state, api, turn, commands, state.composer.message())) {
         return;
     }
@@ -1726,7 +1717,7 @@ std::string lineText(const StyledLine& line, const TextSelection& selection, con
     int column = 0;
     for (const StyledSpan& span : line.spans) {
         for (std::size_t offset = 0; offset < span.text.size() && column <= last_column;) {
-            const auto [codepoint, length] = microcodex::ui::decodeCodepoint(span.text, offset);
+            const auto [codepoint, length] = ui::decodeCodepoint(span.text, offset);
             if (length == 0) break;
             if (column >= first_column) text.append(span.text, offset, length);
             column += std::max(0, tb_wcwidth(codepoint));
@@ -1755,7 +1746,7 @@ std::string selectedText(UiState& state, const TextSelection& selection) {
 // On the user's own desktop the system tools do the same; the shell picks
 // the first one present and drains the input when there is none.
 void copyToClipboard(const std::string_view text) {
-    const std::string osc52 = concat({"\x1b]52;c;", microcodex::base64Encode(text, microcodex::base64), "\x07"});
+    const std::string osc52 = concat({"\x1b]52;c;", base64Encode(text, base64), "\x07"});
     tb_send(osc52.data(), osc52.size());
 
     constexpr const char* copy_command =
@@ -1855,7 +1846,7 @@ bool isScrollKey(const tb_event& event) {
 // the panel and sends all answers as the next user message. The composer
 // keeps any draft.
 void answerQuestion(UiState& state, OpenQuestions& open, TurnWorker& turn) {
-    const microcodex::UserQuestion& question = open.questions[open.answers.size()];
+    const UserQuestion& question = open.questions[open.answers.size()];
     std::string answer;
     if (question.multi_select) {
         for (std::size_t index = 0; index < question.options.size(); ++index) {
@@ -1894,7 +1885,7 @@ bool handleQuestionKey(UiState& state, TurnWorker& turn, const tb_event& event) 
         return false;
     }
     OpenQuestions& open = *state.question;
-    const microcodex::UserQuestion& question = open.questions[open.answers.size()];
+    const UserQuestion& question = open.questions[open.answers.size()];
     const std::size_t options = question.options.size();
     const bool on_other = open.selected == options;
     const bool digit = !on_other && event.ch >= '1' && event.ch <= '1' + options;
@@ -1908,7 +1899,7 @@ bool handleQuestionKey(UiState& state, TurnWorker& turn, const tb_event& event) 
     } else if (event.key == TB_KEY_ENTER) {
         answerQuestion(state, open, turn);
     } else if (event.key == TB_KEY_BACKSPACE || event.key == TB_KEY_BACKSPACE2) {
-        if (!open.other.empty()) open.other.erase(microcodex::ui::previousUtf8(open.other, open.other.size()));
+        if (!open.other.empty()) open.other.erase(ui::previousUtf8(open.other, open.other.size()));
     } else if (question.multi_select && !on_other && event.ch == ' ') {
         open.checked[open.selected] = !open.checked[open.selected];
     } else if (digit) {
@@ -1930,12 +1921,12 @@ bool handleQuestionKey(UiState& state, TurnWorker& turn, const tb_event& event) 
 
 // An open picker is modal: it takes every key except quitting, redrawing
 // and scrolling.
-bool handlePickerKey(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
-                     const microcodex::SlashCommandRegistry& commands, const tb_event& event) {
+bool handlePickerKey(UiState& state, CodexApi& api, TurnWorker& turn, const SlashCommandRegistry& commands,
+                     const tb_event& event) {
     if (!state.picker || event.key == TB_KEY_CTRL_Q || event.key == TB_KEY_CTRL_L || isScrollKey(event)) {
         return false;
     }
-    microcodex::OpenPicker& picker = *state.picker;
+    OpenPicker& picker = *state.picker;
     if (event.key == TB_KEY_ARROW_UP) {
         picker.selected = picker.selected == 0 ? picker.options.size() - 1 : picker.selected - 1;
     } else if (event.key == TB_KEY_ARROW_DOWN) {
@@ -1954,12 +1945,12 @@ bool handlePickerKey(UiState& state, microcodex::CodexApi& api, TurnWorker& turn
 }
 
 // Up and Down select a command, Tab completes its name, and Enter runs it.
-bool handleCommandMenuKey(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
-                          const microcodex::SlashCommandRegistry& commands, const tb_event& event) {
-    const std::vector<const microcodex::SlashCommand*> matches = commands.completions(state.composer.text());
+bool handleCommandMenuKey(UiState& state, CodexApi& api, TurnWorker& turn, const SlashCommandRegistry& commands,
+                          const tb_event& event) {
+    const std::vector<const SlashCommand*> matches = commands.completions(state.composer.text());
     if (matches.empty()) return false;
     const std::size_t selected = std::min(state.command_selection, matches.size() - 1);
-    const microcodex::SlashCommand& command = *matches[selected];
+    const SlashCommand& command = *matches[selected];
     if (event.key == TB_KEY_ARROW_UP) {
         state.command_selection = selected == 0 ? matches.size() - 1 : selected - 1;
     } else if (event.key == TB_KEY_ARROW_DOWN) {
@@ -1977,7 +1968,7 @@ bool handleCommandMenuKey(UiState& state, microcodex::CodexApi& api, TurnWorker&
     return true;
 }
 
-void interruptOrClearInput(UiState& state, microcodex::CodexApi& api, const TurnWorker& turn) {
+void interruptOrClearInput(UiState& state, CodexApi& api, const TurnWorker& turn) {
     if (turn.active()) {
         api.interrupt();
         state.status = "Interrupting turn...";
@@ -1989,7 +1980,7 @@ void interruptOrClearInput(UiState& state, microcodex::CodexApi& api, const Turn
 }
 
 // Session shortcuts run before ordinary composer edits.
-bool handleControlKey(UiState& state, microcodex::CodexApi& api, const TurnWorker& turn, const tb_event& event) {
+bool handleControlKey(UiState& state, CodexApi& api, const TurnWorker& turn, const tb_event& event) {
     if (event.key == TB_KEY_CTRL_C || event.key == TB_KEY_ESC) {
         interruptOrClearInput(state, api, turn);
         return true;
@@ -2006,8 +1997,8 @@ bool handleControlKey(UiState& state, microcodex::CodexApi& api, const TurnWorke
 }
 
 // Redraw, tool output expansion and sending.
-bool handleEditKey(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
-                   const microcodex::SlashCommandRegistry& commands, const tb_event& event) {
+bool handleEditKey(UiState& state, CodexApi& api, TurnWorker& turn, const SlashCommandRegistry& commands,
+                   const tb_event& event) {
     if (event.key == TB_KEY_CTRL_L) {
         tb_invalidate();
         state.dirty = true;
@@ -2063,8 +2054,8 @@ void recallMessage(UiState& state, const bool older) {
     }
 }
 
-void handleKey(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
-               const microcodex::SlashCommandRegistry& commands, const tb_event& event) {
+void handleKey(UiState& state, CodexApi& api, TurnWorker& turn, const SlashCommandRegistry& commands,
+               const tb_event& event) {
     const std::size_t input_size = state.composer.text().size();
     const bool handled = handleQuestionKey(state, turn, event) || handlePickerKey(state, api, turn, commands, event) ||
                          handleCommandMenuKey(state, api, turn, commands, event) ||
@@ -2086,10 +2077,10 @@ void handleKey(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
 
 // Applies one terminal event. Keys between the bracketed-paste markers are
 // collected into the pending paste instead of being handled as keys.
-void handleEvent(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
-                 const microcodex::SlashCommandRegistry& commands, const tb_event& event) {
+void handleEvent(UiState& state, CodexApi& api, TurnWorker& turn, const SlashCommandRegistry& commands,
+                 const tb_event& event) {
     if (state.composer.handlePaste(event)) {
-        if (event.type == microcodex::terminal::paste_end_event) state.dirty = true;
+        if (event.type == terminal::paste_end_event) state.dirty = true;
     } else if (event.type == TB_EVENT_MOUSE) {
         if (!handleMouseSelection(state, event)) handleKey(state, api, turn, commands, event);
     } else if (event.type == TB_EVENT_KEY) {
@@ -2110,7 +2101,7 @@ void handleEvent(UiState& state, microcodex::CodexApi& api, TurnWorker& turn,
 // and 256-color output.
 std::expected<void, std::string> configureTerminal() {
     tb_set_input_mode(TB_INPUT_ESC | TB_INPUT_MOUSE);
-    const int paste_mode = microcodex::terminal::enableBracketedPaste();
+    const int paste_mode = terminal::enableBracketedPaste();
     if (paste_mode != TB_OK) {
         return std::unexpected("Could not enable terminal paste handling: " + std::string(tb_strerror(paste_mode)));
     }
@@ -2122,8 +2113,6 @@ std::expected<void, std::string> configureTerminal() {
 }
 
 }  // namespace
-
-namespace microcodex {
 
 std::expected<void, std::string> runInteractive(CodexApiConfig config, const SlashCommandRegistry& commands) {
     PendingEvents pending;
@@ -2162,8 +2151,8 @@ std::expected<void, std::string> runInteractive(CodexApiConfig config, const Sla
         }
 
         tb_event event{};
-        const int polled = microcodex::terminal::peekEvent(
-            &event, turn.active() ? animation_frame_milliseconds : idle_poll_milliseconds);
+        const int polled =
+            terminal::peekEvent(&event, turn.active() ? animation_frame_milliseconds : idle_poll_milliseconds);
         if (polled == TB_OK) {
             handleEvent(state, api, turn, commands, event);
         } else if (polled == TB_ERR_NO_EVENT && turn.active()) {

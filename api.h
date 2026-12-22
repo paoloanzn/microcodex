@@ -29,6 +29,8 @@ namespace microcodex {
 
 // The user-facing reasoning effort values, in the order they are listed.
 std::span<const std::string_view> reasoningEffortValues() noexcept;
+// The same values, separated by ", ".
+std::string reasoningEffortList();
 
 // Checks a user-facing effort value. `source` names where the value came from
 // ("--effort", "MICROCODEX_EFFORT" or "/effort") in the error message.
@@ -222,10 +224,10 @@ private:
                                                                           std::string_view turn_id,
                                                                           std::size_t& turn_start);
     std::expected<CodexApiResponse, std::string> request(std::stop_token stop_token, std::string_view turn_id);
-    std::expected<ModelResponse, std::string> performRequest(const std::string& request_body,
-                                                             std::stop_token stop_token, std::string_view turn_id,
-                                                             bool emit_events,
-                                                             ModelResponse* partial_response = nullptr) const;
+    // `received` is what the model sent, also when the request fails after part of it.
+    std::expected<void, std::string> performRequest(const std::string& request_body, std::stop_token stop_token,
+                                                    std::string_view turn_id, bool emit_events,
+                                                    ModelResponse& received) const;
     std::expected<std::string, std::string> requestSummary(std::span<const std::string> items,
                                                            std::stop_token stop_token);
     std::expected<void, std::string> compactContext(std::stop_token stop_token, std::size_t& protected_start,
@@ -235,8 +237,10 @@ private:
                                                              std::string_view instructions, bool include_tools,
                                                              std::string_view leading_item,
                                                              std::string_view final_item = {}) const;
-    // The history's size estimate, including the user instructions message.
-    [[nodiscard]] std::size_t estimatedContextTokens() const;
+    // The size of the history and the user instructions message.
+    [[nodiscard]] ContextUsage contextUsage() const;
+    // Refuses `action` while a turn is running. The caller holds turn_mutex_.
+    [[nodiscard]] std::expected<void, std::string> requireIdle(std::string_view action) const;
     HookTurn hookTurn(std::string_view id, const std::stop_token& token) const;
     // Adds a queued steering message to the turn unless a hook blocks it.
     void readSteer(const HookTurn& turn);
@@ -247,19 +251,24 @@ private:
     std::string user_instructions_item_;
     ContextCompactor compactor_;
     CodexEventEmitter* events_ = nullptr;
-    std::vector<std::string> input_items_;
-    std::vector<TurnBoundary> completed_turns_;
+    // What the model has seen of the conversation. Only the thread that runs
+    // a turn changes it.
+    struct Context {
+        std::vector<std::string> items;
+        std::vector<TurnBoundary> completed_turns;
+        bool has_summary = false;
+        std::uint64_t compaction_generation = 0;
+        std::size_t reported_input_tokens = 0;
+        std::string turn_state;
+        std::uint64_t turn_number = 0;
+    };
+    Context context_;
     std::optional<ConversationFile> conversation_file_;
     bool conversation_initialized_ = false;
-    bool has_summary_ = false;
-    std::uint64_t compaction_generation_ = 0;
-    std::size_t reported_input_tokens_ = 0;
     Hooks hooks_;
     std::string_view session_source_ = "startup";
     std::string installation_id_;
     std::string session_id_;
-    std::string turn_state_;
-    std::size_t turn_number_ = 0;
     // For contextPercent(), which the UI thread calls during a turn.
     std::atomic<std::size_t> context_tokens_ = 0;
 
