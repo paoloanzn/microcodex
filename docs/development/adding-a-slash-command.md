@@ -1,43 +1,60 @@
 # Adding a slash command
 
-This guide adds `/draft <text>` to the interactive composer. Typing `/draft
-review the diff` and pressing Enter leaves `review the diff` ready to edit;
-it does not send a message. `/draft` is a worked example, not a built-in
-command. For a command that needs a UI of its own, see [how `/effort` opens
-a picker](#reuse-the-picker-effort-and-model) and [when to add a new
-interaction](#when-the-picker-is-not-enough).
+This guide adds a command named `/draft` that puts text in the composer
+without sending it. Read
+[slash commands](../concepts/terminal-ui.md#slash-commands) first: a command
+is a function that returns an **effect**, a plain value that says what should
+happen, and the UI carries it out. Steps 1 to 3 below choose the effect,
+write the function and register it. Step 4 tests the command in the real UI.
 
-Use a slash command for something the **user** asks the interactive session
-to do. If the **model** should be able to request the operation during a
-turn, [add a tool](adding-a-tool.md) instead. Slash commands are not CLI
-flags: `microcodex '/draft hello'` runs a prompt, not a composer command.
+## Before you start
 
-## 1. Decide what Enter should do
+- A working build (`make`) and test run (`make test`). See
+  [CONTRIBUTING.md](../../CONTRIBUTING.md#development-setup).
+- Ruby, which the test suite's mock server and UI drivers need.
 
-Design the typed form first. Decide what happens with an argument, without
-one, and while a turn is running. Then look for an existing `CommandEffect`
-in [`slash-command.h`](../../slash-command.h) that expresses the result.
-For `/draft` the choices are:
+Check that a slash command is what you need. It is for something the **user**
+asks the interactive UI to do. For something the **model** should be able to
+do during a turn, [add a tool](adding-a-tool.md) instead.
 
-| Input or condition | Result | Who implements it |
+A command must follow these rules. The reasons are in
+[rules for commands](../concepts/terminal-ui.md#rules-for-commands):
+
+- **It changes nothing itself.** It returns an effect, and only the UI acts
+  on it. The command never draws and keeps no state between calls.
+- **It is quick.** It runs between two frames, so reading a file or calling
+  the network would freeze the screen.
+- **It checks its own arguments.** They arrive as one piece of text, exactly
+  as the user typed it. Return `ShowError` when they are wrong.
+
+## 1. Choose the effect
+
+Decide what each form of the command does before writing code. `/draft` has
+two:
+
+| The user types | What happens | Effect |
 |---|---|---|
-| `/draft review the diff` | Replace the composer text and put the cursor at the end. | The command returns `SetComposerText`; the UI already handles it. |
-| `/draft` | Show how to supply the missing text. | The command returns `ShowError`. |
-| A turn is running | Refuse the command. | The registry enforces the default `availableDuringTurn() == false`. |
+| `/draft review the diff` | The composer holds `review the diff`, ready to edit. | `SetComposerText` |
+| `/draft` | An error shows how to use the command. | `ShowError` |
 
-`run()` gets the argument text and a read-only `CommandSnapshot`. It returns
-**effects**: descriptions of what the UI should do, in order. Don't draw,
-perform I/O, or keep mutable state in the command. Read agent settings from
-`snapshot.agent` when present. During a turn the worker owns the agent and
-that field is empty. Only opt into `availableDuringTurn()` if the action is
-safe then, as `/quit` is; opting in does not make agent settings available.
+Both effects already exist, so the UI needs no change. These cover most
+commands:
 
-## 2. Implement and register the command
+| To do this | Return | Used by |
+|---|---|---|
+| Show some text | `ShowNotice` or `ShowError` | `/status` |
+| Fill in the composer | `SetComposerText` | `/draft` in this guide |
+| Let the user choose one value from a list | `OpenPicker` | `/effort` |
+| Change a setting of the agent | `UpdateApi` | `/effort high` |
 
-Put this function beside `effortCommand()` in the anonymous namespace of
-[`builtin-commands.cpp`](../../builtin-commands.cpp). The shared `BuiltinCommand`
-adapter turns the returned effect into the list expected by the registry.
-The public `SlashCommand` interface still supports multiple effects.
+The others, such as `ResetConversation`, are listed under
+[effects](../concepts/terminal-ui.md#effects). If none fits, see
+[a new kind of effect](#a-new-kind-of-effect).
+
+## 2. Write the function
+
+Add it to [`builtin-commands.cpp`](../../builtin-commands.cpp), next to the
+other `…Command()` functions:
 
 ```cpp
 CommandEffect draftCommand(const std::string_view arguments, const CommandSnapshot& /*snapshot*/) {
@@ -46,45 +63,178 @@ CommandEffect draftCommand(const std::string_view arguments, const CommandSnapsh
 }
 ```
 
-The registry splits at the first whitespace after the name and trims the
-remaining text. It does not split that text into words or interpret quotes.
-An empty `argumentHint()` makes the registry reject **any** arguments; a
-nonempty hint allows arguments but doesn't require or validate them. That's
-why `/draft` checks for empty input itself. The effect owns a `std::string`
-because the argument view need not survive dispatch.
+Every command function has these two parameters:
 
-Add one entry to `commands` in the same file. Leave `during_turn` at its
-default (`false`) unless the command is safe while the worker is running:
+- `arguments` is the text after the name, without the spaces around it. For
+  `/draft review the diff` it is `review the diff`. It is not split into
+  words, and quotes have no special meaning.
+- `snapshot` is a copy of what a command may know about the session. `/draft`
+  does not need it. See [reading the agent's state](#reading-the-agents-state).
+
+The effect gets its own `std::string`, because `arguments` only points into
+the submitted line, which may be gone when the UI uses the effect.
+
+## 3. Register the command
+
+Add one entry to `commands`, further down in the same file:
 
 ```cpp
-{.name = "draft", .description = "Put text in the composer without sending it", .hint = "<text>", .run = draftCommand},
+{.name = "draft",
+ .description = "Put text in the composer without sending it",
+ .hint = "<text>",
+ .run = draftCommand},
 ```
 
-Use a unique, nonempty name made of `a`–`z`, `0`–`9` and `-`, without the
-leading slash. The built-in table rejects invalid and duplicate names at compile time. Registration
-also adds the command to the completion menu, in list order. Tab on `/dr`
-completes `/draft ` so the user can type the argument; Enter on the same
-menu entry runs `/draft` with no argument.
+| Field | Default | Meaning |
+|---|---|---|
+| `.name` | required | What the user types after `/`. Only `a`–`z`, `0`–`9` and `-`. The build fails if it is empty, invalid or already taken. |
+| `.description` | required | One line for the menu. |
+| `.hint` | required | The arguments, shown after the name. By convention `<text>` is required and `[text]` is optional. With `{}` the command takes no arguments, and any that are typed are refused before your function runs. |
+| `.run` | required | The function. |
+| `.during_turn` | `false` | Whether the command may run [during a turn](#commands-that-run-during-a-turn). |
 
-No change to `ui.cpp` is needed. Its `runCommand()` clears the composer
-*before* applying the effects, so the draft replaces the submitted line and
-survives the redraw. A submitted line that doesn't name a registered command
-(such as `/etc/hosts is fine`) still goes through the normal message path.
+A hint only allows arguments. It does not check that there are any, which is
+why `draftCommand()` tests for empty text itself.
 
-## Reuse the picker: `/effort` and `/model`
+Run `make`, start `build/microcodex` and type `/dr`. The command is in the
+menu, in the order of the table:
 
-If the user needs to **choose one value**, the picker is already implemented.
-Give the command two forms: `/effort high` applies a value; `/effort` helps
-the user construct that same command. The completion menu chooses a command;
-the picker it opens chooses an argument.
+```text
+› /dr
 
-Here is the no-argument branch of `effortCommand()`:
+› /draft <text>   Put text in the composer without sending it
+  gpt-6.3-astra medium  ·  0% context  ·  ↑ / ↓ select   tab complete   enter run
+```
+
+Tab completes the name and adds a space, so you can type the text. Enter in
+the menu runs `/draft` without any, which shows the error:
+
+```text
+✗ Usage: /draft <text>
+```
+
+## 4. Add a test
+
+[`tests/slash-commands-ui.rb`](../../tests/slash-commands-ui.rb) runs the
+real UI in a pseudoterminal and types into it. Two helpers do most of the
+work:
+
+- `type.call("…")` sends keys. `\r` is Enter and `\x1b[B` is Down.
+- `wait_for_text.call("…")` waits until the text is in the terminal's output,
+  and fails after 5 seconds.
+
+The UI only sends the cells that changed. If a part of your text was already
+in the same place on the screen, the output never holds it in one piece and
+the wait fails. Wait for text that is new, or send Ctrl-L (`\x0c`) first, which
+draws every cell again.
+
+What the model receives is checked on the other side, in the
+`slash-commands` scenario of
+[`tests/mock-server.rb`](../../tests/mock-server.rb). It already expects the
+message `third` right after `/new`. For `/draft`, type that message in two
+parts. In the driver, replace this line:
+
+```ruby
+type.call("third\r")
+```
+
+with these:
+
+```ruby
+type.call("/draft\r")       # Refused: the text is missing.
+wait_for_text.call("Usage: /draft <text>")
+type.call("/draft thi\r")   # Leaves "thi" in the composer.
+type.call("rd\r")           # Completes and sends "third".
+```
+
+Run the file on its own:
+
+```text
+$ sh tests/run.sh tests/011-slash-commands.sh
+…
+ok 010 - T11.10: a background command's end starts a turn, /ps stops one, and leaving stops the rest
+10 tests, 0 failures
+```
+
+The first case, T11.1, runs this driver. It passes only if the whole path
+works: `/draft` alone sends nothing, `/draft thi` leaves its text in the
+composer with the cursor at the end, and the next message is exactly `third`.
+
+## 5. Check and document
+
+Run the same checks as CI:
+
+```shell
+make WERROR=1
+make test
+make lint
+make format-check
+```
+
+Then add each form of the command to the
+[slash commands reference](../reference/cli.md#slash-commands), with what it
+does and whether it is refused during a turn.
+
+## Going further
+
+`/draft` is the simplest kind of command: it only looks at its arguments and
+returns an effect the UI already knows. Each built-in command below shows how
+to handle one way a command can differ from it.
+
+### Reading the agent's state
+
+`snapshot.agent` holds the model, the effort, the context size and the list
+of models. It is empty while a turn runs, because the agent then belongs to
+another thread, so check it first. `/status` does:
+
+```cpp
+if (!snapshot.agent) return ShowError{"The agent status is not available"};
+const CodexApiStatus& agent = *snapshot.agent;
+```
+
+`snapshot.background` lists the running background commands and is always
+filled in.
+
+### Changing the agent
+
+Return `UpdateApi` with a function that makes the change. The UI calls it and
+shows the text it returns, as a notice or as an error. `/effort high` does
+this, after checking the value:
+
+```cpp
+auto valid = validateReasoningEffort(arguments, "/effort");
+if (!valid) return ShowError{valid.error()};
+return UpdateApi{[level = std::string(arguments)](CodexApi& api) -> std::expected<std::string, std::string> {
+    TRY_VOID(api.setReasoningEffort(level));
+    return "Reasoning effort set to " + level;
+}};
+```
+
+The function runs after `effortCommand()` has returned, so it must own what it
+uses. That is why it copies the argument into `level`.
+
+### Letting the user choose a value
+
+Give the command two forms: `/effort high` sets a value, and `/effort` alone
+opens a picker that helps the user write the first form:
+
+```text
+  Reasoning effort
+  none
+  minimal
+  low
+› medium       current
+  high
+  …
+```
+
+Return `OpenPicker` when there are no arguments:
 
 ```cpp
 if (arguments.empty()) {
     const std::string_view current = snapshot.agent ? snapshot.agent->reasoning_effort : std::string_view{};
-    microcodex::OpenPicker picker{.title = "Reasoning effort"};
-    for (const std::string_view level : microcodex::reasoningEffortValues()) {
+    OpenPicker picker{.title = "Reasoning effort"};
+    for (const std::string_view level : reasoningEffortValues()) {
         if (level == current) picker.selected = picker.options.size();
         picker.options.push_back({
             .label = std::string(level),
@@ -96,103 +246,56 @@ if (arguments.empty()) {
 }
 ```
 
-`label` and `description` are for display. `command` is the **full line to
-run on Enter**, not a callback. `selected` is a zero-based index: setting it
-before appending the current level highlights that row. For a dynamic list,
-follow `modelCommand()`: it takes the choices from `snapshot.agent->models`
-and returns `ShowError` if status or the catalog is unavailable. An empty
-`OpenPicker` is ignored by the UI, so it won't tell the user what's wrong.
+`.label` and `.description` are what the row shows. `.command` is the line
+that Enter runs, exactly as if the user had typed it. Choosing **high** runs
+`/effort high`, so the value is checked and applied in one place and the
+picker needs no code of its own. `.selected` is the row to start on.
 
-Once the picker opens, the command's job is done until the user chooses:
+An `OpenPicker` without options does nothing, so return a message when the
+list can be empty. `/ps` shows `No background command is running`.
 
-1. In [`ui.cpp`](../../ui.cpp), `Session::apply(OpenPicker&)` stores the picker in
-   `picker_`. `overlayLines()` reads it to draw the rows.
-2. `handlePickerKey()` moves the selection with Up/Down. Esc or Ctrl-C
-   closes the picker without applying anything. Enter takes the selected
-   line, closes the picker, and passes the line to `runCommand()` with a
-   fresh snapshot.
-3. Choosing **high** now follows the exact path of typing `/effort high`.
-   `effortCommand()` checks `validateReasoningEffort()` and returns `ShowError`
-   on failure. On success it returns `UpdateApi` with a function that captures
-   `level = std::string(arguments)` by value and calls
-   `CodexApi::setReasoningEffort(level)`. The UI refuses that effect during
-   a turn; otherwise it runs the function and shows the returned success text
-   as a notice or the error text as an error.
+To test a picker, follow the `/effort` lines in the driver: open it, move
+with `\x1b[B`, press Enter, and check the next request in the mock server.
+Also test that closing the picker with Ctrl-C (`\x03`) changes nothing.
 
-For a new picker command, supply the title, rows and command lines; keep
-validation and the action in the argument-taking branch. That gives typed
-input and picker selection the same behavior without a command-specific
-key handler, renderer or API call in the picker.
+### Commands that run during a turn
 
-## When the picker is not enough
+Set `.during_turn = true`, as `/ps` and `/quit` do. Otherwise the command is
+refused with `'/draft' is not available while a turn is running`. Only do so
+if the command makes sense then: `snapshot.agent` is empty, and the UI refuses
+`UpdateApi` until the turn ends.
 
-Suppose a proposed `/tags` command needs Space to toggle **several** rows
-and Enter to apply them together. `OpenPicker` commits a single row on
-Enter. This is a new interaction, not a reason for `ui.cpp` to check whether
-the command name is `tags`. Use the existing picker as a map for the change:
+### A new kind of effect
 
-1. **Describe what to open.** In `slash-command.h`, define a data type such
-   as `OpenChecklist` holding a title, choices and initial selections. Add it
-   to the `CommandEffect` variant. Have `/tags` return that effect. Keep
-   termbox keys, drawing code and live UI state out of the command.
-2. **Give the UI ownership.** In `ui.cpp`, add members to `Session` for the
-   active checklist, focused row and checked rows. Add a
-   `Session::apply(OpenChecklist&)` that initializes them; the build fails
-   without one. Decide
-   how to handle an empty list and an out-of-range initial selection before
-   any key handler indexes it. Only one modal should own input at a time.
-3. **Draw from state.** Extend `overlayLines()` to return `StyledLine` rows
-   for focus and check marks. Let `render()` place them in the available
-   space and update `footerLine()` so the advertised keys match
-   the interaction. Key handlers change state; they
-   don't draw directly.
-4. **Route keys and commit once.** In `handleKey()`, give the active modal
-   first chance at keys, before the completion menu or composer. Follow
-   `handlePickerKey()` for cancel, quit, redraw and scrolling. Space should
-   change only the pending selection; Esc should discard it. On Enter,
-   build the typed form (for example `/tags docs tests`), close the modal,
-   then call `runCommand()`. The command still owns validation and the final
-   effect. As in the picker, report an unrecognized selection as an error;
-   don't submit it as a model prompt.
+Add an effect when the UI has to do something it cannot do yet. Do not make
+`ui.cpp` check for a command's name.
 
-`OpenChecklist` and `/tags` are design examples, not existing types or
-commands. For the state and rendering rules behind these steps, see
-[State, events and a reducer](../concepts/terminal-ui.md#state-events-and-a-reducer).
+1. In [`slash-command.h`](../../slash-command.h), define a struct with the
+   data the UI needs, and add it to the `CommandEffect` variant.
+2. In [`ui.cpp`](../../ui.cpp), add a `Session::apply()` for the struct. The
+   build fails until you do. `apply(const StopBackgroundCommand&)` is a short
+   one to copy.
+3. If it needs the agent to be idle, start with `refuseWhileActive()`. If it
+   is slow, run it on the worker thread, as `CompactConversation` does.
 
-## Test through the composer
+### A new kind of dialog
 
-Start with a [working build](../../CONTRIBUTING.md#development-setup) and
-Ruby. [`tests/slash-commands-ui.rb`](../../tests/slash-commands-ui.rb) drives
-the real interactive executable through a pseudoterminal. The `slash-commands`
-scenario in [`tests/mock-server.rb`](../../tests/mock-server.rb) checks what
-the *next request* contains. This tests the effect of a key sequence without
-depending on terminal colors or escape sequences in the output.
+A picker chooses one row. Suppose a `/tags` command should let the user tick
+several rows with Space and apply them with Enter. That is a new effect, such
+as `OpenChecklist`, that also needs its own keys and drawing. Follow
+`picker_` through `ui.cpp` and handle the new dialog in the same places:
 
-For `/draft`, replace the driver's `type.call("third\r")` immediately after
-`/new` with these two lines:
+| Place in `Session` | What to add |
+|---|---|
+| Members | The open dialog, as a `std::optional` like `picker_`: its rows, the selected row and the ticks. |
+| `apply()` | Open it. Handle an empty list and a selected row that is out of range here, before any key can use them. |
+| `handleKey()` | Send it every key while it is open, except the ones that quit, redraw or scroll. |
+| A key handler, like `handlePickerKey()` | Change the selected row and the ticks. Esc closes the dialog without applying anything. Enter closes it and calls `runCommand()` with the full line, such as `/tags docs tests`. |
+| `overlayLines()` | Return the rows to draw. |
+| `footerLine()` | Show the keys that work in the dialog. |
+| `reportEndedCommand()` | Do nothing while the dialog is open. Otherwise a background command that ends would start a turn under it. |
 
-```ruby
-type.call("/draft thi\r")
-type.call("rd\r")
-```
-
-Keep the mock's existing assertion: the first message in the new conversation
-must be exactly `third`. Sending `/draft thi` to the model, submitting `thi`
-prematurely, or putting the cursor at the start would all fail that check.
-Run the focused test from the repository root:
-
-```sh
-sh tests/run.sh tests/011-slash-commands.sh
-```
-
-For a picker, use the driver's `/effort` sequence as a template: Enter opens
-it on the current value, Down then Enter chooses `high`, and the mock checks
-`reasoning.effort` on the next request. Also test direct entry, a rejected
-argument, and cancellation: move off the current row, cancel, then verify the
-next request still uses the original setting. For a custom modal, exercise
-its distinctive behavior too (for a checklist, toggle two rows and confirm
-both, then reopen and cancel an edit).
-
-When shipping a command, add its forms, effects and availability during a
-turn to the [slash commands reference](../reference/cli.md#slash-commands)
-and run the [contributor checks](../../CONTRIBUTING.md#making-changes).
+As with a picker, the command itself still checks the values and returns the
+effect that applies them. Key handlers only change state, and `render()` draws
+it; see
+[state, events and a reducer](../concepts/terminal-ui.md#state-events-and-a-reducer).
