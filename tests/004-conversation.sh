@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck disable=SC2154 # run.sh sets tests_run before sourcing this file.
 
 conversation_home=$TEST_WORKDIR/conversation-home
 write_test_credentials "$conversation_home" || exit 1
