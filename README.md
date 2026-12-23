@@ -123,6 +123,25 @@ The executable is written to `build/microcodex`. Run the test suite with `make t
 
 `make` links the system's C and C++ libraries. The Linux release executables come from `make static` instead: one static file on musl and LLVM's libc++, which loads no shared library and so keeps a session's memory around 1 MiB. It needs [zig](https://ziglang.org) 0.14.1 for its bundled clang (`make static ZIG=/path/to/zig` when `zig` is not on `PATH`) and writes `build/static/microcodex`; `make test-static` tests it.
 
+### Compact build
+
+Run `make packed` to build `build/packed/microcodex`. The usual release
+executable stays in place. The build verifies the original bytes and checks
+that both programs print the same help before replacing the compact copy.
+
+- On Linux x86-64 and ARM64, install Zig 0.14.1 and [UPX 5.3.1](https://github.com/upx/upx/releases/tag/v5.3.1).
+  Set `UPX_BIN=/path/to/upx` if needed. The standalone executable decompresses
+  in memory on every launch, including sub-agent launches. This trades a few
+  milliseconds and higher peak memory for a smaller file.
+- On Apple Silicon, build on an APFS volume that supports compression. macOS
+  decompresses blocks on demand. The signed executable keeps its logical
+  size. An ordinary byte copy can lose the disk savings.
+
+Run `make test-packed` for the application suite and `make footprint PACKED=1`
+for size and peak memory. Add `FOOTPRINT_BASE=origin/main` to compare against
+the base release under the same growth limits. Linux compression exceeds
+the current memory growth limit, so release packaging remains unchanged.
+
 ## Known bugs and issues
 
 - [View all issues](https://github.com/paoloanzn/microcodex/issues)

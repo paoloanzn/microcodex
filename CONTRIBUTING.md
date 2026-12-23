@@ -41,7 +41,7 @@ The executable is written to `build/microcodex`.
    make lint               # run .clang-tidy with warnings as errors (clang-tidy 19 or newer)
    make test-static        # build the Linux release executable with zig 0.14.1 and test it
    make footprint FOOTPRINT_BASE=origin/main  # size and memory budgets of the release executable, and growth over main
-   shellcheck install.sh launcher.sh tests/*.sh
+   shellcheck install.sh launcher.sh pack.sh tests/*.sh
    ```
 
    Run `make clean` before `make WERROR=1` so every source is compiled again. Different clang-format versions can format the same code differently, so if `make format` disagrees with CI, use version 18: `make format CLANG_FORMAT=clang-format-18`. `make lint` also writes `build/compile_commands.json`, which clangd reads (see `.clangd`).
