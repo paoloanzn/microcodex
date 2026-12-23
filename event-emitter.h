@@ -29,6 +29,7 @@ enum class CodexEventType : std::uint8_t {
     Notice,
     Status,
     Draft,
+    Copy,
 };
 
 // Events are intentionally plain data so a UI can copy them into
@@ -39,10 +40,10 @@ enum class CodexEventType : std::uint8_t {
 // UserMessage has no turn_id when its message starts the next turn. For
 // Conversation, which replaces everything shown before it, text is the ID. A
 // Status is a Notice that only matters until the next one, and a Draft is a
-// message for the user to edit. call_id and
-// tool_name are populated only for tool events. succeeded is meaningful
-// only for ToolFinished. A successful edit also carries compact display
-// data so the UI does not have to parse the model-facing tool output.
+// message for the user to edit. The text of a Copy goes to the clipboard.
+// call_id and tool_name are populated only for tool events. succeeded is
+// meaningful only for ToolFinished. A successful edit also carries compact
+// display data so the UI does not have to parse the model-facing tool output.
 struct CodexEvent {
     CodexEventType type;
     std::string turn_id;

@@ -49,6 +49,7 @@ constexpr EventNames eventNames(const CodexEventType type) {
         case CodexEventType::Notice:
         case CodexEventType::Status: return {.event = "notice", .text_key = "message"};
         case CodexEventType::Draft: return {.event = "draft", .text_key = "text"};
+        case CodexEventType::Copy: return {.event = "copy", .text_key = "text"};
         case CodexEventType::Error: break;
     }
     return {.event = "error", .text_key = "message"};

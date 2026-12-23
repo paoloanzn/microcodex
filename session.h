@@ -119,6 +119,7 @@ private:
     void apply(const CompactConversation& /*compact*/) { start(Work::Compaction); }
     void apply(const RewindConversation& rewind);
     void apply(const ResumeConversation& resume);
+    void apply(const CopyAnswer& copy);
     void apply(const StopBackgroundCommand& stop);
     void apply(OpenPicker& picker) { view_.openPicker(std::move(picker)); }
     void apply(UpdateApi& update);
