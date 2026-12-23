@@ -184,12 +184,18 @@ PACK_INPUT := build/static/microcodex
 # after unpacking a separate copy and checking every byte.
 UPX_BIN ?= upx
 UPX_FLAGS ?= -9 --no-lzma
+# UPX 5.3.1's ARM64 filter 0x52 crashes T13.20 during C++ exception
+# handling, even when offline unpacking is byte-exact. Both NRV and LZMA
+# need this, including when a caller selects the codec via UPX_FLAGS.
+ifneq ($(filter aarch64 arm64,$(shell uname -m)),)
+UPX_ARCH_FLAGS := --no-filter
+endif
 packed: static
 	@mkdir -p build/packed
 	@set -e; \
 		work=$$(mktemp -d build/packed/tmp.XXXXXX); \
 		trap 'rm -rf "$$work"' EXIT; \
-		"$(UPX_BIN)" $(UPX_FLAGS) -o "$$work/microcodex" build/static/microcodex; \
+		"$(UPX_BIN)" $(UPX_FLAGS) $(UPX_ARCH_FLAGS) -o "$$work/microcodex" build/static/microcodex; \
 		"$(UPX_BIN)" -qqq -d -o "$$work/original" "$$work/microcodex"; \
 		cmp build/static/microcodex "$$work/original"; \
 		mv "$$work/microcodex" build/packed/microcodex
@@ -279,6 +285,7 @@ test-packed:
 
 bench-packed: packed build/peak-rss
 	@ruby tests/startup.rb $(PACK_INPUT) build/packed/microcodex
+	@ruby tests/startup-network.rb $(PACK_INPUT) build/packed/microcodex
 	@sh tests/footprint.sh --packed
 
 # The executable releases ship: the static one on Linux, the default on macOS.

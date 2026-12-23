@@ -65,4 +65,8 @@ jobs:
         run: make test-packed
       - name: Compare denser Linux encoding
         if: runner.os == 'Linux'
-        run: make bench-packed UPX_FLAGS='--best --lzma' | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        run: |
+          set -euo pipefail
+          make bench-packed UPX_FLAGS='--best --lzma' | tee -a "$GITHUB_STEP_SUMMARY"
+          make test-packed UPX_FLAGS='--best --lzma'
