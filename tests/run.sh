@@ -8,7 +8,7 @@ TEST_DIR=$script_dir
 # MICROCODEX_TEST_STATIC=1 (`make test-static`) tests the static release build.
 if [ "${MICROCODEX_TEST_PACKED:-0}" = 1 ]; then
     # Include the static-only cases in the packed suite too.
-    export MICROCODEX_TEST_STATIC=1
+    if [ "$(uname -s)" = Linux ]; then export MICROCODEX_TEST_STATIC=1; fi
     APP=$ROOT_DIR/build/packed/microcodex
     build_goal=packed
 elif [ "${MICROCODEX_TEST_STATIC:-0}" = 1 ]; then

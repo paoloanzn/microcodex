@@ -64,7 +64,11 @@ goal=footprint
 # Linux releases ship the static executable, macOS releases the default build.
 if [ "$packed" -eq 1 ]; then
     [ -z "$base" ] || usage
-    base_binary=$repo/build/static/microcodex
+    if [ "$(uname -s)" = Darwin ]; then
+        base_binary=$repo/build/microcodex
+    else
+        base_binary=$repo/build/static/microcodex
+    fi
     binary=$repo/build/packed/microcodex
     goal=bench-packed
 elif [ "$(uname -s)" = Darwin ]; then
@@ -116,8 +120,13 @@ measure_peak_rss() {
         # maps whole blocks: the same executable can differ by 128 KiB between
         # the linker, cp and cat. So every run measures a copy that was written
         # one page at a time.
-        dd if="$measured_binary" of="$dir/microcodex" bs=4k 2>/dev/null &&
-            chmod +x "$dir/microcodex" || return 1
+        # A byte copy would discard APFS compression on the measured file.
+        if [ "$packed" -eq 1 ] && [ "$(uname -s)" = Darwin ]; then
+            ln -s "$measured_binary" "$dir/microcodex" || return 1
+        else
+            dd if="$measured_binary" of="$dir/microcodex" bs=4k 2>/dev/null &&
+                chmod +x "$dir/microcodex" || return 1
+        fi
 
         ruby "$mock_server" "$scenario" "$dir/port" "$dir" </dev/null >"$dir/mock.out" 2>"$dir/mock.err" &
         mock_pid=$!
@@ -250,6 +259,12 @@ check "Executable (stripped)" kib "$max_binary_bytes" \
     "$([ -n "$base_binary" ] && wc -c <"$base_binary" | tr -d ' ')" \
     "$(wc -c <"$binary" | tr -d ' ')"
 
+if [ "$packed" -eq 1 ] && [ "$(uname -s)" = Darwin ]; then
+    # st_blocks is in 512-byte units. The logical file size above is unchanged.
+    check "Allocated on disk" kib "$max_binary_bytes" \
+        "$(($(stat -f %b "$base_binary") * 512))" "$(($(stat -f %b "$binary") * 512))"
+fi
+
 while IFS='|' read -r scenario prompt; do
     printf 'Measuring %s...\n' "$scenario" >&2
     current=$(measure_peak_rss "$binary" "$repo/tests/mock-server.rb" "$scenario" "$prompt") || exit 1
@@ -286,7 +301,7 @@ fi
 
 columns="Base | This build"
 if [ "$packed" -eq 1 ]; then
-    columns="Static | Packed"
+    columns="Original | Packed"
     verdict="$verdict This experiment reports growth and enforces absolute limits only."
 fi
 

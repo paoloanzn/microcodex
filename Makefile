@@ -162,6 +162,23 @@ all: $(TARGET) $(COMPILE_DB)
 static:
 	@$(MAKE) --no-print-directory STATIC=1 build/static/microcodex
 
+# macOS compresses file blocks on demand, leaving the signed Mach-O intact.
+ifeq ($(UNAME_S),Darwin)
+PACK_INPUT := $(TARGET)
+packed: $(TARGET)
+	@mkdir -p build/packed
+	@set -e; \
+		work=$$(mktemp -d build/packed/tmp.XXXXXX); \
+		trap 'rm -rf "$$work"' EXIT; \
+		ditto --hfsCompression "$<" "$$work/microcodex"; \
+		cmp "$<" "$$work/microcodex"; \
+		codesign --verify "$$work/microcodex"; \
+		if [ "$$(stat -f %b "$$work/microcodex")" -ge "$$(stat -f %b "$<")" ]; then \
+			echo "No blocks saved. Use an APFS volume with compression support." >&2; exit 1; \
+		fi; \
+		mv "$$work/microcodex" build/packed/microcodex
+else
+PACK_INPUT := build/static/microcodex
 # Experimental Linux build. Repack on each request so changing UPX_FLAGS
 # takes effect even if the static executable is up to date. Publish only
 # after unpacking a separate copy and checking every byte.
@@ -176,6 +193,7 @@ packed: static
 		"$(UPX_BIN)" -qqq -d -o "$$work/original" "$$work/microcodex"; \
 		cmp build/static/microcodex "$$work/original"; \
 		mv "$$work/microcodex" build/packed/microcodex
+endif
 
 $(UNSTRIPPED_TARGET): $(OBJECTS)
 	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
@@ -260,7 +278,7 @@ test-packed:
 	@MICROCODEX_TEST_PACKED=1 sh tests/run.sh
 
 bench-packed: packed build/peak-rss
-	@ruby tests/startup.rb build/static/microcodex build/packed/microcodex
+	@ruby tests/startup.rb $(PACK_INPUT) build/packed/microcodex
 	@sh tests/footprint.sh --packed
 
 # The executable releases ship: the static one on Linux, the default on macOS.
