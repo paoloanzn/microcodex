@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -30,8 +31,9 @@ public:
     SessionView(SessionView&&) = delete;
     SessionView& operator=(SessionView&&) = delete;
 
-    // An event of the running turn, called on the thread that runs it. All
-    // other calls come from the thread that owns the session.
+    // An event of the running turn, called on the thread that runs it, or a
+    // PullRequest, which has a thread of its own. All other calls come from the
+    // thread that owns the session.
     virtual void turnEvent(const CodexEvent& event) = 0;
 
     virtual void show(const CodexEvent& event) = 0;
@@ -98,6 +100,7 @@ private:
     void show(CodexEventType type, std::string text);
     std::expected<void, std::string> showSavedItem(const std::string& turn_id, const std::string& item);
     void reopen();
+    void checkPullRequest(const std::stop_token& stop);
 
     // The worker thread.
     void handleTurnEvent(const CodexEvent& event);
@@ -150,7 +153,12 @@ private:
     bool busy_ = false;
     bool quit_ = false;
     std::atomic<bool> done_ = false;
-    // Destroyed first: it uses the members above.
+    // The check of the pull request that runs, and when the next one is due.
+    std::atomic<bool> checking_ = false;
+    std::chrono::steady_clock::time_point next_check_;
+    std::string pull_request_;
+    // Destroyed first: they use the members above.
+    std::jthread checker_;
     std::jthread worker_;
 };
 

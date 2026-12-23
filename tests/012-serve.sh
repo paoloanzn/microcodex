@@ -361,3 +361,20 @@ expect_process "T12.9: a turn that changed files or had commands fail ends with 
 {"event":"turn_completed","turn":"ID","text":"Nothing to do"}
 STDOUT
 STDERR
+
+# The stand-in for gh prints the file that the turn edits.
+pull_request_project=$TEST_WORKDIR/pull-request-project
+mkdir -p "$pull_request_project" && git init -q "$pull_request_project" || exit 1
+printf 'PR #7 line two\n' > "$pull_request_project/edit-target.txt" || exit 1
+# shellcheck disable=SC2034 # run.sh runs each case from case_cwd.
+case_cwd=$pull_request_project
+log=$TEST_WORKDIR/serve-pull-request.log
+expect_process "T12.10: serve reports the branch's pull request, and checks it again after a turn" 0 \
+    run_with_mock tool-edit env CODEX_HOME="$serve_home" PATH="$TEST_BIN_DIR:$PATH" \
+        TEST_PULL_REQUEST_FILE=edit-target.txt sh -c "($serve_session) | grep pull_request" serve-session "$log" \
+        "$log pull_request" '{"op":"send","text":"Edit the requested file"}' "$log request.*changed" \
+        <<'STDOUT' 3<<'STDERR'
+{"event":"pull_request","text":"PR #7 line two"}
+{"event":"pull_request","text":"PR #7 line two changed"}
+STDOUT
+STDERR

@@ -50,8 +50,9 @@ std::expected<BashCommandResult, std::string> runHookCommand(const std::string& 
 // SIGTERM handling, and variable (NAME=VALUE) added to its environment. A
 // stop sends SIGINT to the whole group, then SIGKILL three seconds later:
 // long enough for a program that first stops its own commands, such as a
-// MicroCodex sub-agent.
+// MicroCodex sub-agent. It is killed after timeout_seconds, unless that is 0.
 std::expected<BashCommandResult, std::string> runProgram(const std::vector<std::string>& arguments,
-                                                         std::string variable, std::stop_token stop_token);
+                                                         std::string variable, std::stop_token stop_token,
+                                                         std::size_t timeout_seconds = 0);
 
 }  // namespace microcodex

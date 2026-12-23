@@ -163,6 +163,7 @@ Every event has its name under `event`. Empty fields are left out.
 | `notice`, `error` | `message` | Text for the user, such as the output of `/status`. The news that a [background command](built-in-tools.md#background-commands) ended is a `notice` too, and so is a turn's [receipt](#receipts), which comes after the turn's last event. |
 | `draft` | `text` | Put this text in the input field: `/rewind` and `/fork` give back the message to edit. |
 | `copy` | `text` | Put this text on the clipboard: the answer that `/copy` found. |
+| `pull_request` | `text` | The current branch's [pull request](#pull-request-status), such as `PR #7 ✓ approved`, or no `text` when there is none any more. Printed when it changes, at any time. |
 | `picker` | `title`, `selected`, `options`: `label`, `description`, `command` | Let the user choose an option, then send its `command` as a `command`. `selected` is the index to start on. To cancel, send nothing. |
 | `questions` | `questions`: `question`, `header`, `multi_select`, `options`: `label`, `description` | The model [asked these](built-in-tools.md#ask_user_question). Reply with `answer`, or ignore them and `send` a message. |
 
@@ -417,6 +418,31 @@ get it. It is not saved with the conversation.
 - **New tokens:** the output, and the input that was not in the server's prompt
   cache, over all requests of the turn. The tokens of sub-agents are not
   included.
+
+### Pull request status
+
+When the current branch has a pull request on GitHub, the footer shows its
+number and state, and `serve` prints a `pull_request` event. This needs
+[GitHub's CLI](https://cli.github.com), `gh`, installed and logged in. Without
+it, outside a git repository, or when it fails or takes longer than 30 seconds,
+nothing is shown, and no error either. Without `gh` or a repository it is not
+tried again in that session; after a failure it is.
+
+The first of these that applies is shown:
+
+| State | Color | Meaning |
+|---|---|---|
+| `merged`, `closed` | gray | |
+| `✗ checks failed` | red | A check failed, timed out, was cancelled or needs an action. |
+| `✗ changes requested` | red | |
+| `• checks running` | yellow | A check has not finished. |
+| `draft` | gray | |
+| `✓ approved` | green | |
+| `open` | gray | It has no checks. |
+| `✓ checks passed` | green | |
+
+MicroCodex runs `gh pr view` at the start, after each turn and every minute.
+One-shot prompts and sub-agents do not.
 
 ### Workspace snapshots
 

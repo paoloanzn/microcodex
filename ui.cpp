@@ -83,6 +83,7 @@ constexpr uintattr_t question_foreground = 117;
 constexpr uintattr_t faint_foreground = 240;
 constexpr uintattr_t success_foreground = 10;
 constexpr uintattr_t error_foreground = 9;
+constexpr uintattr_t pending_foreground = 11;
 constexpr uintattr_t added_background = 22;
 constexpr uintattr_t removed_background = 52;
 
@@ -928,6 +929,7 @@ private:
 
     // What the footer shows.
     std::string status_ = "Ready";
+    std::string pull_request_;
     Session::Status agent_;
 
     std::chrono::steady_clock::time_point turn_started_at_;
@@ -1016,6 +1018,7 @@ void TerminalUi::show(const CodexEvent& event) {
             copyToClipboard(event.text);
             status_ = "Copied to clipboard";
             break;
+        case CodexEventType::PullRequest: pull_request_ = event.text; break;
 
         case CodexEventType::Error:
             transcript_.finishAnswers(event.turn_id);
@@ -1117,6 +1120,14 @@ StyledLine TerminalUi::footerLine(const bool menu_open) const {
 
     StyledLine line;
     appendSpan(line, text, muted_foreground);
+    if (!pull_request_.empty()) {
+        uintattr_t color = muted_foreground;
+        if (pull_request_.contains("✓")) color = success_foreground;
+        if (pull_request_.contains("✗")) color = error_foreground;
+        if (pull_request_.contains("•")) color = pending_foreground;
+        appendSpan(line, pull_request_, color);
+        appendSpan(line, "  ·  ", muted_foreground);
+    }
     appendSpan(line, keys, muted_foreground | TB_DIM);
     return line;
 }
