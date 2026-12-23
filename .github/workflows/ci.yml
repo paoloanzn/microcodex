@@ -416,6 +416,43 @@ jobs:
           if grep -q 'n/a' build/packed/footprint.md; then exit 1; fi
           cat build/packed/footprint.md >> "$GITHUB_STEP_SUMMARY"
 
+      # Only use a disposable hosted runner and an image built from this checkout.
+      - name: Verify demand paging on Linux
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq squashfs-tools
+          make paged
+          image=build/paged/microcodex.squashfs
+          root=build/paged/root
+          mkdir -p "$root"
+          device=$(sudo losetup --find --show --read-only --direct-io=on "$image")
+          cleanup() {
+            if mountpoint -q "$root"; then sudo umount "$root"; fi
+            sudo losetup --detach "$device"
+          }
+          trap cleanup EXIT
+          test "$(sudo losetup -nO DIO "$device")" = 1
+          sudo blockdev --setra 0 "$device"
+          sudo mount -t squashfs -o ro,nosuid,nodev "$device" "$root"
+          # Observe a cold mount before any byte comparison or full suite.
+          pages() { sudo fincore --bytes --noheadings -o RES "$root/microcodex" | tr -d ' '; }
+          test "$(pages)" -eq 0
+          "$root/microcodex" --help >/dev/null
+          help=$(pages)
+          sh tests/footprint.sh --paged --base HEAD --report build/paged/footprint.md
+          session=$(pages)
+          size=$(stat -c %s "$root/microcodex")
+          echo "Resident bytes after help $help, after sessions $session, full file $size" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$help" -gt 0
+          test "$help" -lt "$size"
+          test "$session" -lt "$size"
+          cat build/paged/footprint.md >> "$GITHUB_STEP_SUMMARY"
+          if grep -q 'n/a' build/paged/footprint.md; then exit 1; fi
+          cmp build/static/microcodex "$root/microcodex"
+          MICROCODEX_TEST_PAGED=1 sh tests/run.sh
+
       - name: Package release artifact
         env:
           TARGET: ${{ matrix.target }}

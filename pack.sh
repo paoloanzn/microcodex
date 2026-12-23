@@ -3,13 +3,48 @@
 # make packed from the source directory. Never modify the release input.
 set -eu
 
-mkdir -p build/packed
-work=$(mktemp -d build/packed/stage.XXXXXX)
+case ${1:-} in
+    '') directory=build/packed ;;
+    --paged) directory=build/paged ;;
+    *) echo "usage: sh pack.sh [--paged]" >&2; exit 2 ;;
+esac
+mkdir -p "$directory"
+work=$(mktemp -d "$directory/stage.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 output=$work/microcodex
 platform=$(uname -s)
 arch=$(uname -m)
+
+if [ "${1:-}" = --paged ]; then
+    # SquashFS decodes independent blocks. Keep them one page long and
+    # leave the small inode table uncompressed (4 KiB XZ dictionary).
+    case "$platform:$arch" in
+        Linux:x86_64) set -- -Xbcj x86 ;;
+        Linux:aarch64) set -- ;;
+        *) echo "Unsupported image target: $platform $arch" >&2; exit 1 ;;
+    esac
+    if [ "$(getconf PAGESIZE)" != 4096 ]; then
+        echo "The paged image requires 4 KiB kernel pages" >&2
+        exit 1
+    fi
+    input=build/static/microcodex
+    image=$work/microcodex.squashfs
+    unset SOURCE_DATE_EPOCH
+    mksquashfs "$input" "$image" -noappend -noI -comp xz "$@" -b 4096 -all-root \
+        -root-mode 0555 -action 'chmod(0555)@type(f)' -no-xattrs -mkfs-time 0 -all-time 0 -quiet -no-progress
+    # Stream verification through cmp without extracting a second executable.
+    unsquashfs -cat "$image" microcodex | cmp "$input" -
+    before=$(wc -c < "$input")
+    after=$(wc -c < "$image")
+    if [ "$after" -le 0 ] || [ "$after" -ge "$before" ]; then
+        echo "Image saved no space on $platform $arch" >&2
+        exit 1
+    fi
+    mv "$image" "$directory/microcodex.squashfs"
+    printf '%s/microcodex.squashfs: %d bytes saved (%s %s)\n' "$directory" "$((before - after))" "$platform" "$arch"
+    exit 0
+fi
 
 case "$platform:$arch" in
     Linux:x86_64 | Linux:aarch64)

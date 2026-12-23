@@ -6,7 +6,13 @@ script_dir=$(CDPATH='' cd "$(dirname "$0")" && pwd) || exit 1
 ROOT_DIR=$(CDPATH='' cd "$script_dir/.." && pwd) || exit 1
 TEST_DIR=$script_dir
 # MICROCODEX_TEST_STATIC=1 (`make test-static`) tests the static release build.
-if [ "${MICROCODEX_TEST_PACKED:-0}" = 1 ]; then
+if [ "${MICROCODEX_TEST_PAGED:-0}" = 1 ]; then
+    # The caller mounts the image before testing. Never rebuild a live mount.
+    APP=$ROOT_DIR/build/paged/root/microcodex
+    [ -x "$APP" ] && [ "$(stat -f -c %T "$APP")" = squashfs ] || exit 1
+    export MICROCODEX_TEST_STATIC=1
+    build_goal=
+elif [ "${MICROCODEX_TEST_PACKED:-0}" = 1 ]; then
     APP=$ROOT_DIR/build/packed/microcodex
     build_goal=packed
     # Keep the allocation failure test for the packed Linux static runtime.
@@ -33,7 +39,7 @@ fi
 child_dir=${MICROCODEX_TEST_CHILD_DIR:-}
 started_at=$(date +%s)
 
-if [ -z "$child_dir" ]; then
+if [ -z "$child_dir" ] && [ -n "$build_goal" ]; then
     printf '%s\n' "building microcodex"
     (cd "$ROOT_DIR" && make "$build_goal") || exit 1
 fi

@@ -5,7 +5,7 @@
 # --base it also builds another commit and fails when a number grows more than
 # the allowed percentage over it.
 #
-# Usage: sh tests/footprint.sh [--packed] [--base REV] [--report FILE]
+# Usage: sh tests/footprint.sh [--packed | --paged] [--base REV] [--report FILE]
 #
 # `make footprint` builds the release executable (on Linux `make static`, in
 # build/static; on macOS the default build) and build/peak-rss and runs this
@@ -29,16 +29,18 @@ tool-finish-order|Run a slow and a fast command'
 runs=3
 
 usage() {
-    printf 'usage: sh tests/footprint.sh [--packed] [--base REV] [--report FILE]\n' >&2
+    printf 'usage: sh tests/footprint.sh [--packed | --paged] [--base REV] [--report FILE]\n' >&2
     exit 2
 }
 
 packed=0
+paged=0
 base=
 report_file=
 while [ "$#" -gt 0 ]; do
     case $1 in
         --packed) packed=1; shift ;;
+        --paged) paged=1; shift ;;
         --base)
             [ "$#" -ge 2 ] || usage
             base=$2
@@ -55,7 +57,14 @@ done
 
 repo=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 # Linux releases ship the static executable, macOS releases the default build.
-if [ "$packed" -eq 1 ]; then
+if [ "$paged" -eq 1 ]; then
+    [ "$packed" -eq 0 ] || usage
+    binary=$repo/build/paged/root/microcodex
+    if [ ! -x "$binary" ] || [ "$(stat -f -c %T "$binary")" != squashfs ]; then
+        echo "Mount the paged image at build/paged/root first" >&2
+        exit 1
+    fi
+elif [ "$packed" -eq 1 ]; then
     binary=$repo/build/packed/microcodex
 elif [ "$(uname -s)" = Darwin ]; then
     binary=$repo/build/microcodex
@@ -105,8 +114,9 @@ measure_peak_rss() {
         # maps whole blocks: the same executable can differ by 128 KiB between
         # the linker, cp and cat. So every run measures a copy that was written
         # one page at a time.
-        # A byte copy would discard APFS compression on macOS.
-        if [ "$packed" -eq 1 ] && [ "$(uname -s)" = Darwin ]; then
+        # A byte copy discards APFS compression or extracts the entire image.
+        if { [ "$paged" -eq 1 ] && [ "$measured_binary" = "$binary" ]; } ||
+            { [ "$packed" -eq 1 ] && [ "$(uname -s)" = Darwin ]; }; then
             ln -s "$measured_binary" "$dir/microcodex" || return 1
         else
             dd if="$measured_binary" of="$dir/microcodex" bs=4k 2>/dev/null &&
@@ -241,7 +251,10 @@ check "Executable (stripped)" kib "$max_binary_bytes" \
     "$([ -n "$base_binary" ] && wc -c <"$base_binary" | tr -d ' ')" \
     "$(wc -c <"$binary" | tr -d ' ')"
 
-# Keep the logical size check above even when APFS saves disk space.
+# Always check the logical executable, even when the image is smaller.
+if [ "$paged" -eq 1 ]; then
+    check "SquashFS image" kib "$max_binary_bytes" "" "$(wc -c <"$repo/build/paged/microcodex.squashfs")"
+fi
 if [ "$packed" -eq 1 ] && [ "$(uname -s)" = Darwin ]; then
     check "Allocated on disk" kib "$max_binary_bytes" "" "$(( $(stat -f %b "$binary") * 512 ))"
 fi
@@ -272,6 +285,7 @@ if [ -n "$base" ]; then
 else
     compared="\`$head_commit\`"
 fi
+if [ "$paged" -eq 1 ]; then compared="Paged build of $compared"; fi
 if [ "$packed" -eq 1 ]; then compared="Packed build of $compared"; fi
 if [ "$failed" -eq 0 ]; then
     verdict="Within budget."

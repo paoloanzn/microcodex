@@ -252,6 +252,11 @@ endif
 packed: $(RELEASE_GOAL)
 	@ZIG="$(ZIG)" sh pack.sh
 
+# A mounted Linux image uses the kernel's ordinary executable loader.
+# Building never mounts a filesystem or needs elevated privileges.
+paged: static
+	@sh pack.sh --paged
+
 test-packed:
 	+@MICROCODEX_TEST_PACKED=1 sh tests/run.sh
 
@@ -279,4 +284,4 @@ FORCE:
 
 -include $(DEPENDENCIES)
 
-.PHONY: all static packed clean test test-static test-packed footprint lint format format-check FORCE
+.PHONY: all static packed paged clean test test-static test-packed footprint lint format format-check FORCE
