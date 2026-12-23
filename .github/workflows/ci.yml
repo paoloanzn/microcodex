@@ -427,20 +427,28 @@ jobs:
           image=build/paged/microcodex.squashfs
           root=build/paged/root
           mkdir -p "$root"
-          device=$(sudo losetup --find --show --read-only --direct-io=on "$image")
+          # Flush only the freshly built archive and release its build-time cache.
+          sync -d "$image"
+          dd if="$image" iflag=nocache count=0 status=none
+          device=$(sudo losetup --find --show --read-only --sector-size 4096 --direct-io=on "$image")
           cleanup() {
             if mountpoint -q "$root"; then sudo umount "$root"; fi
             sudo losetup --detach "$device"
           }
           trap cleanup EXIT
-          test "$(sudo losetup -nO DIO "$device")" = 1
+          sudo losetup --list --output NAME,DIO,LOG-SEC,RO "$device"
+          test "$(cat "/sys/block/${device##*/}/loop/dio")" -eq 1
           sudo blockdev --setra 0 "$device"
+          test "$(sudo blockdev --getra "$device")" -eq 0
           sudo mount -t squashfs -o ro,nosuid,nodev "$device" "$root"
           # Observe a cold mount before any byte comparison or full suite.
           pages() { sudo fincore --bytes --noheadings -o RES "$root/microcodex" | tr -d ' '; }
-          test "$(pages)" -eq 0
+          initial=$(pages)
+          echo "Cold mount resident bytes: $initial"
+          test "$initial" -eq 0
           "$root/microcodex" --help >/dev/null
           help=$(pages)
+          echo "Help resident bytes: $help"
           sh tests/footprint.sh --paged --base HEAD --report build/paged/footprint.md
           session=$(pages)
           size=$(stat -c %s "$root/microcodex")
