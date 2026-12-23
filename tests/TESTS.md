@@ -370,8 +370,8 @@ executable loaded from disk.
 | ARM64 | Tool calls | 1,440 | 1,476 | 1,192 |
 
 The direct-read prompt estimate was 26.9% below the x86-64 control and
-23.7% below the ARM64 control. The buffered estimates were within 3% of
-their respective controls across these workloads.
+23.7% below the ARM64 control. The largest increase with buffered reads
+was 2.5% for ARM64 tool calls.
 
 The default prompt left 67 compressed file pages cached on x86-64 and 71
 on ARM64 with buffered random reads. Direct I/O left zero on both. In a
