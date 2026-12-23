@@ -204,6 +204,10 @@ it with `git write-tree` and keeps the tree alive with a reference under
 `refs/microcodex/`. The tree ID goes into the turn record when the turn is
 saved. A failed snapshot never fails the turn: the turn is saved without one.
 
+`workspaceChanges()` stages the files the same way when the turn has ended, and
+compares them with the snapshot through `git diff-index --shortstat` for the
+turn's [receipt](../reference/cli.md#receipts).
+
 `restoreWorkspaceSnapshot()` writes the current files as a tree the same way,
 then runs `git read-tree -m -u CURRENT SNAPSHOT` on the temporary index. Like
 a branch switch, this rewrites, creates and deletes only the files that

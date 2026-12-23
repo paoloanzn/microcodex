@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <expected>
+#include <initializer_list>
 #include <mutex>
 #include <optional>
 #include <stop_token>
@@ -93,9 +94,13 @@ std::expected<void, std::string> handleResponseCompleted(const std::string_view 
         state.response.text = state.fallback_text;
         emitTextDelta(state, state.fallback_text);
     }
-    if (const auto input_tokens = json::valueAt(*response, {"usage", "input_tokens"})) {
-        state.response.input_tokens = json::unsignedInteger<std::size_t>(*input_tokens).value_or(0);
-    }
+    const auto tokens = [&response](const std::initializer_list<std::string_view> path) {
+        return json::unsignedInteger<std::size_t>(json::valueAt(*response, path).value_or("")).value_or(0);
+    };
+    state.response.input_tokens = tokens({"usage", "input_tokens"});
+    state.response.new_tokens =
+        state.response.input_tokens + tokens({"usage", "output_tokens"}) -
+        std::min(state.response.input_tokens, tokens({"usage", "input_tokens_details", "cached_tokens"}));
     state.response.unfinished = json::valueAt(*response, {"end_turn"}) == "false";
     state.completed = true;
     return {};
@@ -293,6 +298,7 @@ std::expected<void, std::string> CodexApi::performRequest(const std::string& req
         received = {.response = std::move(state.response),
                     .output_items = std::move(state.output_items),
                     .turn_state = std::move(state.turn_state)};
+        turn_record_.new_tokens += received.response.new_tokens;
         if (completed) return {};
         if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
         return std::unexpected(std::move(completed.error().message));

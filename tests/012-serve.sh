@@ -335,3 +335,28 @@ expect_process "T12.8: serve shows a resumed conversation as the events its turn
 {"event":"turn_completed","turn":"ID"}
 STDOUT
 STDERR
+
+# In a git repository, which snapshots need. The tool events are left out: the
+# commands run at the same time and end in any order.
+receipt_project=$TEST_WORKDIR/receipt-project
+mkdir -p "$receipt_project" || exit 1
+(cd "$receipt_project" && git init -q && printf 'one\n' > edit-target.txt && printf 'mine\n' > untracked.txt) || exit 1
+case_cwd=$receipt_project
+log=$TEST_WORKDIR/serve-receipt.log
+expect_process "T12.9: a turn that changed files or had commands fail ends with a receipt, and another does not" 0 \
+    run_with_mock receipt env CODEX_HOME="$serve_home" PATH="$TEST_BIN_DIR:$PATH" MICROCODEX_WORKSPACE_SNAPSHOTS=1 \
+        sh -c "($serve_session) | grep -v tool_" serve-session "$log" \
+        '{"op":"send","text":"Change files"}' "$log new.tokens" \
+        '{"op":"send","text":"Change nothing"}' "$log completed.*Nothing" <<'STDOUT' 3<<'STDERR'
+{"event":"conversation","id":"ID"}
+{"event":"user_message","text":"Change files"}
+{"event":"turn_started","turn":"ID"}
+{"event":"text_delta","turn":"ID","text":"All good"}
+{"event":"turn_completed","turn":"ID","text":"All good"}
+{"event":"notice","turn":"ID","message":"2 files changed, 2 insertions(+) · 2 commands failed · 2k new tokens"}
+{"event":"user_message","text":"Change nothing"}
+{"event":"turn_started","turn":"ID"}
+{"event":"text_delta","turn":"ID","text":"Nothing to do"}
+{"event":"turn_completed","turn":"ID","text":"Nothing to do"}
+STDOUT
+STDERR

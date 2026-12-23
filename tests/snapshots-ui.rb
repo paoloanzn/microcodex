@@ -51,6 +51,8 @@ PTY.spawn(app) do |reader, writer, pid|
   # Turn 1 changes notes.txt through the edit tool.
   type.call("Change the notes\r")
   wait_for_text.call("Notes changed")
+  wait_for_text.call("1 file changed, 1 insertion(+), 1 deletion(-)")
+  wait_for_text.call("20 new tokens")
   wait_for_notes.call("changed\n")
 
   # The rewind picker opens on turn 1; the files picker opens on "Chat and

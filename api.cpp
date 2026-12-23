@@ -436,6 +436,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
     const std::stop_token& stop = *begun;
     const RunningTurnGuard running_turn(turn_mutex_, turn_running_, active_turn_stop_);
     const std::string turn_id = makeUuid();
+    turn_record_ = {};
 
     if (hooks_.configured()) {
         auto error = hooks_.checkSubmission(hookTurn(turn_id, stop), session_source_, message);
@@ -466,9 +467,10 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
     emitEvent(CodexEventType::TurnStarted, turn_id, {});
     // The files as they are before the turn, so /rewind and /fork can bring
     // them back. A failed snapshot only leaves the turn without one.
-    const std::string snapshot = config_.workspace_snapshots && conversation_file_
-                                     ? captureWorkspaceSnapshot(concat({session_id_, "/", turn_id}), stop)
-                                     : std::string{};
+    const std::string& snapshot = turn_record_.snapshot;
+    if (config_.workspace_snapshots && conversation_file_) {
+        turn_record_.snapshot = captureWorkspaceSnapshot(concat({session_id_, "/", turn_id}), stop);
+    }
 
     compacted = compactContext(stop, turn_start, false);
     if (!compacted) return roll_back(std::move(compacted.error()));

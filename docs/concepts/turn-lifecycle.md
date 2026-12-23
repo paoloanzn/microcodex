@@ -155,7 +155,7 @@ blank line ends the event. `handleEvent()` then acts on the event type:
 |---|---|
 | `response.output_text.delta` | Appends the delta to the answer text and emits `TextDelta`. |
 | `response.output_item.done` | Stores the item's JSON exactly as received. A `function_call` item is also parsed into a `CodexToolCall`. |
-| `response.completed` | Reads `usage.input_tokens` and `end_turn`, and marks the stream complete. If no deltas arrived, the text of the final message items is emitted as one `TextDelta`. |
+| `response.completed` | Reads the token counts in `usage` and `end_turn`, and marks the stream complete. If no deltas arrived, the text of the final message items is emitted as one `TextDelta`. |
 | `response.failed`, `response.incomplete`, `error` | Ends the round with the error message from the event. |
 | anything else | Ignored. |
 
@@ -183,6 +183,9 @@ so far is still useful to the model.
 | **Completed** | A reply with no function calls, unless it says `"end_turn": false`. | Keeps the turn. | Turn appended. | `TurnCompleted` |
 | **Interrupted** | `interrupt()`; `response.incomplete` with reason `max_output_tokens`; more than 128 tool rounds; a transport failure; an HTTP 5xx or 429 response. | Keeps every complete item and any partial text, plus a `<turn_aborted>` marker. | Turn appended. | `TurnInterrupted` |
 | **Failed** | Anything else: another HTTP 4xx response, `response.failed`, an `error` event, more than 32 calls in one reply, a compaction or save failure. | Truncated back to `turn_start`. | No turn record. A compaction checkpoint written earlier in the turn stays. | `Error` |
+
+After any of these events, `Session::showReceipt()` adds a `Notice` with the
+turn's [receipt](../reference/cli.md#receipts) if there is something to report.
 
 In the interrupted and failed cases `sendUserMessage()` still returns the
 error, so a one-shot run exits with status 1.

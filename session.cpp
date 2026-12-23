@@ -13,6 +13,7 @@
 #include <exception>
 #include <expected>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -32,6 +33,7 @@
 #include "size-policy.h"
 #include "slash-command.h"
 #include "tool.h"
+#include "workspace-snapshot.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -167,6 +169,13 @@ void Session::handleTurnEvent(const CodexEvent& event) {
             if (event.tool_name == "ask_user_question") question_call_ = event;
             break;
         case CodexEventType::ToolFinished:
+            used_tools_ = true;
+            // A background command that has started has no exit code yet, and
+            // one that the user interrupted did not fail.
+            if (event.tool_name == "bash" && !event.text.ends_with(R"("exit_code":0})") &&
+                !event.text.starts_with(R"({"pid":)") && !event.text.ends_with(" interrupted")) {
+                ++failed_commands_;
+            }
             // A call that succeeded has valid questions in its arguments.
             if (event.succeeded && event.call_id == question_call_.call_id) {
                 asked_ = readUserQuestions(ToolArguments{question_call_.text}).value_or(asked_);
@@ -175,6 +184,30 @@ void Session::handleTurnEvent(const CodexEvent& event) {
         default: break;
     }
     view_.turnEvent(event);
+    if (event.type == CodexEventType::TurnCompleted || event.type == CodexEventType::TurnInterrupted ||
+        event.type == CodexEventType::Error) {
+        showReceipt(event.turn_id);
+    }
+}
+
+// Tells the user what the turn did, from what MicroCodex saw instead of what the
+// model says. The model does not get it. Shown only after a turn that changed
+// files or had a command fail.
+void Session::showReceipt(const std::string& turn_id) {
+    const std::size_t failed = std::exchange(failed_commands_, 0);
+    if (!std::exchange(used_tools_, false)) return;
+    const TurnRecord& turn = api_.turnRecord();
+    std::string text;
+    if (!turn.snapshot.empty()) text = workspaceChanges(turn.snapshot, stopping_);
+    if (!text.empty()) text.erase(0, 1);  // git starts the line with a space
+    const auto add = [&text](const std::size_t count, const std::string_view what) {
+        text += concat({text.empty() ? "" : " · ", std::to_string(count), what});
+    };
+    if (failed != 0) add(failed, failed == 1 ? " command failed" : " commands failed");
+    if (text.empty()) return;
+    const std::size_t tokens = turn.new_tokens;
+    if (tokens != 0) add(tokens < 1000 ? tokens : tokens / 1000, tokens < 1000 ? " new tokens" : "k new tokens");
+    view_.turnEvent({.type = CodexEventType::Notice, .turn_id = turn_id, .text = std::move(text)});
 }
 
 // All work owns the same thread, so commands are refused the same way during a
@@ -189,7 +222,8 @@ void Session::start(const Work work, std::string message) {
         done_ = true;
     };
     try {
-        worker_ = std::jthread([this, fail, message = std::move(message)] {
+        worker_ = std::jthread([this, fail, message = std::move(message)](std::stop_token stopping) {
+            stopping_ = std::move(stopping);
             try {
                 result_ = run(message);
                 done_ = true;
