@@ -5,7 +5,9 @@
 # --base it also builds another commit and fails when a number grows more than
 # the allowed percentage over it.
 #
-# Usage: sh tests/footprint.sh [--base REV] [--report FILE]
+# Usage: sh tests/footprint.sh [--base REV | --packed] [--report FILE]
+# --packed measures the packed executable against the absolute budgets and
+# shows the static input alongside it. Only --base checks revision growth.
 #
 # `make footprint` builds the release executable (on Linux `make static`, in
 # build/static; on macOS the default build) and build/peak-rss and runs this
@@ -29,14 +31,19 @@ tool-finish-order|Run a slow and a fast command'
 runs=3
 
 usage() {
-    printf 'usage: sh tests/footprint.sh [--base REV] [--report FILE]\n' >&2
+    printf 'usage: sh tests/footprint.sh [--base REV | --packed] [--report FILE]\n' >&2
     exit 2
 }
 
 base=
+packed=0
 report_file=
 while [ "$#" -gt 0 ]; do
     case $1 in
+        --packed)
+            packed=1
+            shift
+            ;;
         --base)
             [ "$#" -ge 2 ] || usage
             base=$2
@@ -52,16 +59,24 @@ while [ "$#" -gt 0 ]; do
 done
 
 repo=$(cd "$(dirname "$0")/.." && pwd) || exit 1
+base_binary=
+goal=footprint
 # Linux releases ship the static executable, macOS releases the default build.
-if [ "$(uname -s)" = Darwin ]; then
+if [ "$packed" -eq 1 ]; then
+    [ -z "$base" ] || usage
+    base_binary=$repo/build/static/microcodex
+    binary=$repo/build/packed/microcodex
+    goal=bench-packed
+elif [ "$(uname -s)" = Darwin ]; then
     binary=$repo/build/microcodex
 else
     binary=$repo/build/static/microcodex
 fi
 peak_rss=$repo/build/peak-rss
-for required in "$binary" "$peak_rss"; do
+for required in "$binary" "$peak_rss" "$base_binary"; do
+    [ -n "$required" ] || continue
     if [ ! -x "$required" ]; then
-        printf '%s is missing; run "make footprint"\n' "$required" >&2
+        printf '%s is missing; run "make %s"\n' "$required" "$goal" >&2
         exit 1
     fi
 done
@@ -208,8 +223,12 @@ check() {
                         if (change > -0.05 && change < 0.05) change = 0
                         printf "%+.1f%%", change }')
             if [ $((current * 100)) -gt $((base_value * (100 + max_growth_percent))) ]; then
-                result="❌ grew more than ${max_growth_percent}%"
-                failed=1
+                if [ "$packed" -eq 0 ]; then
+                    result="❌ grew more than ${max_growth_percent}%"
+                    failed=1
+                elif [ "$current" -le "$budget" ]; then
+                    result="⚠️ exceeds ${max_growth_percent}% release growth limit"
+                fi
             fi
             ;;
     esac
@@ -217,7 +236,6 @@ check() {
 "
 }
 
-base_binary=
 if [ -n "$base" ]; then
     base_commit=$(git -C "$repo" rev-parse --verify --quiet "$base^{commit}") || {
         printf 'unknown base revision: %s\n' "$base" >&2
@@ -236,7 +254,9 @@ while IFS='|' read -r scenario prompt; do
     printf 'Measuring %s...\n' "$scenario" >&2
     current=$(measure_peak_rss "$binary" "$repo/tests/mock-server.rb" "$scenario" "$prompt") || exit 1
     base_value=
-    if [ -n "$base_binary" ]; then
+    if [ "$packed" -eq 1 ]; then
+        base_value=$(measure_peak_rss "$base_binary" "$repo/tests/mock-server.rb" "$scenario" "$prompt") || exit 1
+    elif [ -n "$base_binary" ]; then
         # The base runs against its own mock server, which matches its requests.
         # A scenario it does not have yet is reported, not failed.
         if [ -f "$base_tree/tests/mock-server.rb" ] &&
@@ -264,12 +284,18 @@ else
     verdict="**Footprint check failed.** Shrink the change, or raise the budget and explain why in the pull request."
 fi
 
+columns="Base | This build"
+if [ "$packed" -eq 1 ]; then
+    columns="Static | Packed"
+    verdict="$verdict This experiment reports growth and enforces absolute limits only."
+fi
+
 report=$(cat <<EOF
 ## Footprint
 
 $compared on $(uname -sm). Peak RSS is the largest of $runs runs against the mock server.
 
-| Measure | Budget | Base | This build | Change | Result |
+| Measure | Budget | $columns | Change | Result |
 |---|---|---|---|---|---|
 $rows
 $verdict Budgets and the ${max_growth_percent}% growth limit are set at the top of \`tests/footprint.sh\`.

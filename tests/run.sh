@@ -6,7 +6,12 @@ script_dir=$(CDPATH='' cd "$(dirname "$0")" && pwd) || exit 1
 ROOT_DIR=$(CDPATH='' cd "$script_dir/.." && pwd) || exit 1
 TEST_DIR=$script_dir
 # MICROCODEX_TEST_STATIC=1 (`make test-static`) tests the static release build.
-if [ "${MICROCODEX_TEST_STATIC:-0}" = 1 ]; then
+if [ "${MICROCODEX_TEST_PACKED:-0}" = 1 ]; then
+    # Include the static-only cases in the packed suite too.
+    export MICROCODEX_TEST_STATIC=1
+    APP=$ROOT_DIR/build/packed/microcodex
+    build_goal=packed
+elif [ "${MICROCODEX_TEST_STATIC:-0}" = 1 ]; then
     APP=$ROOT_DIR/build/static/microcodex
     build_goal=static
 else

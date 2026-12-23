@@ -162,6 +162,21 @@ all: $(TARGET) $(COMPILE_DB)
 static:
 	@$(MAKE) --no-print-directory STATIC=1 build/static/microcodex
 
+# Experimental Linux build. Repack on each request so changing UPX_FLAGS
+# takes effect even if the static executable is up to date. Publish only
+# after unpacking a separate copy and checking every byte.
+UPX_BIN ?= upx
+UPX_FLAGS ?= -9 --no-lzma
+packed: static
+	@mkdir -p build/packed
+	@set -e; \
+		work=$$(mktemp -d build/packed/tmp.XXXXXX); \
+		trap 'rm -rf "$$work"' EXIT; \
+		"$(UPX_BIN)" $(UPX_FLAGS) -o "$$work/microcodex" build/static/microcodex; \
+		"$(UPX_BIN)" -qqq -d -o "$$work/original" "$$work/microcodex"; \
+		cmp build/static/microcodex "$$work/original"; \
+		mv "$$work/microcodex" build/packed/microcodex
+
 $(UNSTRIPPED_TARGET): $(OBJECTS)
 	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
@@ -241,6 +256,13 @@ test:
 test-static:
 	@MICROCODEX_TEST_STATIC=1 sh tests/run.sh
 
+test-packed:
+	@MICROCODEX_TEST_PACKED=1 sh tests/run.sh
+
+bench-packed: packed build/peak-rss
+	@ruby tests/startup.rb build/static/microcodex build/packed/microcodex
+	@sh tests/footprint.sh --packed
+
 # The executable releases ship: the static one on Linux, the default on macOS.
 ifeq ($(UNAME_S),Darwin)
 RELEASE_GOAL := $(TARGET)
@@ -266,4 +288,4 @@ FORCE:
 
 -include $(DEPENDENCIES)
 
-.PHONY: all static clean test test-static footprint lint format format-check FORCE
+.PHONY: all static packed clean test test-static test-packed bench-packed footprint lint format format-check FORCE
