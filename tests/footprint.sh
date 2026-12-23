@@ -5,7 +5,7 @@
 # --base it also builds another commit and fails when a number grows more than
 # the allowed percentage over it.
 #
-# Usage: sh tests/footprint.sh [--base REV] [--report FILE]
+# Usage: sh tests/footprint.sh [--packed] [--base REV] [--report FILE]
 #
 # `make footprint` builds the release executable (on Linux `make static`, in
 # build/static; on macOS the default build) and build/peak-rss and runs this
@@ -29,14 +29,16 @@ tool-finish-order|Run a slow and a fast command'
 runs=3
 
 usage() {
-    printf 'usage: sh tests/footprint.sh [--base REV] [--report FILE]\n' >&2
+    printf 'usage: sh tests/footprint.sh [--packed] [--base REV] [--report FILE]\n' >&2
     exit 2
 }
 
+packed=0
 base=
 report_file=
 while [ "$#" -gt 0 ]; do
     case $1 in
+        --packed) packed=1; shift ;;
         --base)
             [ "$#" -ge 2 ] || usage
             base=$2
@@ -53,7 +55,9 @@ done
 
 repo=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 # Linux releases ship the static executable, macOS releases the default build.
-if [ "$(uname -s)" = Darwin ]; then
+if [ "$packed" -eq 1 ]; then
+    binary=$repo/build/packed/microcodex
+elif [ "$(uname -s)" = Darwin ]; then
     binary=$repo/build/microcodex
 else
     binary=$repo/build/static/microcodex
@@ -101,8 +105,13 @@ measure_peak_rss() {
         # maps whole blocks: the same executable can differ by 128 KiB between
         # the linker, cp and cat. So every run measures a copy that was written
         # one page at a time.
-        dd if="$measured_binary" of="$dir/microcodex" bs=4k 2>/dev/null &&
-            chmod +x "$dir/microcodex" || return 1
+        # A byte copy would discard APFS compression on macOS.
+        if [ "$packed" -eq 1 ] && [ "$(uname -s)" = Darwin ]; then
+            ln -s "$measured_binary" "$dir/microcodex" || return 1
+        else
+            dd if="$measured_binary" of="$dir/microcodex" bs=4k 2>/dev/null &&
+                chmod +x "$dir/microcodex" || return 1
+        fi
 
         ruby "$mock_server" "$scenario" "$dir/port" "$dir" </dev/null >"$dir/mock.out" 2>"$dir/mock.err" &
         mock_pid=$!
@@ -232,6 +241,11 @@ check "Executable (stripped)" kib "$max_binary_bytes" \
     "$([ -n "$base_binary" ] && wc -c <"$base_binary" | tr -d ' ')" \
     "$(wc -c <"$binary" | tr -d ' ')"
 
+# Keep the logical size check above even when APFS saves disk space.
+if [ "$packed" -eq 1 ] && [ "$(uname -s)" = Darwin ]; then
+    check "Allocated on disk" kib "$max_binary_bytes" "" "$(( $(stat -f %b "$binary") * 512 ))"
+fi
+
 while IFS='|' read -r scenario prompt; do
     printf 'Measuring %s...\n' "$scenario" >&2
     current=$(measure_peak_rss "$binary" "$repo/tests/mock-server.rb" "$scenario" "$prompt") || exit 1
@@ -258,6 +272,7 @@ if [ -n "$base" ]; then
 else
     compared="\`$head_commit\`"
 fi
+if [ "$packed" -eq 1 ]; then compared="Packed build of $compared"; fi
 if [ "$failed" -eq 0 ]; then
     verdict="Within budget."
 else
