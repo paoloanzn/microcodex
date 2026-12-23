@@ -37,8 +37,16 @@ PTY.spawn(app) do |reader, writer, pid|
     sleep 0.1
   end
 
+  # Only changed cells are drawn, so a text arrives in pieces when a letter of it
+  # was already there. Ctrl-L draws every cell again except the blank ones, so
+  # cursor movements and spaces are left out of the comparison.
   wait_for_text = lambda do |text|
-    Timeout.timeout(5) { sleep 0.02 until mutex.synchronize { output.include?(text) } }
+    Timeout.timeout(5) do
+      until mutex.synchronize { output.gsub(/\e(\[[0-9;?]*[A-Za-z]|\(B)|[\x0f ]/, "") }.include?(text.delete(" "))
+        sleep 0.05
+        writer.write("\f")
+      end
+    end
   end
   # git restores a file by deleting and recreating it, so it can be missing
   # for a moment.
@@ -46,7 +54,7 @@ PTY.spawn(app) do |reader, writer, pid|
   wait_for_notes = lambda do |text|
     Timeout.timeout(5) { sleep 0.02 until read_notes.call == text }
   end
-  wait_for_text.call("\x1b[?2004h")
+  Timeout.timeout(5) { sleep 0.02 until mutex.synchronize { output.include?("\x1b[?2004h") } }
 
   # Turn 1 changes notes.txt through the edit tool.
   type.call("Change the notes\r")

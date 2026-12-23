@@ -341,6 +341,7 @@ STDERR
 receipt_project=$TEST_WORKDIR/receipt-project
 mkdir -p "$receipt_project" || exit 1
 (cd "$receipt_project" && git init -q && printf 'one\n' > edit-target.txt && printf 'mine\n' > untracked.txt) || exit 1
+# shellcheck disable=SC2034 # run.sh runs each case from case_cwd.
 case_cwd=$receipt_project
 log=$TEST_WORKDIR/serve-receipt.log
 expect_process "T12.9: a turn that changed files or had commands fail ends with a receipt, and another does not" 0 \
