@@ -162,45 +162,6 @@ all: $(TARGET) $(COMPILE_DB)
 static:
 	@$(MAKE) --no-print-directory STATIC=1 build/static/microcodex
 
-# macOS compresses file blocks on demand, leaving the signed Mach-O intact.
-ifeq ($(UNAME_S),Darwin)
-PACK_INPUT := $(TARGET)
-packed: $(TARGET)
-	@mkdir -p build/packed
-	@set -e; \
-		work=$$(mktemp -d build/packed/tmp.XXXXXX); \
-		trap 'rm -rf "$$work"' EXIT; \
-		ditto --hfsCompression "$<" "$$work/microcodex"; \
-		cmp "$<" "$$work/microcodex"; \
-		codesign --verify "$$work/microcodex"; \
-		if [ "$$(stat -f %b "$$work/microcodex")" -ge "$$(stat -f %b "$<")" ]; then \
-			echo "No blocks saved. Use an APFS volume with compression support." >&2; exit 1; \
-		fi; \
-		mv "$$work/microcodex" build/packed/microcodex
-else
-PACK_INPUT := build/static/microcodex
-# Experimental Linux build. Repack on each request so changing UPX_FLAGS
-# takes effect even if the static executable is up to date. Publish only
-# after unpacking a separate copy and checking every byte.
-UPX_BIN ?= upx
-UPX_FLAGS ?= -9 --no-lzma
-# UPX 5.3.1's ARM64 filter 0x52 crashes T13.20 during C++ exception
-# handling, even when offline unpacking is byte-exact. Both NRV and LZMA
-# need this, including when a caller selects the codec via UPX_FLAGS.
-ifneq ($(filter aarch64 arm64,$(shell uname -m)),)
-UPX_ARCH_FLAGS := --no-filter
-endif
-packed: static
-	@mkdir -p build/packed
-	@set -e; \
-		work=$$(mktemp -d build/packed/tmp.XXXXXX); \
-		trap 'rm -rf "$$work"' EXIT; \
-		"$(UPX_BIN)" $(UPX_FLAGS) $(UPX_ARCH_FLAGS) -o "$$work/microcodex" build/static/microcodex; \
-		"$(UPX_BIN)" -qqq -d -o "$$work/original" "$$work/microcodex"; \
-		cmp build/static/microcodex "$$work/original"; \
-		mv "$$work/microcodex" build/packed/microcodex
-endif
-
 $(UNSTRIPPED_TARGET): $(OBJECTS)
 	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
@@ -280,14 +241,6 @@ test:
 test-static:
 	@MICROCODEX_TEST_STATIC=1 sh tests/run.sh
 
-test-packed:
-	@MICROCODEX_TEST_PACKED=1 sh tests/run.sh
-
-bench-packed: packed build/peak-rss
-	@ruby tests/startup.rb $(PACK_INPUT) build/packed/microcodex
-	@ruby tests/startup-network.rb $(PACK_INPUT) build/packed/microcodex
-	@sh tests/footprint.sh --packed
-
 # The executable releases ship: the static one on Linux, the default on macOS.
 ifeq ($(UNAME_S),Darwin)
 RELEASE_GOAL := $(TARGET)
@@ -313,4 +266,4 @@ FORCE:
 
 -include $(DEPENDENCIES)
 
-.PHONY: all static packed clean test test-static test-packed bench-packed footprint lint format format-check FORCE
+.PHONY: all static clean test test-static footprint lint format format-check FORCE
