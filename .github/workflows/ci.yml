@@ -464,6 +464,26 @@ jobs:
           test "$session" -lt "$size"
           cat build/paged/footprint.md >> "$GITHUB_STEP_SUMMARY"
           if grep -q 'n/a' build/paged/footprint.md; then exit 1; fi
+          sudo fincore "$root/microcodex" "$image"
+          # Time direct launches without the updater, model traffic or tracing.
+          # Evict only the executable under test, never the host's caches.
+          python3 - build/static/microcodex build/packed/microcodex "$root/microcodex" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import os, statistics, subprocess, sys, time
+
+          def launch(path):
+              start = time.perf_counter_ns()
+              subprocess.run([path, "--help"], check=True, stdout=subprocess.DEVNULL)
+              return (time.perf_counter_ns() - start) / 1e6
+
+          for path in sys.argv[1:]:
+              with open(path, "rb") as binary:
+                  samples = []
+                  for _ in range(11):
+                      os.posix_fadvise(binary.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                      samples.append(launch(path))
+              warm = [launch(path) for _ in range(31)]
+              print(f"{path} median help launch (ms), after eviction request {statistics.median(samples):.3f}, warm {statistics.median(warm):.3f}")
+          PY
           cmp build/static/microcodex "$root/microcodex"
           MICROCODEX_TEST_PAGED=1 sh tests/run.sh
 
