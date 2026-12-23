@@ -422,7 +422,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get install -y -qq squashfs-tools
+          sudo apt-get install -y -qq squashfs-tools util-linux-extra
           make paged
           image=build/paged/microcodex.squashfs
           root=build/paged/root
@@ -430,12 +430,18 @@ jobs:
           # Flush only the freshly built archive and release its build-time cache.
           sync -d "$image"
           dd if="$image" iflag=nocache count=0 status=none
-          device=$(sudo losetup --find --show --read-only --sector-size 4096 --direct-io=on "$image")
+          device=$(sudo losetup --find --show --read-only --direct-io=on "$image")
           cleanup() {
             if mountpoint -q "$root"; then sudo umount "$root"; fi
             sudo losetup --detach "$device"
           }
           trap cleanup EXIT
+          # Prefer the backing device's sector size. A 4 KiB sector can
+          # add a second cache in SquashFS, but some disks require it for DIO.
+          if [ "$(cat "/sys/block/${device##*/}/loop/dio")" -ne 1 ]; then
+            sudo losetup --sector-size 4096 "$device"
+            sudo losetup --direct-io=on "$device"
+          fi
           sudo losetup --list --output NAME,DIO,LOG-SEC,RO "$device"
           test "$(cat "/sys/block/${device##*/}/loop/dio")" -eq 1
           sudo blockdev --setra 0 "$device"
