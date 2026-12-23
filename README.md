@@ -129,18 +129,29 @@ Run `make packed` to build `build/packed/microcodex`. The usual release
 executable stays in place. The build verifies the original bytes and checks
 that both programs print the same help before replacing the compact copy.
 
-- On Linux x86-64 and ARM64, install Zig 0.14.1 and [UPX 5.3.1](https://github.com/upx/upx/releases/tag/v5.3.1).
-  Set `UPX_BIN=/path/to/upx` if needed. The standalone executable decompresses
-  in memory on every launch, including sub-agent launches. This trades a few
-  milliseconds and higher peak memory for a smaller file.
+- On Linux x86-64 and ARM64, build with Zig 0.14.1, Zopfli and curl.
+  The first build downloads and verifies [libdeflate 1.27](https://github.com/ebiggers/libdeflate/releases/tag/v1.27)
+  and caches its source archive in `build/packed/`.
+  The build normalizes relative branch targets and compresses the executable
+  in independent 128 KiB blocks. The standalone launcher restores one block
+  at a time, then Linux loads the original executable on demand. Sub-agents
+  reuse it through `/proc/self/exe`.
 - On Apple Silicon, build on an APFS volume that supports compression. macOS
   decompresses blocks on demand. The signed executable keeps its logical
   size. An ordinary byte copy can lose the disk savings.
 
+The Linux launcher needs `/proc` and a writable, executable filesystem with
+`O_TMPFILE` support at `$TMPDIR` (default `/tmp`). Each independent launch
+uses temporary space equal to the uncompressed executable until the last
+process using it exits. Linux removes it automatically. Prefer disk-backed
+storage when RAM is tight. On tmpfs the entire temporary file consumes
+memory even when only some pages count toward process RSS. Tools that read
+the kernel process name may show an inode number instead of `microcodex`.
+
 Run `make test-packed` for the application suite and `make footprint PACKED=1`
 for size and peak memory. Add `FOOTPRINT_BASE=origin/main` to compare against
-the base release under the same growth limits. Linux compression exceeds
-the current memory growth limit, so release packaging remains unchanged.
+the base release under the same growth limits. Linux CI also compares the
+compact build with the ordinary release from the same commit.
 
 ## Known bugs and issues
 

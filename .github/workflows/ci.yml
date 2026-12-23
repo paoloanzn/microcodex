@@ -394,11 +394,11 @@ jobs:
           fi
           build/static/microcodex --help >/dev/null
 
-      - name: Install compact build dependencies
+      - name: Install Zopfli for the compact build
         if: inputs.ref == ''
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libdeflate-dev pkg-config zopfli
+          sudo apt-get install -y -qq zopfli
 
       - name: Verify the compact build
         if: inputs.ref == ''

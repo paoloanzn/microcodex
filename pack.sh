@@ -17,13 +17,25 @@ case "$platform:$arch" in
         # Build and undo the branch transform with the same code as the
         # launcher. Independent gzip members bound the decode workspace.
         export LC_ALL=C
-        include=$(pkg-config --variable=includedir libdeflate)
-        lib=$(pkg-config --variable=libdir libdeflate)
+        # Distro archives may depend on glibc (e.g. __read_chk on Ubuntu
+        # ARM64). Build the decoder with the same musl toolchain as the app.
+        package=libdeflate-1.27
+        source_tar=build/packed/$package.tar.gz
+        checksum=ba2050017be82bac2b18b0bb0e27f1991fc2365cbe5ad5582e05371c617ab1cb
+        if [ ! -f "$source_tar" ]; then
+            curl -fsSL --retry 3 "https://codeload.github.com/ebiggers/libdeflate/tar.gz/refs/tags/v1.27" \
+                -o "$work/source.tar.gz"
+            printf '%s  %s\n' "$checksum" "$work/source.tar.gz" | sha256sum -c --quiet
+            mv "$work/source.tar.gz" "$source_tar"
+        fi
+        printf '%s  %s\n' "$checksum" "$source_tar" | sha256sum -c --quiet
+        tar -xzf "$source_tar" -C "$work"
+        lib=$work/$package/lib
         block=131072
         before=$(wc -c < "$input")
         set -- "${ZIG:-zig}" cc -target "$arch-linux-musl" -mcpu=baseline -Os -static -s \
-            -Wall -Wextra -Werror -DBLOCK_SIZE="$block"
-        "$@" -DPACK_FILTER pack-linux.c -o "$work/filter"
+            -Wall -DBLOCK_SIZE="$block"
+        "$@" -Wextra -Werror -DPACK_FILTER pack-linux.c -o "$work/filter"
         "$work/filter" < "$input" > "$work/filtered"
         split -b "$block" "$work/filtered" "$work/block-"
         zopfli --i5 --gzip "$work"/block-*
@@ -33,9 +45,13 @@ case "$platform:$arch" in
         done
         cat "$work"/block-*.gz > "$work/archive.gz"
         archive=$(wc -c < "$work/archive.gz")
-        "$@" -idirafter "$include" \
+        "$@" -Wextra -Werror -I"$work/$package" \
             -DMEMBER_SIZES="$sizes" -DARCHIVE_SIZE="$archive" -DORIGINAL_SIZE="$before" \
-            pack-linux.c "$lib/libdeflate.a" -o "$work/launcher"
+            -c pack-linux.c -o "$work/launcher.o"
+        # Zig 0.14.1 cannot compile the AVX-512 CRC path on baseline x86.
+        "$@" -DLIBDEFLATE_ASSEMBLER_DOES_NOT_SUPPORT_VPCLMULQDQ "$work/launcher.o" \
+            "$lib/utils.c" "$lib/deflate_decompress.c" "$lib/gzip_decompress.c" "$lib/crc32.c" \
+            "$lib/x86/cpu_features.c" "$lib/arm/cpu_features.c" -o "$work/launcher"
         cat "$work/launcher" "$work/archive.gz" > "$output"
         chmod +x "$output"
         tail -c "$archive" "$output" > "$work/check.gz"
