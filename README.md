@@ -153,6 +153,21 @@ for size and peak memory. Add `FOOTPRINT_BASE=origin/main` to compare against
 the base release under the same growth limits. Linux CI also compares the
 compact build with the ordinary release from the same commit.
 
+### Demand-paged Linux image
+
+On a Linux host with 4 KiB pages, install `squashfs-tools` and Zig 0.14.1,
+then run `make paged`. It builds `build/paged/microcodex.squashfs`. The image
+contains the byte-identical static release in independent 4 KiB XZ blocks.
+Linux decompresses blocks on demand and shares cached pages across launches.
+There is no temporary executable or userspace decoder at runtime.
+
+The image needs a read-only mount. It suits machines where an administrator
+can set up the mount once and leave it in place. Direct I/O and disabling
+read-ahead on the dedicated loop device matter for memory use. Loading
+kernel modules or allocating a decoder per CPU can exceed the 5% growth
+limit. See [mount instructions and measurements](tests/TESTS.md#demand-paged-linux-image)
+before choosing this build.
+
 ## Known bugs and issues
 
 - [View all issues](https://github.com/paoloanzn/microcodex/issues)

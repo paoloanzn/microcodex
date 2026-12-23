@@ -121,3 +121,152 @@ mock server's scenarios, and `tests/peak-rss.c` measures the memory.
 temporary worktree and fails on too much growth over it. CI runs the check on
 every push and pull request; see
 [footprint budgets](../docs/development/ci-and-releases.md#footprint-budgets).
+
+## Demand-paged Linux image
+
+`make paged` builds an experimental read-only SquashFS image of the static
+Linux release. It uses a 4 KiB XZ block per executable page and an x86 branch
+filter on x86-64. The kernel can serve a page fault without decoding the rest
+of the file. The mounted executable is byte-identical to the release.
+
+Use a 4 KiB page kernel with loop, SquashFS and XZ support, a disk-backed
+filesystem supporting direct I/O, Zig 0.14.1, `squashfs-tools` and `fincore`
+(in `util-linux-extra` on Ubuntu 24.04). Only mount an image you built and
+trust. This test needs administrator privileges for loop setup, mounting and
+residency checks. MicroCodex itself runs as the current user. The test removes
+the mount on exit and leaves the host disk's read-ahead setting alone.
+
+```sh
+(
+    set -eu
+    image=build/paged/microcodex.squashfs
+    root=build/paged/root
+    if mountpoint -q "$root"; then
+        echo "Unmount $root before rebuilding" >&2
+        exit 1
+    fi
+    make paged build/peak-rss
+    mkdir -p "$root"
+    sync -d "$image"
+    dd if="$image" iflag=nocache count=0 status=none
+    device=$(sudo losetup --find --show --read-only --direct-io=on "$image")
+    cleanup() {
+        if mountpoint -q "$root"; then sudo umount "$root"; fi
+        sudo losetup --detach "$device"
+    }
+    trap cleanup EXIT
+    sudo losetup --list --output NAME,DIO,LOG-SEC,RO "$device"
+    test "$(cat "/sys/block/${device##*/}/loop/dio")" -eq 1
+    sudo blockdev --setra 0 "$device"
+    sudo mount -t squashfs -o ro,nosuid,nodev "$device" "$root"
+    sudo fincore "$root/microcodex"
+    "$root/microcodex" --help >/dev/null
+    sudo fincore "$root/microcodex"
+    sh tests/footprint.sh --paged --base HEAD
+    sudo fincore "$root/microcodex" "$image"
+    cmp build/static/microcodex "$root/microcodex"
+    MICROCODEX_TEST_PAGED=1 sh tests/run.sh
+)
+```
+
+For normal use, keep the mount in place and run `build/paged/root/microcodex`.
+Unmount before rebuilding or cleaning. On kernels built with
+`CONFIG_SQUASHFS_CHOICE_DECOMP_BY_MOUNT`, the
+[`threads=single` mount option](https://docs.kernel.org/filesystems/squashfs.html)
+limits decoder memory. The ARM64 test kernel lacked this option.
+
+A manual CI run checks that the executable starts cold and stays partially
+resident through help and the two footprint scenarios. Check residency
+before `cmp`, which deliberately reads every byte. Run `fincore` as the
+inode owner or root because Linux can mask residency for other users.
+These counts show pages still cached at the time of the check. They can miss
+evictions and include speculative reads. The footprint check retains the
+5% peak RSS limit and the logical size check. It reports image size separately.
+
+### Native Linux results
+
+[CI run 51313920145](https://github.com/paoloanzn/microcodex/actions/runs/51313920145)
+passed all 126 application tests on both mounted images. After help and both
+sessions, 97 of 188 executable pages were cached on x86-64 and 94 of 178
+on ARM64. Each backing image had one cached page. Compared with the static
+release, peak process RSS for the prompt changed by −27.2% and −27.8%
+respectively. The tool scenario changed by +1.0% and 0.0%.
+
+Median direct `--help` launch times in milliseconds include process creation.
+The image was already mounted. The updater, network and tracing were excluded.
+
+| Linux runner | Cache condition | Release | Standalone compact | Mounted image |
+| --- | --- | ---: | ---: | ---: |
+| x86-64 | After eviction request | 1.351 | 3.620 | 9.010 |
+| x86-64 | Warm | 0.179 | 3.116 | 0.170 |
+| ARM64 | After eviction request | 2.104 | 19.679 | 9.749 |
+| ARM64 | Warm | 0.336 | 3.085 | 0.324 |
+
+CI issued `POSIX_FADV_DONTNEED` on the executable before each of 11 launches
+and then timed 31 warm launches. Eviction is advisory. Filesystem metadata
+and disk caches can stay warm. These timings depend on runner storage.
+
+### Whole-system memory measurements
+
+These measurements compare the ordinary release with the mounted image
+built from the same source at `ea70ddb`. Each memory figure is the largest
+sampled increase over five fresh boots per workload and build. The loop
+and SquashFS modules were already loaded. The measurement includes setting up
+the loop device and mounting the image. Each run started with cold file caches.
+
+| Linux guest | Workload | Cached executable pages after exit | Release (KiB) | Image (KiB) | Change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| x86-64 | Help | 29 / 188 | 632 | 288 | −54.4% |
+| x86-64 | Default prompt | 93 / 188 | 1,096 | 792 | −27.7% |
+| x86-64 | Tool calls | 97 / 188 | 1,424 | 1,152 | −19.1% |
+| ARM64 | Help | 34 / 178 | 672 | 416 | −38.1% |
+| ARM64 | Default prompt | 93 / 178 | 1,064 | 852 | −19.9% |
+| ARM64 | Tool calls | 94 / 178 | 1,464 | 1,268 | −13.4% |
+
+The x86-64 image took 438,272 bytes, down from 768,400. The ARM64 image took
+434,176 bytes, down from 727,008. The standalone compact builds took 437,971
+and 450,313 bytes respectively. In the x86-64 default prompt test the
+standalone build reached 1,552 KiB because it populated a complete temporary
+file. Process RSS alone misses that cost.
+
+The estimates come from single-CPU guests running User-Mode Linux 6.12.113
+(x86-64, 256 MiB) and Linux 6.12.117 under QEMU (ARM64, 384 MiB). Each used an ext4
+disk, 512-byte logical sectors, direct loop I/O and zero loop read-ahead.
+A local fixture replayed the responses for `default-model` and
+`tool-finish-order`. An instrumented copy of `tests/peak-rss.c` sampled
+`/proc/vmstat` before and after setup and at traced system calls through
+exit. The change in the sum of `pgalloc_*` minus `pgfree`, multiplied by the
+page size, counts guest allocations across processes, file cache and kernel
+without adding mapped pages twice. This can miss brief peaks and include
+other guest activity. Use an isolated guest for this measurement. The CI
+RSS comparison alone cannot establish a whole-system limit.
+
+### When the 5% limit fails
+
+- **Read-ahead explains most of the savings.** The release used the normal
+  128 KiB disk read-ahead. With that setting in a separate SquashFS test,
+  the x86-64 prompt populated all 188 pages. With read-ahead disabled
+  even for the release disk in a separate guest, the plain prompt used only
+  720 KiB on both architectures. Relative to that tuned baseline the image
+  cost **10% more on x86-64 and 18.3% more on ARM64**. Leave shared disks
+  alone. The mount instructions tune only the private loop device.
+- **Loading modules costs memory.** Including first-time insertion of
+  `loop` and `squashfs` raised the default prompt from 1,092 to 1,672 KiB
+  on x86-64 and from 1,064 to 2,016 KiB on ARM64. Count this cost on
+  machines that need the modules exclusively for MicroCodex.
+- **CPU count and device sectors matter.** On a four-CPU ARM64 guest with a
+  decoder per CPU and 512-byte logical sectors, the prompt went from 1,192
+  to 1,220 KiB (+2.3%) and tool calls from 1,656 to 1,636 KiB (−1.2%).
+  With eight CPUs and the same sectors the prompt went from 1,552 to
+  1,688 KiB (+8.8%). Back on four CPUs, changing the loop sectors to 4 KiB
+  raised the prompt from 1,244 to 1,476 KiB (+18.6%)
+  and tool calls from 1,656 to 1,816 KiB (+9.7%). Linux 6.12 can
+  [cache compressed blocks](https://github.com/torvalds/linux/blob/v6.12/fs/squashfs/super.c#L332-L343)
+  when the device block equals the page size, even with direct loop I/O.
+  An empty file cache for the backing image alone does not rule this out.
+
+The choice of 4 KiB XZ blocks trades compression ratio for independent page
+reads. On x86-64, SquashFS with gzip and Zstandard used 458,752 and 446,464
+bytes respectively. [EROFS](https://www.usenix.org/conference/atc19/presentation/gao)
+with LZ4HC used 561,152 bytes and populated 100 pages for the default prompt.
+In the Btrfs compression trials, the same prompt populated all 188 pages.
