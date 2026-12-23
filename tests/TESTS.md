@@ -99,6 +99,10 @@ The production servers are unchanged by default. The runner sets
 processes that use fake credentials. Do not point them at an untrusted server
 while using real credentials: it receives the access or refresh token.
 
+`tests/014-fuzz.sh` tests the [session fuzzer](../docs/development/fuzzing.md)
+itself, with planted bugs that it must report. Random sessions are not part of
+the suite: run them with `make fuzz`.
+
 ## Writing a case
 
 Numbered test files are sourced by `tests/run.sh`. A case supplies expected

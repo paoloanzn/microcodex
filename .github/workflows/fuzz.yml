@@ -1,0 +1,63 @@
+# Runs random sessions against the default branch every night; see
+# docs/development/fuzzing.md. It is separate from CI because a new seed can
+# find an old bug, which must not block an unrelated pull request.
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "37 2 * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: First seed (defaults to the run ID)
+        required: false
+        type: string
+      seconds:
+        description: How long to run, in seconds
+        required: false
+        default: "1500"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+
+jobs:
+  sessions:
+    name: Random sessions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Fetch dependencies
+        run: git submodule update --init --recursive --depth 1 --jobs 4
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+
+      - name: Build
+        run: make --jobs "$(nproc)" all
+
+      - name: Run random sessions
+        env:
+          SEED: ${{ inputs.seed || github.run_id }}
+          SECONDS_TO_RUN: ${{ inputs.seconds || '1500' }}
+        run: ruby tests/fuzz.rb --seed "$SEED" --seconds "$SECONDS_TO_RUN"
+
+      - name: Upload the failures
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-failures
+          path: build/fuzz
+          if-no-files-found: ignore
+          retention-days: 30

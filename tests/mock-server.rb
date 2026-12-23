@@ -1183,6 +1183,9 @@ def send_response(socket, status, reason, content_type, body, headers = "")
   )
 end
 
+# tests/fuzz.rb loads this file for the helpers above and plays its own replies.
+return unless $PROGRAM_NAME == __FILE__
+
 abort "usage: mock-server.rb SCENARIO PORT_FILE REQUEST_DIR" unless ARGV.length == 3
 
 scenario, port_file, request_directory = ARGV
