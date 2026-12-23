@@ -46,6 +46,9 @@ PTY.spawn(app) do |reader, writer, pid|
   type.call("/compact\r")
   wait_for_text.call("There are no completed turns to compact")
 
+  type.call("/copy\r")
+  wait_for_text.call("There is no answer to copy")
+
   type.call("/st\r")          # Enter in the menu runs the selected /status.
   type.call("/eff\r")         # Opens the effort picker on the current "medium".
   type.call("\x1b[B\r")       # Down to "high", then choose it.
@@ -71,6 +74,8 @@ PTY.spawn(app) do |reader, writer, pid|
   sleep 0.5
   type.call("/status\r")
   wait_for_text.call("120,000 of 258,400 tokens (46.4%)")
+  type.call("/copy\r")
+  wait_for_text.call("\x1b]52;c;#{["Command test reply"].pack("m0")}\x07")
   type.call("/effort low\r")
   type.call("/model nope\r")  # Rejected: not in the models catalog.
   type.call("/mod\r")         # Opens the model picker on the current "gpt-6.3-astra".

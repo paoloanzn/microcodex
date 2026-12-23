@@ -62,6 +62,9 @@ struct ResumeConversation {
     std::string id;
 };
 
+// Put the last answer on the user's clipboard.
+struct CopyAnswer {};
+
 // Stop the background command that has this process ID.
 struct StopBackgroundCommand {
     pid_t pid;
@@ -94,7 +97,7 @@ struct UpdateApi {
 
 using CommandEffect =
     std::variant<ShowNotice, ShowError, ResetConversation, CompactConversation, RewindConversation, ResumeConversation,
-                 StopBackgroundCommand, Quit, OpenPicker, UpdateApi, SetComposerText>;
+                 StopBackgroundCommand, Quit, OpenPicker, UpdateApi, SetComposerText, CopyAnswer>;
 
 // The facts a command may read. The agent state belongs to the worker
 // thread during a turn, so `agent` is empty while one is running.

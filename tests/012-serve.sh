@@ -47,7 +47,7 @@ expect_process "T12.1: serve streams a tool turn as JSON lines and rejects bad c
         sh -c "$serve_session" serve-session "$log" \
         '{not json' '{"op":"bogus","id":"a"}' '{"op":"send","text":"Edit the requested file"}' \
         "$log turn_completed" <<'STDOUT' 3<<'STDERR'
-{"event":"commands","commands":[{"name":"model","description":"Choose the model for the next turns","arguments":"[name]","during_turn":false},{"name":"effort","description":"Choose how hard the model thinks","arguments":"[level]","during_turn":false},{"name":"compact","description":"Summarize the conversation context now","during_turn":false},{"name":"rewind","description":"Go back to an earlier message and edit it","arguments":"[turn] [files|chat]","during_turn":false},{"name":"fork","description":"Start a new conversation from an earlier message","arguments":"[turn] [files|chat]","during_turn":false},{"name":"resume","description":"Continue an earlier conversation of this directory","arguments":"[id]","during_turn":false},{"name":"new","description":"Start a new conversation","during_turn":false},{"name":"status","description":"Show the model, effort and context usage","during_turn":false},{"name":"ps","description":"List background commands and stop one","arguments":"[stop pid]","during_turn":true},{"name":"quit","description":"Exit MicroCodex","during_turn":true}]}
+{"event":"commands","commands":[{"name":"model","description":"Choose the model for the next turns","arguments":"[name]","during_turn":false},{"name":"effort","description":"Choose how hard the model thinks","arguments":"[level]","during_turn":false},{"name":"compact","description":"Summarize the conversation context now","during_turn":false},{"name":"rewind","description":"Go back to an earlier message and edit it","arguments":"[turn] [files|chat]","during_turn":false},{"name":"fork","description":"Start a new conversation from an earlier message","arguments":"[turn] [files|chat]","during_turn":false},{"name":"resume","description":"Continue an earlier conversation of this directory","arguments":"[id]","during_turn":false},{"name":"new","description":"Start a new conversation","during_turn":false},{"name":"copy","description":"Copy the last answer","during_turn":false},{"name":"status","description":"Show the model, effort and context usage","during_turn":false},{"name":"ps","description":"List background commands and stop one","arguments":"[stop pid]","during_turn":true},{"name":"quit","description":"Exit MicroCodex","during_turn":true}]}
 {"event":"conversation","id":"ID"}
 {"event":"error","message":"Invalid command: Expected a JSON string"}
 {"event":"error","id":"a","message":"Expected the op send with a text, command, answer or interrupt"}
@@ -204,6 +204,8 @@ run.call("/compact extra")
 fails.call
 run.call("/compact")
 fails.call
+run.call("/copy")
+fails.call
 run.call("/status")
 says.call
 pick.call("/effort", 1)
@@ -216,6 +218,8 @@ run.call("/new")
 fails.call
 send.call("send", text: "second")
 puts "#{ends.call[:context_percent]}% context"
+run.call("/copy")
+puts "copy: #{wait.call("copy")[:text]}"
 run.call("/effort low")
 says.call
 run.call("/model nope")
@@ -281,6 +285,7 @@ expect_process "T12.7: serve has the terminal UI's commands, pickers, questions 
         "$RUBY" -e "$serve_driver" "$mock_dir" <<'STDOUT' 3<<'STDERR'
 error: '/compact' takes no arguments
 error: Could not compact context: There are no completed turns to compact
+error: There is no answer to copy
 Model: gpt-6.3-astra
 Reasoning effort: medium
 Saved turns: 0
@@ -290,6 +295,7 @@ Reasoning effort set to high
 error: Unknown command '/etc/hosts is fine'
 error: '/new' is not available while a turn is running
 46% context
+copy: Command test reply
 Reasoning effort set to low
 error: /model: unsupported model 'nope' (expected one of: gpt-6.3-astra, gpt-6.2-sol, gpt-6.2-astra, gpt-6-sol, gpt-6-astra, gpt-6-luna, gpt-5.6-sol, test-model)
 Model: gpt-6.2-sol

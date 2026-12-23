@@ -403,6 +403,23 @@ void Session::apply(const ResumeConversation& resume) {
     }
 }
 
+// Copies the newest saved answer as the model wrote it, so it has neither the
+// screen's line breaks nor its indentation. Turns without one are passed over.
+void Session::apply(const CopyAnswer& /*copy*/) {
+    std::string answer;
+    for (std::size_t turn = api_.savedTurnCount(); turn > 0 && answer.empty(); --turn) {
+        const auto saved = api_.readHistoryBefore(turn, 1);
+        if (!saved || saved->empty()) break;
+        for (const std::string& item : saved->back().items) {
+            auto message = responseMessage(item).value_or(std::nullopt);
+            if (message && message->role == "assistant" && !message->text.empty()) answer = std::move(message->text);
+        }
+    }
+    const bool found = !answer.empty();
+    if (!found) answer = "There is no answer to copy";
+    show(found ? CodexEventType::Copy : CodexEventType::Error, std::move(answer));
+}
+
 void Session::apply(const StopBackgroundCommand& stop) {
     if (stopBackgroundCommand(stop.pid)) return;
     show(CodexEventType::Error, concat({"No background command ", std::to_string(stop.pid), " is running"}));

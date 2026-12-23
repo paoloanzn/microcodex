@@ -1012,6 +1012,10 @@ void TerminalUi::show(const CodexEvent& event) {
 
         case CodexEventType::Status: status_ = event.text; break;
         case CodexEventType::Draft: composer_.setText(event.text); break;
+        case CodexEventType::Copy:
+            copyToClipboard(event.text);
+            status_ = "Copied to clipboard";
+            break;
 
         case CodexEventType::Error:
             transcript_.finishAnswers(event.turn_id);
@@ -1286,10 +1290,8 @@ void TerminalUi::finishSelection(TextSelection& selection) {
         selection_.reset();
         return;
     }
-    const std::string text = selectedText(selection);
-    if (!text.empty()) {
-        copyToClipboard(text);
-        status_ = "Copied to clipboard";
+    if (std::string text = selectedText(selection); !text.empty()) {
+        show({.type = CodexEventType::Copy, .text = std::move(text)});
     }
     dirty_ = true;
 }

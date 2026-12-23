@@ -213,6 +213,7 @@ constexpr auto commands = std::to_array<CommandDefinition>({
      .hint = "[id]",
      .run = resumeCommand},
     {.name = "new", .description = "Start a new conversation", .hint = {}, .run = simpleCommand<ResetConversation>},
+    {.name = "copy", .description = "Copy the last answer", .hint = {}, .run = simpleCommand<CopyAnswer>},
     {.name = "status", .description = "Show the model, effort and context usage", .hint = {}, .run = statusCommand},
     {.name = "ps",
      .description = "List background commands and stop one",

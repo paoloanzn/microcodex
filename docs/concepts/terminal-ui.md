@@ -235,7 +235,7 @@ transcript, so the selection stays on the same text while new output streams
 in below it or the view scrolls. `render()` records which lines it drew in
 `view_`, which maps a mouse cell back to a line.
 
-`copyToClipboard()` copies two ways at once:
+`copyToClipboard()`, which `/copy` uses too, copies two ways at once:
 
 - It sends the OSC 52 escape (`ESC ] 52 ; c ; base64 BEL`), which asks the
   terminal to set the clipboard. This also works over SSH. Most current
@@ -326,6 +326,7 @@ prevent `mutable` members, global variables or I/O:
 | `CompactConversation` | Starts a summary request on the turn worker. The session stays responsive and shows a notice or error when the request finishes. |
 | `RewindConversation{turn, restore_files, fork}` | Without a turn, opens a picker of recent user messages. With one whose turn has a workspace snapshot and no `restore_files`, opens a picker that asks whether the files go back too. Otherwise calls `CodexApi::rewindConversation()`, with `fork` set for `/fork`, reloads the transcript and puts that turn's message in the composer. |
 | `ResumeConversation{id}` | Without an ID, has the turn worker list the directory's conversations, because that reads a file for each one, and then opens a picker of them. With one, calls `CodexApi::resumeConversation()`, which also brings back the conversation's model, and reloads the transcript. |
+| `CopyAnswer` | Shows a `Copy` event with the last assistant message of the newest saved turn that has one, or an error when there is none. The terminal UI puts its text on the clipboard. |
 | `StopBackgroundCommand{pid}` | Calls `stopBackgroundCommand()`, and shows an error when no such command runs. The model hears of it like of any [ended command](turn-lifecycle.md#background-commands). |
 | `Quit` | Ends the session. |
 | `OpenPicker{title, options, selected}` | Opens a picker. Each option holds a full command line, such as `/effort high`. |

@@ -162,6 +162,7 @@ Every event has its name under `event`. Empty fields are left out.
 | `hook` | `message` | Status or feedback of a [command hook](#command-hooks). It can arrive before `turn_started`. |
 | `notice`, `error` | `message` | Text for the user, such as the output of `/status`. The news that a [background command](built-in-tools.md#background-commands) ended is a `notice` too. |
 | `draft` | `text` | Put this text in the input field: `/rewind` and `/fork` give back the message to edit. |
+| `copy` | `text` | Put this text on the clipboard: the answer that `/copy` found. |
 | `picker` | `title`, `selected`, `options`: `label`, `description`, `command` | Let the user choose an option, then send its `command` as a `command`. `selected` is the index to start on. To cancel, send nothing. |
 | `questions` | `questions`: `question`, `header`, `multi_select`, `options`: `label`, `description` | The model [asked these](built-in-tools.md#ask_user_question). Reply with `answer`, or ignore them and `send` a message. |
 
@@ -340,6 +341,7 @@ command, so `/st` followed by Enter runs `/status`.
 | `/resume` | refused | Open a picker of this directory's other conversations, last used first. It leaves out the ones `--continue` passes over. |
 | `/resume ID` | refused | Continue the conversation `ID` with its saved model. One of another directory is refused; use [`microcodex resume`](#resume) for it. |
 | `/new` | refused | Start a new conversation, like Ctrl-R. |
+| `/copy` | refused | Copy the last answer to the clipboard as the model wrote it, without the screen's line breaks and indentation. |
 | `/status` | refused | Show the model, effort, saved turns and context usage in tokens and as a percentage of the usable window. |
 | `/ps` | allowed | Open a picker of the running [background commands](built-in-tools.md#background-commands), to stop one. |
 | `/ps stop PID` | allowed | Send `SIGTERM` to a background command. For one that is still there, the same again sends `SIGKILL`. |
