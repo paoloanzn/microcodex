@@ -405,14 +405,9 @@ jobs:
         run: &verify-packed |
           make test-packed
           make build/peak-rss
-          # Compare the Linux launcher with the unpacked release of this
-          # same revision. The separate PR job checks release growth vs main.
-          if [ "$(uname -s)" = Linux ]; then
-            set -- --base HEAD
-          else
-            set --
-          fi
-          sh tests/footprint.sh --packed "$@" --report build/packed/footprint.md
+          # Compare both compact builds with the release of the same revision.
+          # The separate PR job checks release growth vs main.
+          sh tests/footprint.sh --packed --base HEAD --report build/packed/footprint.md
           if grep -q 'n/a' build/packed/footprint.md; then exit 1; fi
           cat build/packed/footprint.md >> "$GITHUB_STEP_SUMMARY"
 
@@ -757,6 +752,26 @@ jobs:
       - name: Verify the compact build
         if: inputs.ref == '' && matrix.architecture == 'arm64'
         run: *verify-packed
+
+      - name: Check standalone APFS execution on Apple Silicon
+        if: github.event_name == 'workflow_dispatch' && matrix.architecture == 'arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          # A byte-only copy models a transfer that drops APFS compression.
+          cat build/packed/microcodex > build/packed/byte-copy
+          chmod 755 build/packed/byte-copy
+          for app in build/microcodex build/packed/microcodex build/packed/byte-copy; do
+            cmp build/microcodex "$app"
+            codesign --verify "$app"
+            ls -lO "$app"
+            stat -f '%N %z logical bytes, %b allocated 512-byte blocks' "$app"
+            # Limit this check to direct startup. Normal sessions save state.
+            for trial in 1 2 3 4 5; do
+              TMPDIR=/dev/null /usr/bin/time -l "$app" --help >/dev/null
+            done
+          done
 
       - name: Package release artifact
         env:
