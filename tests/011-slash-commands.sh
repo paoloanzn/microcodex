@@ -69,6 +69,7 @@ mkdir -p "$snapshot_repo" || exit 1
         git add notes.txt &&
         git -c user.name=test -c user.email=test@example.com commit -q -m initial
 ) || exit 1
+echo 'PR #7 checks passed' > "$TEST_WORKDIR/pull-request" || exit 1
 previous_case_cwd=$case_cwd
 case_cwd=$snapshot_repo
 
@@ -76,7 +77,8 @@ mock_number=$((tests_run + 2))
 mock_dir=$TEST_WORKDIR/mock-$mock_number
 expect_process "T11.6: /rewind restores files from the turn's snapshot, and /fork chat-only starts a new conversation" 0 \
     run_with_mock workspace-snapshots env CODEX_HOME="$snapshot_home" PATH="$TEST_BIN_DIR:$PATH" \
-        MICROCODEX_WORKSPACE_SNAPSHOTS=1 "$RUBY" "$TEST_DIR/snapshots-ui.rb" microcodex "$mock_dir" <<'STDOUT' 3<<'STDERR'
+        TEST_PULL_REQUEST_FILE="$TEST_WORKDIR/pull-request" MICROCODEX_WORKSPACE_SNAPSHOTS=1 \
+        "$RUBY" "$TEST_DIR/snapshots-ui.rb" microcodex "$mock_dir" <<'STDOUT' 3<<'STDERR'
 STDOUT
 STDERR
 

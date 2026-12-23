@@ -79,6 +79,19 @@ std::string rewindCommand(const bool fork, const std::uint64_t turn) {
     return (fork ? "/fork " : "/rewind ") + std::to_string(turn);
 }
 
+// The state of the current branch's pull request, for example "PR #7 ✓ approved".
+// What needs attention first wins. A check that still runs has no conclusion.
+constexpr std::string_view pull_request_filter =
+    R"jq([.statusCheckRollup[]? | .conclusion + .state // ""] as $checks | "PR #\(.number) " +
+if .state != "OPEN" then .state | ascii_downcase
+elif any($checks[]; test("FAIL|ERR|CANC|TIMED|ACTION")) then "✗ checks failed"
+elif .reviewDecision == "CHANGES_REQUESTED" then "✗ changes requested"
+elif any($checks[]; test("SUCC|NEUT|SKIP") | not) then "• checks running"
+elif .isDraft then "draft"
+elif .reviewDecision == "APPROVED" then "✓ approved"
+elif $checks == [] then "open"
+else "✓ checks passed" end)jq";
+
 }  // namespace
 
 Session::Session(CodexApiConfig config, const SlashCommandRegistry& commands, SessionView& view)
@@ -119,6 +132,23 @@ std::expected<void, std::string> Session::open() {
         view_.show({.type = CodexEventType::TurnCompleted, .turn_id = turn.id});
     }
     return {};
+}
+
+// Asks GitHub's CLI about the pull request. Outside a git repository or without
+// that program, checking_ stays set, so there is no further check.
+void Session::checkPullRequest(const std::stop_token& stop) {
+    if (!gitRootDepth()) return;
+    auto result = runProgram({"gh", "pr", "view", "--json", "number,state,isDraft,reviewDecision,statusCheckRollup",
+                              "--jq", std::string(pull_request_filter)},
+                             "GH_PROMPT_DISABLED=1", stop);
+    if (!result || result->error_code == 127) return;
+    std::string& text = result->output;
+    if (!text.empty()) text.pop_back();
+    if (text != pull_request_) {
+        pull_request_ = text;
+        view_.turnEvent({.type = CodexEventType::PullRequest, .text = std::move(text)});
+    }
+    checking_ = false;
 }
 
 // Shows a saved message, tool call or tool output. Other items are skipped, and
@@ -263,6 +293,7 @@ std::expected<void, std::string> Session::run(const std::string& message) {
 void Session::finish() {
     if (worker_.joinable()) worker_.join();
     busy_ = false;
+    next_check_ = {};  // the turn may have pushed
     view_.busyChanged();
     if (!result_) {
         show(CodexEventType::Error, std::move(result_.error()));
@@ -278,6 +309,14 @@ void Session::finish() {
 
 void Session::update(const bool may_start) {
     if (busy_ && done_) finish();
+    if (const auto now = std::chrono::steady_clock::now(); now >= next_check_ && !checking_) {
+        next_check_ = now + std::chrono::minutes(1);
+        checking_ = true;
+        try {
+            checker_ = std::jthread([this](const std::stop_token& stop) { checkPullRequest(stop); });
+            // NOLINTNEXTLINE(bugprone-empty-catch): a session without this thread works as well.
+        } catch (const std::exception&) {}
+    }
     if (busy_ || !may_start) return;
     std::string news = api_.takeSteer({}, true);
     if (!news.empty()) start(Work::Turn, std::move(news));

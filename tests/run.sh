@@ -52,6 +52,15 @@ TEST_PROJECT=$TEST_WORKDIR/project
 mkdir -p "$TEST_BIN_DIR" "$TEST_HOME" "$TEST_PROJECT" || exit 1
 ln -s "$APP" "$TEST_BIN_DIR/microcodex" || exit 1
 
+# Stands in for GitHub's CLI, so no case reaches GitHub. Without the variable it
+# is as if the program were not installed.
+cat > "$TEST_BIN_DIR/gh" <<'GH' || exit 1
+#!/bin/sh
+[ -n "$TEST_PULL_REQUEST_FILE" ] || exit 127
+cat "$TEST_PULL_REQUEST_FILE"
+GH
+chmod +x "$TEST_BIN_DIR/gh" || exit 1
+
 # Cases run inside this repository, so a workspace snapshot or a /rewind that
 # restores files would write to it. Cases that test snapshots turn them back
 # on in a scratch git repository.

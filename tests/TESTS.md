@@ -73,6 +73,8 @@ in a scratch git repository: a rewind that restores a file the edit tool
 changed, and a chat-only fork into a new conversation file. Every other case
 runs inside this repository, so `tests/run.sh` sets
 `MICROCODEX_WORKSPACE_SNAPSHOTS=0` and only these cases turn it back on.
+`tests/run.sh` puts a stand-in for `gh` first on `PATH`, so no case asks GitHub
+about a pull request. It prints the file that `TEST_PULL_REQUEST_FILE` names.
 Serve scenarios drive `microcodex serve` through stdin and compare its JSON
 event lines: a tool turn with edit display data, rejected commands, an
 interrupt sent on stdin followed by a turn that continues the conversation, and
