@@ -55,6 +55,7 @@ PTY.spawn(app) do |reader, writer, pid|
     Timeout.timeout(5) { sleep 0.02 until read_notes.call == text }
   end
   Timeout.timeout(5) { sleep 0.02 until mutex.synchronize { output.include?("\x1b[?2004h") } }
+  wait_for_text.call("PR #7 checks passed") # The footer shows what gh reports.
 
   # Turn 1 changes notes.txt through the edit tool.
   type.call("Change the notes\r")

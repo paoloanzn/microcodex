@@ -633,9 +633,12 @@ std::expected<BashCommandResult, std::string> runHookCommand(const std::string& 
 }
 
 std::expected<BashCommandResult, std::string> runProgram(const std::vector<std::string>& arguments,
-                                                         std::string variable, const std::stop_token stop_token) {
+                                                         std::string variable, const std::stop_token stop_token,
+                                                         const std::size_t timeout_seconds) {
     std::vector<char*> environment = programEnvironment(variable.data(), false);
-    return runToEnd(arguments, stop_token, {.environment = environment.data()});
+    ProcessOptions options{.environment = environment.data()};
+    if (timeout_seconds != 0) options.deadline = Clock::now() + std::chrono::seconds(timeout_seconds);
+    return runToEnd(arguments, stop_token, options);
 }
 
 namespace builtin {

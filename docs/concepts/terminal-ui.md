@@ -388,6 +388,12 @@ clears the composer, applies the effects in order, and reads the model, effort,
 context use and number of background commands back for the footer
 (`refreshAgentStatus()`).
 
+The footer's pull request comes from `Session::checkPullRequest()`.
+`Session::update()` starts it on a short-lived thread, because it waits for the
+network. It runs `gh`, whose `--jq`
+filter also writes the text, and sends a `PullRequest` event when the text
+changes.
+
 ### The menu and the picker
 
 The menu adds a single member to `TerminalUi`: `command_selection_`. The matching

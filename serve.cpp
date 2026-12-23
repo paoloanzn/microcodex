@@ -50,6 +50,7 @@ constexpr EventNames eventNames(const CodexEventType type) {
         case CodexEventType::Status: return {.event = "notice", .text_key = "message"};
         case CodexEventType::Draft: return {.event = "draft", .text_key = "text"};
         case CodexEventType::Copy: return {.event = "copy", .text_key = "text"};
+        case CodexEventType::PullRequest: return {.event = "pull_request", .text_key = "text"};
         case CodexEventType::Error: break;
     }
     return {.event = "error", .text_key = "message"};
@@ -105,7 +106,7 @@ public:
 
     void turnEvent(const CodexEvent& event) override {
         print(jsonEvent(event));
-        if (event.type != CodexEventType::TextDelta) printStatus();
+        if (event.type != CodexEventType::TextDelta && event.type != CodexEventType::PullRequest) printStatus();
     }
     void show(const CodexEvent& event) override { print(jsonEvent(event)); }
     void openPicker(OpenPicker picker) override;
