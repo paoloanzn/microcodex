@@ -14,16 +14,34 @@ arch=$(uname -m)
 case "$platform:$arch" in
     Linux:x86_64 | Linux:aarch64)
         input=build/static/microcodex
-        # NRV2E keeps the decoder small and fast. On x86-64, UPX normalizes
-        # relative branches before compression. The ARM64 filter in UPX
-        # 5.3.1 breaks exception handling (T13.20) despite a clean round trip.
-        unset UPX
-        set -- --best --nrv2e
-        if [ "$arch" = aarch64 ]; then set -- "$@" --no-filter; fi
-        "${UPX_BIN:-upx}" "$@" -o "$output" "$input"
-        "${UPX_BIN:-upx}" -qqq -d -o "$work/restored" "$output"
-        cmp "$input" "$work/restored"
+        # Build and undo the branch transform with the same code as the
+        # launcher. Independent gzip members bound the decode workspace.
+        export LC_ALL=C
+        include=$(pkg-config --variable=includedir libdeflate)
+        lib=$(pkg-config --variable=libdir libdeflate)
+        block=131072
         before=$(wc -c < "$input")
+        set -- "${ZIG:-zig}" cc -target "$arch-linux-musl" -mcpu=baseline -Os -static -s \
+            -Wall -Wextra -Werror -DBLOCK_SIZE="$block"
+        "$@" -DPACK_FILTER pack-linux.c -o "$work/filter"
+        "$work/filter" < "$input" > "$work/filtered"
+        split -b "$block" "$work/filtered" "$work/block-"
+        zopfli --i5 --gzip "$work"/block-*
+        sizes=
+        for member in "$work"/block-*.gz; do
+            sizes="$sizes$(wc -c < "$member"),"
+        done
+        cat "$work"/block-*.gz > "$work/archive.gz"
+        archive=$(wc -c < "$work/archive.gz")
+        "$@" -idirafter "$include" \
+            -DMEMBER_SIZES="$sizes" -DARCHIVE_SIZE="$archive" -DORIGINAL_SIZE="$before" \
+            pack-linux.c "$lib/libdeflate.a" -o "$work/launcher"
+        cat "$work/launcher" "$work/archive.gz" > "$output"
+        chmod +x "$output"
+        tail -c "$archive" "$output" > "$work/check.gz"
+        gzip -dc "$work/check.gz" > "$work/filtered"
+        "$work/filter" --restore < "$work/filtered" > "$work/restored"
+        cmp "$input" "$work/restored"
         after=$(wc -c < "$output")
         ;;
     Darwin:arm64)

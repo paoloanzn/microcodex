@@ -394,32 +394,26 @@ jobs:
           fi
           build/static/microcodex --help >/dev/null
 
-      - name: Install UPX for the compact build
+      - name: Install compact build dependencies
         if: inputs.ref == ''
         run: |
-          set -euo pipefail
-          case "$(uname -m)" in
-            x86_64)
-              arch=amd64
-              checksum=a559745c9de96101f77cab4a71c396556181b748fcade73e51cc5a6268dcecad ;;
-            aarch64)
-              arch=arm64
-              checksum=e227cff8f0458b9754c9fa8747d094237b34be0ad5466d6fc89d7cee542963a8 ;;
-            *) exit 1 ;;
-          esac
-          name="upx-5.3.1-${arch}_linux"
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 "https://github.com/upx/upx/releases/download/v5.3.1/$name.tar.xz" -o "$name.tar.xz"
-          printf '%s  %s\n' "$checksum" "$name.tar.xz" | sha256sum --check --quiet
-          tar -xJf "$name.tar.xz" "$name/upx"
-          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libdeflate-dev pkg-config zopfli
 
       - name: Verify the compact build
         if: inputs.ref == ''
         run: &verify-packed |
           make test-packed
           make build/peak-rss
-          sh tests/footprint.sh --packed --report build/packed/footprint.md
+          # Compare the Linux launcher with the unpacked release of this
+          # same revision. The separate PR job checks release growth vs main.
+          if [ "$(uname -s)" = Linux ]; then
+            set -- --base HEAD
+          else
+            set --
+          fi
+          sh tests/footprint.sh --packed "$@" --report build/packed/footprint.md
+          if grep -q 'n/a' build/packed/footprint.md; then exit 1; fi
           cat build/packed/footprint.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Package release artifact

@@ -135,3 +135,19 @@ Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (
 STDOUT
 --effort requires an effort value (expected one of: none, minimal, low, medium, high, xhigh, max, ultra, persistent)
 STDERR
+
+if [ "${MICROCODEX_TEST_PACKED:-0}" = 1 ] && [ "$(uname -s)" = Linux ]; then
+    damaged=$TEST_WORKDIR/truncated
+    cp "$TEST_BIN_DIR/microcodex" "$damaged" && truncate -s -1 "$damaged" || exit 1
+    expect_process "T1.10: reject a truncated archive before starting the CLI" 126 \
+        "$damaged" --help <<'STDOUT' 3<<'STDERR'
+STDOUT
+microcodex: corrupt compact executable
+STDERR
+
+    expect_process "T1.11: report an unusable temporary directory" 126 \
+        env TMPDIR="$TEST_WORKDIR/missing" "$TEST_BIN_DIR/microcodex" --help <<'STDOUT' 3<<'STDERR'
+STDOUT
+microcodex: cannot start compact build (check TMPDIR and /proc): No such file or directory
+STDERR
+fi

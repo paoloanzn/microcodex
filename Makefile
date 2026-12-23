@@ -107,7 +107,7 @@ UI_SOURCES  := serve.cpp session.cpp builtin-commands.cpp slash-command.cpp comp
 CPP_SOURCES := $(filter-out $(UI_SOURCES),$(wildcard *.cpp)) $(UI_SOURCES)
 HEADERS     := $(wildcard *.h)
 BEARSSL_SOURCES := $(wildcard vendor/bearssl/src/*.c vendor/bearssl/src/*/*.c)
-C_SOURCES   := $(wildcard *.c) vendor/md4c/src/md4c.c $(BEARSSL_SOURCES)
+C_SOURCES   := $(filter-out pack-linux.c,$(wildcard *.c)) vendor/md4c/src/md4c.c $(BEARSSL_SOURCES)
 
 CPP_OBJECTS := $(patsubst %.cpp,$(BUILD_DIR)/%.cpp.o,$(CPP_SOURCES))
 C_OBJECTS   := $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(C_SOURCES))
@@ -250,7 +250,7 @@ endif
 
 # Keep the release input for debugging and for the byte-for-byte check.
 packed: $(RELEASE_GOAL)
-	@sh pack.sh
+	@ZIG="$(ZIG)" sh pack.sh
 
 test-packed:
 	+@MICROCODEX_TEST_PACKED=1 sh tests/run.sh
