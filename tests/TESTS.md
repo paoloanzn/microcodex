@@ -270,3 +270,127 @@ reads. On x86-64, SquashFS with gzip and Zstandard used 458,752 and 446,464
 bytes respectively. [EROFS](https://www.usenix.org/conference/atc19/presentation/gao)
 with LZ4HC used 561,152 bytes and populated 100 pages for the default prompt.
 In the Btrfs compression trials, the same prompt populated all 188 pages.
+
+## Standalone demand paging
+
+### Apple Silicon on APFS
+
+`make packed` uses `ditto --hfsCompression`. The regular signed Mach-O runs
+directly. The [XNU page-in path](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/decmpfs.c#L1280)
+handles compressed file data. The filesystem controls block size and
+read-ahead, so a fault can decompress more than one VM page.
+
+In [CI run 51333307020](https://github.com/paoloanzn/microcodex/actions/runs/51333307020)
+on Apple Silicon, both builds passed all 130 tests. The compressed file
+and a byte-only copy passed `cmp` and `codesign --verify`. Each ran as a
+regular user with `TMPDIR=/dev/null` for direct `--help` launches.
+
+| Measurement | Release | APFS compressed | Byte-only copy |
+| --- | ---: | ---: | ---: |
+| Logical bytes | 552,040 | 552,040 | 552,040 |
+| Allocated storage | 540 KiB | 336 KiB | 540 KiB |
+| Help peak physical footprint, five runs | 951,104 B | 951,104 B | 951,104 B |
+| Prompt peak RSS | 1.97 MiB | 1.97 MiB | — |
+| Tool calls peak RSS | 2.09 MiB | 2.09 MiB | — |
+
+The storage saving is 37.8% on the destination volume. It does not reduce
+the file's byte-stream length. CI compares the sessions against the same
+revision with the regular 5% RSS check. The physical footprint reported by
+`/usr/bin/time -l` is also process-specific. Neither measurement establishes
+a 5% bound on total system memory including APFS caches.
+
+### Linux on an existing Btrfs filesystem
+
+Linux [loads ordinary ELF segments](https://github.com/torvalds/linux/blob/v6.12/fs/binfmt_elf.c#L400)
+from their file offsets. There is no standard ELF flag to decompress a
+loadable segment on a fault. A filesystem can supply decompressed bytes
+transparently. We tested this on an existing Btrfs volume with an ordinary
+file owner (UID 1000), with no mount or extraction step at application
+startup. Normal application data such as session history still needs storage.
+
+The owner set the [Btrfs compression property](https://btrfs.readthedocs.io/en/latest/Compression.html)
+to Zstandard before writing the release. Both copies were checked byte for
+byte after measurement. The table uses 128 KiB writes with `fdatasync` after
+each write and the same five-boot guest peak methodology as above. Disk
+usage is the sum of the data extent lengths from `btrfs inspect-internal
+dump-tree`. File block counts alone obscured the compression.
+
+| Linux guest | Data extents, plain → compressed | Help peak, KiB | Prompt peak, KiB | Tool calls peak, KiB |
+| --- | ---: | ---: | ---: | ---: |
+| x86-64 | 752 → 536 KiB | 856 → 1,128 | 1,116 → 1,384 | 1,372 → 1,748 |
+| ARM64 | 712 → 572 KiB | 836 → 1,024 | 1,068 → 1,236 | 1,476 → 1,636 |
+
+The compressed prompt grew by 24.0% on x86-64 and 15.7% on ARM64.
+After even `--help`, every executable page was resident on both guests.
+Additional trials with smaller writes and a startup `MADV_RANDOM` hint
+on read-only segments still populated every page. These findings apply to
+the tested kernels and layout. Copying an ELF to a different filesystem
+also loses the Btrfs storage policy.
+
+### Linux memory estimate for user-space paging
+
+We also estimated the cost of serving 4 KiB requests in user space. This
+was a **data-only replay**. It did not run instructions from decompressed
+pages or produce a standalone compressed ELF.
+
+- The control ran the ordinary static release from a cold ext4 disk. In
+  the replay, the original program was already in the guest's boot image,
+  so its file storage was charged before sampling. The trace reader held
+  the decoded working set in memory throughout the real application run.
+- For each workload, the request set was the union of executable pages
+  resident after five plain runs with disk read-ahead disabled. The prompt
+  requested 93 pages on each architecture. The replay used byte-transformed
+  data with the release's page layout, independent DEFLATE records and
+  checksums. The indexed datasets took 452 KiB on x86-64 and 448 KiB on
+  ARM64. These sizes exclude the decoder and test harness.
+- For each request, a separate thread handled a synthetic zero-fill fault
+  on an unrelated data region via
+  [userfaultfd](https://docs.kernel.org/admin-guide/mm/userfaultfd.html).
+  The reader separately decoded and checked each requested record. The
+  tests included the thread, fault handling, decode buffers, output pages
+  and file cache. The test code itself was preloaded. This does not model
+  the full costs of a loader, executable mappings, instruction faults,
+  simultaneous launches or startup time.
+- Both replay variants read the same records. The buffered variant requested
+  random access to limit read-ahead. Direct I/O bypassed the compressed
+  file cache on the test disks. It can require specific alignment and
+  [depends on filesystem support](https://man7.org/linux/man-pages/man2/open.2.html).
+
+The largest sampled guest memory increases over five boots per workload
+were as follows, in KiB. Only the release column represents a conventional
+executable loaded from disk.
+
+| Guest | Workload | Release | Buffered replay | Direct I/O replay |
+| --- | --- | ---: | ---: | ---: |
+| x86-64 | Help | 624 | 392 | 280 |
+| x86-64 | Prompt | 1,072 | 1,056 | 784 |
+| x86-64 | Tool calls | 1,412 | 1,416 | 1,164 |
+| ARM64 | Help | 664 | 496 | 352 |
+| ARM64 | Prompt | 1,064 | 1,088 | 812 |
+| ARM64 | Tool calls | 1,440 | 1,476 | 1,192 |
+
+The direct-read prompt estimate was 26.9% below the x86-64 control and
+23.7% below the ARM64 control. The buffered estimates were within 3% of
+their respective controls across these workloads.
+
+The default prompt left 67 compressed file pages cached on x86-64 and 71
+on ARM64 with buffered random reads. Direct I/O left zero on both. In a
+separate single-run control without the fault thread, default buffered
+read-ahead populated all 113 and 112 pages respectively. Larger 16 KiB
+records reduced the dataset to 424 KiB on both architectures but raised
+the direct-read prompt estimate from 760 to 896 KiB on x86-64 and 772 to
+868 KiB on ARM64 in that control.
+
+There are two other limits to portability.
+
+- The guests allowed `UFFD_USER_MODE_ONLY` at UID 1000. The cloud workspace
+  returned `EPERM` for the same feature probe. A binary cannot assume that
+  a kernel or sandbox permits this API.
+- [User-only fault handling](https://man7.org/linux/man-pages/man2/userfaultfd.2.html)
+  does not service kernel-originated faults. In the ARM64 guest a one-byte
+  `write` to a pipe returned `EFAULT` when its source was a missing test
+  page. The same probe succeeded under User-Mode Linux. Passing unpopulated
+  data directly to system calls would need separate correctness tests.
+
+The direct-read replay suggests room for further work. It does not certify
+a working compressed standalone Linux binary against the 5% budget.

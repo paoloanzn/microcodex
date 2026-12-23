@@ -137,8 +137,10 @@ that both programs print the same help before replacing the compact copy.
   at a time, then Linux loads the original executable on demand. Sub-agents
   reuse it through `/proc/self/exe`.
 - On Apple Silicon, build on an APFS volume that supports compression. macOS
-  decompresses blocks on demand. The signed executable keeps its logical
-  size. An ordinary byte copy can lose the disk savings.
+  decompresses blocks on demand. The signed executable runs as an ordinary
+  user without a helper, extra mount or temporary executable. Its logical
+  size stays the same. A byte-only copy loses the disk savings, so apply
+  compression on the destination volume.
 
 The Linux launcher needs `/proc` and a writable, executable filesystem with
 `O_TMPFILE` support at `$TMPDIR` (default `/tmp`). Each independent launch
@@ -150,8 +152,10 @@ the kernel process name may show an inode number instead of `microcodex`.
 
 Run `make test-packed` for the application suite and `make footprint PACKED=1`
 for size and peak memory. Add `FOOTPRINT_BASE=origin/main` to compare against
-the base release under the same growth limits. Linux CI also compares the
-compact build with the ordinary release from the same commit.
+the base release under the same growth limits. Linux and Apple Silicon CI
+also compare the compact build with the ordinary release from the same
+commit. These checks cover process RSS. See the [standalone measurements](tests/TESTS.md#standalone-demand-paging)
+for filesystem and kernel memory costs.
 
 ### Demand-paged Linux image
 
@@ -166,7 +170,9 @@ can set up the mount once and leave it in place. Direct I/O and disabling
 read-ahead on the dedicated loop device matter for memory use. Loading
 kernel modules or allocating a decoder per CPU can exceed the 5% growth
 limit. See [mount instructions and measurements](tests/TESTS.md#demand-paged-linux-image)
-before choosing this build.
+before choosing this build. If you need one Linux executable with no
+mount or unpacking step, use `make static`. We have yet to verify a
+compressed standalone Linux build within the 5% total-memory limit.
 
 ## Known bugs and issues
 
