@@ -41,6 +41,10 @@ inline std::optional<std::size_t> gitRootDepth() {
 // is not in a git work tree, git is not installed or the snapshot failed.
 std::string captureWorkspaceSnapshot(std::string_view key, std::stop_token stop_token);
 
+// What `git diff --shortstat` says about the work tree now, compared with the
+// tree `snapshot`. Empty when nothing changed or the comparison failed.
+std::string workspaceChanges(std::string_view snapshot, std::stop_token stop_token);
+
 // Makes the files of the work tree around the working directory match the
 // tree `snapshot`: changed files are rewritten, missing ones are created and
 // files the snapshot does not hold are deleted. Ignored files and the index

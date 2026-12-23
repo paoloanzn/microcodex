@@ -75,12 +75,14 @@ public:
     TemporaryIndex& operator=(TemporaryIndex&&) = delete;
     ~TemporaryIndex() { ::unlink(path_.c_str()); }
 
-    // Stages the whole work tree into this index and writes it as a tree.
-    [[nodiscard]] std::expected<std::string, std::string> writeTree(const std::stop_token stop_token) const {
+    // Stages the whole work tree into this index, then runs a git command that
+    // reads the index and returns the one line it prints.
+    [[nodiscard]] std::expected<std::string, std::string> stageAnd(
+        const std::initializer_list<std::string_view> command, const std::stop_token stop_token) const {
         TRY_VOID(git({"add", "--all"}, variable(), stop_token));
-        auto tree = git({"write-tree"}, variable(), stop_token);
-        if (tree && !tree->empty()) tree->pop_back();
-        return tree;
+        auto line = git(command, variable(), stop_token);
+        if (line && !line->empty()) line->pop_back();
+        return line;
     }
 
     [[nodiscard]] std::string variable() const { return "GIT_INDEX_FILE=" + path_; }
@@ -95,12 +97,19 @@ std::string captureWorkspaceSnapshot(const std::string_view key, const std::stop
     const std::optional<std::string> git_directory = gitDirectory(stop_token);
     if (!git_directory) return {};
     const TemporaryIndex index(*git_directory);
-    auto tree = index.writeTree(stop_token);
+    auto tree = index.stageAnd({"write-tree"}, stop_token);
     if (!tree || !git({"update-ref", "refs/microcodex/" + std::string(key), *tree}, std::string(no_optional_locks),
                       stop_token)) {
         return {};
     }
     return std::move(*tree);
+}
+
+std::string workspaceChanges(const std::string_view snapshot, const std::stop_token stop_token) {
+    const std::optional<std::string> git_directory = gitDirectory(stop_token);
+    if (!git_directory) return {};
+    const TemporaryIndex index(*git_directory);
+    return index.stageAnd({"diff-index", "--cached", "--shortstat", "-M", snapshot}, stop_token).value_or("");
 }
 
 std::expected<void, std::string> restoreWorkspaceSnapshot(const std::string_view snapshot) {
@@ -112,7 +121,7 @@ std::expected<void, std::string> restoreWorkspaceSnapshot(const std::string_view
     // snapshot the way a checkout switches branches: only the differences are
     // written or deleted.
     const TemporaryIndex index(*git_directory);
-    TRY(current, index.writeTree({}));
+    TRY(current, index.stageAnd({"write-tree"}, {}));
     TRY_VOID(git({"read-tree", "-m", "-u", current, snapshot}, index.variable(), {}));
     return {};
 }

@@ -641,6 +641,8 @@ def validate_scenario!(scenario, request_number, payload)
     validate_background!(request_number, payload)
   when "background-serve"
     assert(last_user_text(payload).include?("ended with exit code 0: until grep"), "serve did not report the command") if request_number == 2
+  when "receipt"
+    assert(!JSON.generate(payload).include?("new tokens"), "the model was sent the receipt")
   when "background-prompt"
     assert(payload.fetch("instructions").include?("background commands stop with it"),
            "a one-shot prompt did not say when its session ends")
@@ -1051,6 +1053,15 @@ def response_for(scenario, request_number)
     [200, "OK", "text/event-stream",
      [bash_calls_response({command: command, background: true}), message_response("Waiting"),
       message_response("It ended")][request_number]]
+  when "receipt"
+    # The commands of the first turn change files where no tool reports it.
+    calls = [{command: "echo new > made.txt; echo four >> edit-target.txt"}, {command: "exit 3"},
+             {command: "exit 4"}, {command: "sleep 61", background: true}]
+    usage = {input_tokens: 9000, input_tokens_details: {cached_tokens: 8000}, output_tokens: 1500}
+    [200, "OK", "text/event-stream",
+     [bash_calls_response(*calls),
+      sse({type: "response.output_text.delta", delta: "All good"}, {type: "response.completed", response: {usage: usage}}),
+      bash_calls_response({command: "true"}), message_response("Nothing to do")][request_number]]
   when "background-prompt"
     # The model works on until the message about the first command arrives.
     commands = [{command: "exit 3", background: true}, {command: "echo $$ > left.pid; sleep 61", background: true}]
@@ -1183,7 +1194,7 @@ expected_requests = if %w[context-error-retry hooks keybindings steer background
                       2
                     elsif scenario == "slash-commands"
                       13
-                    elsif scenario == "background"
+                    elsif %w[background receipt].include?(scenario)
                       4
                     elsif scenario == "background-prompt"
                       100

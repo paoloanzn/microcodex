@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -100,6 +101,7 @@ private:
 
     // The worker thread.
     void handleTurnEvent(const CodexEvent& event);
+    void showReceipt(const std::string& turn_id);
     void start(Work work, std::string message = {});
     void awaitStart() const;
     std::expected<void, std::string> run(const std::string& message);
@@ -135,6 +137,10 @@ private:
     // The turn's last ask_user_question call, and its questions once it succeeded.
     CodexEvent question_call_{};
     std::vector<UserQuestion> asked_;
+    // For the turn's receipt.
+    bool used_tools_ = false;
+    std::size_t failed_commands_ = 0;
+    std::stop_token stopping_;
 
     // What answer() replies to.
     std::vector<UserQuestion> questions_;

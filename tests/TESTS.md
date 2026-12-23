@@ -76,7 +76,9 @@ runs inside this repository, so `tests/run.sh` sets
 Serve scenarios drive `microcodex serve` through stdin and compare its JSON
 event lines: a tool turn with edit display data, rejected commands, an
 interrupt sent on stdin followed by a turn that continues the conversation, and
-steering messages read after a tool call or sent as the next turn. One case
+steering messages read after a tool call or sent as the next turn. A case in a
+git repository checks the receipt of a turn whose commands changed files and
+failed, and that the model does not get it. One case
 sends the requests of the terminal UI's slash command case through `serve`:
 the mock server's `slash-commands` scenario checks both, so the two front ends
 cannot drift apart.

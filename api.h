@@ -111,8 +111,16 @@ struct CodexApiResponse {
     // All tool calls executed across the sampling rounds of this turn.
     std::vector<CodexToolCall> tool_calls;
     std::size_t input_tokens = 0;
+    // The input that was not in the server's prompt cache, and the output.
+    std::size_t new_tokens = 0;
     // The server ended the response but not the turn: it wants another request.
     bool unfinished = false;
+};
+
+// What the running turn, or the last one, started from and has used.
+struct TurnRecord {
+    std::string snapshot;  // empty when the turn has no workspace snapshot
+    std::size_t new_tokens = 0;
 };
 
 // A synchronous, stateful Codex conversation. sendUserMessage() owns the
@@ -198,6 +206,9 @@ public:
 
     [[nodiscard]] bool turnInProgress() const noexcept;
 
+    // Only for the thread that runs turns, for example in an event handler.
+    [[nodiscard]] const TurnRecord& turnRecord() const { return turn_record_; }
+
     // The ID that resumes this conversation, or nothing until
     // initializeConversation() has saved it.
     [[nodiscard]] std::optional<std::string> conversationId() const;
@@ -265,6 +276,7 @@ private:
         std::uint64_t turn_number = 0;
     };
     Context context_;
+    TurnRecord turn_record_;
     std::optional<ConversationFile> conversation_file_;
     bool conversation_initialized_ = false;
     Hooks hooks_;

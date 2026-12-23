@@ -160,7 +160,7 @@ Every event has its name under `event`. Empty fields are left out.
 | `turn_completed` | `turn`, `text` | `text` repeats the whole answer. |
 | `turn_interrupted` | `turn`, `reason` | |
 | `hook` | `message` | Status or feedback of a [command hook](#command-hooks). It can arrive before `turn_started`. |
-| `notice`, `error` | `message` | Text for the user, such as the output of `/status`. The news that a [background command](built-in-tools.md#background-commands) ended is a `notice` too. |
+| `notice`, `error` | `message` | Text for the user, such as the output of `/status`. The news that a [background command](built-in-tools.md#background-commands) ended is a `notice` too, and so is a turn's [receipt](#receipts), which comes after the turn's last event. |
 | `draft` | `text` | Put this text in the input field: `/rewind` and `/fork` give back the message to edit. |
 | `copy` | `text` | Put this text on the clipboard: the answer that `/copy` found. |
 | `picker` | `title`, `selected`, `options`: `label`, `description`, `command` | Let the user choose an option, then send its `command` as a `command`. `selected` is the index to start on. To cancel, send nothing. |
@@ -393,6 +393,30 @@ cache starts over, and the UI shows the ID of the original:
 ```text
 • Forked from conversation f96644a6-fb86-416f-8799-c8effe96549e at turn 2. Resume the original with: microcodex resume f96644a6-fb86-416f-8799-c8effe96549e
 ```
+
+### Receipts
+
+A turn that changed files or had a command fail ends with a receipt in the
+terminal UI and `serve`:
+
+```text
+2 files changed, 82 insertions(+), 17 deletions(-) · 3 commands failed · 18k new tokens
+```
+
+It comes from what MicroCodex saw, not from the model, and the model does not
+get it. It is not saved with the conversation.
+
+- **Files:** git compares the work tree with the turn's
+  [workspace snapshot](#workspace-snapshots), so changes made by commands
+  count, and so do your own edits during the turn. Ignored files do not. A turn
+  without a snapshot has no file counts.
+- **Failed commands:** `bash` calls that exited with a code other than 0, timed
+  out or were refused. `grep` exits with 1 when it finds nothing, so it counts
+  too. Commands that you interrupted, background commands and the commands of
+  sub-agents do not.
+- **New tokens:** the output, and the input that was not in the server's prompt
+  cache, over all requests of the turn. The tokens of sub-agents are not
+  included.
 
 ### Workspace snapshots
 
