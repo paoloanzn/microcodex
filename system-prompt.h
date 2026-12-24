@@ -3,14 +3,16 @@
 
 #pragma once
 
-#include <string>
+#include <array>
 #include <string_view>
 
 #include "model-catalog.h"
 
 namespace microcodex {
 
-// Assemble the shared prompt, provider guidance and session context in one allocation.
-std::string codingAgentSystemPrompt(Provider provider, std::string_view skills, bool interactive);
+// Borrow the static instructions and the agent's skill catalog so the wire
+// encoders can quote them directly into the request as a single string.
+using SystemPrompt = std::array<std::string_view, 12>;
+SystemPrompt codingAgentSystemPrompt(Provider provider, std::string_view skills, bool interactive);
 
 }  // namespace microcodex

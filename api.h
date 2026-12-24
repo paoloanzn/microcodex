@@ -34,7 +34,10 @@ struct AgentConfig {
     std::string access_token;
     std::string account_id;
     std::string model;
-    std::string instructions;
+    // The fixed system instructions stay in the executable. Only the skill
+    // catalog and session mode need to be retained per agent.
+    std::string skills;
+    bool interactive = false;
     // Text from the instruction files. Agent wraps its private copy as the
     // first user message for every request. It is never added to the history
     // or saved, so a resumed conversation always uses the current files.

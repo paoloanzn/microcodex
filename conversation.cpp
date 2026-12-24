@@ -112,6 +112,11 @@ std::string turnRecord(const std::uint64_t number, const std::string_view id, co
     std::string record;
     json::append(record, R"({"type":"turn","number":$,"id":$,"snapshot":$,"items":[)", number, id,
                  json::OmitIfEmpty{snapshot});
+    // The items are already serialized. Include their separators and the
+    // final brace so a large turn never needs two full record buffers.
+    std::size_t bytes = record.size() + 1;
+    for (const auto& item : items) bytes += item.size() + 1;
+    record.reserve(bytes);
     for (const std::string& item : items) {
         record += item;
         record += ',';

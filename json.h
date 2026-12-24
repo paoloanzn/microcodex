@@ -11,6 +11,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -104,6 +105,8 @@ private:
 // --- Writing -----------------------------------------------------------------
 
 void appendJsonString(std::string& json, std::string_view value);
+// Quote complete UTF-8 fragments as one string without first joining them.
+void appendJsonString(std::string& json, std::span<const std::string_view> parts);
 
 // Text that already is JSON and is written as it is.
 struct Raw {

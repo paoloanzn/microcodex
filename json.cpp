@@ -10,6 +10,7 @@
 #include <expected>
 #include <initializer_list>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -451,14 +452,10 @@ std::size_t utf8CharacterLength(const std::string_view text) {
     return encoded == text.substr(0, length) && !surrogate && code_point <= 0x10ffff ? length : 0;
 }
 
-}  // namespace
-
-// Append a JSON-quoted string, escaping quotes, backslashes, and control bytes.
+// Append part of a JSON string, escaping quotes, backslashes, and control bytes.
 // A byte that is not part of valid UTF-8, such as one from a binary file,
 // becomes U+FFFD, because the API rejects a request that is not UTF-8.
-// Example: appending "a\nb" produces "\"a\\nb\"" in the JSON output.
-void appendJsonString(std::string& json, const std::string_view value) {
-    json += '"';
+void appendEscaped(std::string& json, const std::string_view value) {
     for (std::size_t position = 0; position < value.size(); ++position) {
         const auto character = static_cast<unsigned char>(value[position]);
         switch (character) {
@@ -484,8 +481,17 @@ void appendJsonString(std::string& json, const std::string_view value) {
                 }
         }
     }
+}
+
+}  // namespace
+
+void appendJsonString(std::string& json, const std::span<const std::string_view> parts) {
+    json += '"';
+    for (const auto part : parts) appendEscaped(json, part);
     json += '"';
 }
+
+void appendJsonString(std::string& json, const std::string_view value) { appendJsonString(json, std::span(&value, 1)); }
 
 // Return a required member as raw JSON text; use string() to decode it if needed.
 std::expected<std::string_view, std::string> scalarMember(const std::string_view object, const std::string_view name) {

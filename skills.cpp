@@ -231,19 +231,17 @@ void addInstructions(std::string& all, const std::string& directory, const std::
 
         std::optional<std::string> read = io::readAt(path, 0, maximum_instructions_bytes + 1);
         if (!read) continue;
-        std::string text = std::move(*read);
-
-        const bool cut = truncateInstructions(text);
-        std::string loaded(trim(text));
+        const bool cut = truncateInstructions(*read);
+        const auto loaded = trim(*read);
         if (loaded.empty()) continue;
+        if (!heading.empty()) all += concat({all.empty() ? "" : "\n\n", heading, directory, ":\n\n"});
+        all += loaded;
         if (cut) {
             // Tell the model what is missing and where to read the rest.
             const auto size = std::filesystem::file_size(path, error);
-            loaded += concat({"\n<truncated>Only the first ", std::to_string(text.size()), " of ",
-                              error ? "more" : std::to_string(size), " bytes of ", path, " were loaded.</truncated>"});
+            all += concat({"\n<truncated>Only the first ", std::to_string(read->size()), " of ",
+                           error ? "more" : std::to_string(size), " bytes of ", path, " were loaded.</truncated>"});
         }
-        if (!heading.empty()) all += concat({all.empty() ? "" : "\n\n", heading, directory, ":\n\n"});
-        all += loaded;
         return;
     }
 }

@@ -3,15 +3,13 @@
 
 #include "system-prompt.h"
 
-#include <string>
 #include <string_view>
 
-#include "concat.h"
 #include "model-catalog.h"
 
 namespace microcodex {
 
-std::string codingAgentSystemPrompt(const Provider provider, const std::string_view skills, const bool interactive) {
+SystemPrompt codingAgentSystemPrompt(const Provider provider, const std::string_view skills, const bool interactive) {
     constexpr std::string_view introduction =
         R"MCPROMPT(You are MicroCodex, a coding agent. You and the user share one workspace, and your job is to collaborate with them until their goal is genuinely handled.
 
@@ -166,10 +164,18 @@ The user's instructions take precedence over guidelines provided in a skill.)MCP
 
     const auto& paths = defaults(provider);
     const bool has_override = !paths.instruction_override.empty();
-    return concat({introduction, "`", paths.instruction_file, "` files.", has_override ? " Prefer `" : "",
-                   paths.instruction_override, has_override ? "` in the same directory when present." : "", rules,
-                   paths.home_variable, constraints, skills,
-                   interactive ? "" : "\n\nThis session ends with your turn, and background commands stop with it."});
+    return {introduction,
+            "`",
+            paths.instruction_file,
+            "` files.",
+            has_override ? " Prefer `" : "",
+            paths.instruction_override,
+            has_override ? "` in the same directory when present." : "",
+            rules,
+            paths.home_variable,
+            constraints,
+            skills,
+            interactive ? "" : "\n\nThis session ends with your turn, and background commands stop with it."};
 }
 
 }  // namespace microcodex

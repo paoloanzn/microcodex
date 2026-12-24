@@ -59,7 +59,8 @@ server asks.
 Login scenarios make the mock server refuse the saved token and play the login
 server too, through `MICROCODEX_OAUTH_ISSUER`. They check that the login is
 renewed at startup and during a turn, that two processes renew it once between
-them, and that nothing else in `auth.json` changes.
+them, that nothing else in `auth.json` changes, and that a token response
+over 1 MiB is rejected without printing its contents.
 The Anthropic cases in `002-prompt.sh` drive the loopback PKCE callback and
 refresh against the same fake issuer, with a separate `anthropic.json`. The
 mock Claude Code selector checks the startup request, newest enabled Opus,

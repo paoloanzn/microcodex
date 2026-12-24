@@ -1171,11 +1171,13 @@ end
 # capitals: both are case-insensitive (RFC 9112 sections 7 and 7.1).
 def send_chunked_response(socket, status, reason, content_type, body)
   chunks = body.b.scan(/.{1,40}/m).map { |chunk| "#{chunk.bytesize.to_s(16).upcase}\r\n#{chunk}\r\n" }
+  # The framing header must still be recognized when it spans several reads.
+  padding = content_type == "application/json" ? " " * 8192 : ""
   socket.write(
     "HTTP/1.1 #{status} #{reason}\r\n" \
     "Content-Type: #{content_type}\r\n" \
     "Connection: close\r\n" \
-    "Transfer-Encoding: Chunked\r\n\r\n#{chunks.join}0\r\n\r\n"
+    "Transfer-Encoding: #{padding}Chunked\r\n\r\n#{chunks.join}0\r\n\r\n"
   )
 end
 
@@ -1232,18 +1234,22 @@ def serve_login(server, scenario)
   valid = scenario == "login-renewal" ? %w[second third] : %w[second]
   refresh_tokens = %w[test-refresh-token second-refresh]
   token = nil
-  answers_left = {"login-shared" => 2, "login-ended" => 0}.fetch(scenario, 1)
+  answers_left = scenario == "login-shared" ? 2 : 1
   renewals = 0
   loop do
     socket = server.accept
     request_line, headers, _body, payload = read_request(socket)
     if request_line == "POST /oauth/token HTTP/1.1"
-      if scenario == "login-ended"
-        send_response(socket, 400, "Bad Request", "application/json",
-                      JSON.generate(error: "invalid_grant", error_description: "Log in again"))
+      if scenario == "login-ended" || scenario == "login-oversized"
+        if scenario == "login-oversized"
+          send_response(socket, 200, "OK", "application/json", JSON.generate(access_token: "x" * (1024 * 1024)))
+        else
+          send_response(socket, 400, "Bad Request", "application/json",
+                        JSON.generate(error: "invalid_grant", error_description: "Log in again"))
+        end
         renewals += 1
         socket.close
-        break if renewals == 2 # One for the models request, one for the turn.
+        return if renewals == 2 # One for the models request, one for the turn.
 
         next
       end
@@ -1263,9 +1269,9 @@ def serve_login(server, scenario)
       answers_left -= 1
     end
     socket.close
-    break if answers_left.zero? && scenario != "login-ended"
+    break if answers_left.zero?
   end
-  assert(valid.empty? || scenario == "login-ended", "the login was not renewed")
+  assert(valid.empty?, "the login was not renewed")
 end
 
 # Exercise the subscription wire protocol without using a real account. State

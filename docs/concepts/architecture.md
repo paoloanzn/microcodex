@@ -244,9 +244,12 @@ writes a checkpoint record and leaves the turns it summarized on disk. See
 the agent only through `Agent`'s public methods. Events are plain data
 (`AgentEvent`), so a front end can copy them into its own queue.
 
-**Bounded memory where it is cheap.** Most buffers that external input can
-grow have a limit: tool output sent to the model (64 KiB), stored HTTP bodies
-(64 KiB), a conversation record (16 MiB), the UI transcript (512 KiB),
+**Bounded memory where it is cheap.** The system prompt is quoted directly
+into the request from static text and the agent's skill catalog. The HTTP
+client passes successful streams directly to the decoder and keeps up to
+64 KiB for inference errors. Other limits apply to model catalogs (2 MiB),
+OAuth responses (1 MiB), tool output sent to the model (64 KiB),
+a conversation record (16 MiB), the UI transcript (512 KiB),
 credential files, and `SKILL.md` files. Two buffers are not bounded: the text and
 items of one streamed model reply, and the output of a `bash` command until it
 exits. The limits are listed in the reference pages.

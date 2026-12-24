@@ -32,7 +32,6 @@
 #include "model-catalog.h"
 #include "size-policy.h"
 #include "skills.h"
-#include "system-prompt.h"
 #include "tool.h"
 
 MICROCODEX_SIZE_BEGIN
@@ -235,7 +234,8 @@ bool isSubAgent() {
 AgentConfig makeCodingAgentConfig(const Provider provider, std::string model, const bool interactive) {
     AgentConfig config{.provider = provider};
     config.model = std::move(model);
-    config.instructions = codingAgentSystemPrompt(provider, availableSkillsInstructions(provider), interactive);
+    config.skills = availableSkillsInstructions(provider);
+    config.interactive = interactive;
     config.user_instructions = loadInstructions(provider);
     config.tools = makeCodingTools(interactive);
     return config;

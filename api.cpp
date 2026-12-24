@@ -37,6 +37,7 @@
 #include "oauth.h"
 #include "response-item.h"
 #include "size-policy.h"
+#include "system-prompt.h"
 #include "tool-execution.h"
 #include "tool.h"
 #include "workspace-snapshot.h"
@@ -662,6 +663,7 @@ namespace {
 // compactions differ only in the final instruction and availability of tools.
 struct SamplingRequest {
     const AgentConfig& config;
+    SystemPrompt instructions;
     std::string_view session;
     std::string_view identity;
     std::uint64_t generation;
@@ -672,7 +674,8 @@ struct SamplingRequest {
     // Replay dominates long requests. Allow for the prompt, schemas and
     // envelope up front, so adding the last item needn't copy the history.
     [[nodiscard]] std::size_t estimatedBytes() const {
-        std::size_t size = config.instructions.size() + leading.size() + final_item.size() + 1024;
+        std::size_t size = leading.size() + final_item.size() + 1024;
+        for (const auto part : instructions) size += part.size();
         for (const auto& item : items) size += item.size() + 1;
         if (final_item.empty() || config.provider == Provider::OpenAI) {
             for (const auto& tool : config.tools) {
@@ -689,7 +692,9 @@ std::string encode(const SamplingRequest& request) {
     const auto& config = request.config;
     std::string body;
     body.reserve(request.estimatedBytes());
-    json::append(body, R"({"model":$,"instructions":$,"input":[)", config.model, config.instructions);
+    json::append(body, R"({"model":$,"instructions":)", config.model);
+    json::appendJsonString(body, request.instructions);
+    body += R"(,"input":[)";
     appendInputItems(body, request.leading, request.items, request.final_item);
     body += ']';
     appendToolDefinitions<Provider::OpenAI>(body, config);
@@ -794,8 +799,9 @@ std::expected<std::string, std::string> encode(const SamplingRequest& request) {
     }
     const auto checksum_offset = body.size();
     body += R"(00000;"},{"type":"text","text":"You are a Claude agent, built on Anthropic's Claude Agent SDK."},)";
-    json::append(body, R"({"type":"text","text":$,"cache_control":{"type":"ephemeral"}}],"stream":true)",
-                 config.instructions);
+    body += R"({"type":"text","text":)";
+    json::appendJsonString(body, request.instructions);
+    body += R"(,"cache_control":{"type":"ephemeral"}}],"stream":true)";
     if (!request.identity.empty()) {
         std::string user_id(request.identity);
         json::append(user_id, R"(,"session_id":$})", request.session);
@@ -826,13 +832,15 @@ std::expected<std::string, std::string> Agent::buildRequestBody(const std::span<
     TRY_VOID(validateRequestConfig(config_));
     if (items.empty()) return std::unexpected("Conversation has no input");
     TRY_VOID(validateRequestTools(config_.tools));
-    const SamplingRequest request{.config = config_,
-                                  .session = session_id_,
-                                  .identity = client_identity_,
-                                  .generation = context_.compaction_generation,
-                                  .leading = config_.user_instructions,
-                                  .items = items,
-                                  .final_item = final_item};
+    const SamplingRequest request{
+        .config = config_,
+        .instructions = codingAgentSystemPrompt(config_.provider, config_.skills, config_.interactive),
+        .session = session_id_,
+        .identity = client_identity_,
+        .generation = context_.compaction_generation,
+        .leading = config_.user_instructions,
+        .items = items,
+        .final_item = final_item};
     if (config_.provider == Provider::Anthropic) return anthropic::encode(request);
     return openai::encode(request);
 }

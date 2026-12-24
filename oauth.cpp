@@ -400,31 +400,20 @@ struct Post {
 
 // Sends one request to the issuer. A response with any status is a success.
 std::expected<HttpResponse, std::string> send(const OAuthOptions& options, const Post& request) {
-    // Enforces the size cap with its own message; the transport keeps a
-    // bounded copy of the body for the caller.
-    const auto check_size = [](const std::string_view data, void* user_data) -> std::expected<void, std::string> {
-        auto& received = *static_cast<std::size_t*>(user_data);
-        received += data.size();
-        if (received > maximum_token_response_size) return std::unexpected("too large");
-        return {};
-    };
     const std::string url = concat({options.issuer, request.path});
     const std::array headers{std::string(request.content_type)};
-    std::size_t received = 0;
-    auto response = performHttpRequest(
-        {
-            .method = HttpMethod::Post,
-            .url = url,
-            .headers = headers,
-            .body = request.body,
-            .idle_timeout_seconds = options.token_request_timeout_seconds,
-            .total_timeout_seconds = options.token_request_timeout_seconds,
-            .maximum_response_bytes = maximum_token_response_size,
-            .stop_token = {},
-        },
-        check_size, nullptr, &received);
+    auto response = performHttpRequest({
+        .method = HttpMethod::Post,
+        .url = url,
+        .headers = headers,
+        .body = request.body,
+        .idle_timeout_seconds = options.token_request_timeout_seconds,
+        .total_timeout_seconds = options.token_request_timeout_seconds,
+        .maximum_response_bytes = maximum_token_response_size,
+        .stop_token = {},
+    });
     if (response) return std::move(*response);
-    if (received > maximum_token_response_size) return std::unexpected("OAuth token response is too large");
+    if (response.error().too_large) return std::unexpected("OAuth token response is too large");
     return std::unexpected("OAuth token request failed: " + response.error().message);
 }
 

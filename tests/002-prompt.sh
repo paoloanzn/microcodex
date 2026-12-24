@@ -239,6 +239,14 @@ Warning: Models API returned HTTP 401: token expired. Using built-in context lim
 Agent failed: API returned HTTP 401: token expired. Could not renew the login: OAuth token endpoint returned HTTP 400: Log in again
 STDERR
 
+expect_process "T2.45: a token response over 1 MiB fails without exposing the body" 1 \
+    run_with_mock login-oversized env CODEX_HOME="$ended_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex --model test-model Renew the login <<'STDOUT' 3<<'STDERR'
+STDOUT
+Warning: Models API returned HTTP 401: token expired. Using built-in context limits.
+Agent failed: API returned HTTP 401: token expired. Could not renew the login: OAuth token response is too large
+STDERR
+
 # Use the actual browser callback without ever visiting the authorization URL.
 # shellcheck disable=SC2154 # run.sh sets tests_run before sourcing this file.
 grant_dir=$TEST_WORKDIR/mock-$((tests_run + 2))

@@ -92,14 +92,19 @@ struct StreamState {
     bool completed = false;
 };
 
-void emitTextDelta(StreamState& state, const std::string_view text) {
-    if (state.events == nullptr || text.empty()) {
+// Reuse the decoded bytes for the event, or for the reply itself when
+// sampling without a listener (e.g. a compaction summary).
+void appendDelta(StreamState& state, std::string&& text) {
+    if (text.empty()) return;
+    if (state.events == nullptr) {
+        appendText(state.response.text, std::move(text));
         return;
     }
+    state.response.text += text;
     state.events->emit({
         .type = AgentEventType::TextDelta,
         .turn_id = state.turn_id,
-        .text = std::string(text),
+        .text = std::move(text),
     });
 }
 
@@ -107,8 +112,7 @@ namespace openai {
 
 std::expected<void, std::string> handleOutputTextDelta(const std::string_view data, StreamState& state) {
     TRY(delta, json::requiredJsonString(data, "delta"));
-    state.response.text += delta;
-    emitTextDelta(state, delta);
+    appendDelta(state, std::move(delta));
     return {};
 }
 
@@ -134,10 +138,7 @@ std::expected<void, std::string> handleResponseCompleted(const std::string_view 
 
     // Some compatible endpoints omit output_text.delta and provide
     // only the final message item. Emit that fallback exactly once.
-    if (state.response.text.empty() && !state.fallback_text.empty()) {
-        state.response.text = std::move(state.fallback_text);
-        emitTextDelta(state, state.response.text);
-    }
+    if (state.response.text.empty()) appendDelta(state, std::move(state.fallback_text));
     const auto tokens = [&response](const std::initializer_list<std::string_view> path) {
         return json::unsignedInteger<std::size_t>(json::valueAt(*response, path).value_or("")).value_or(0);
     };
@@ -226,9 +227,7 @@ std::expected<void, std::string> startBlock(StreamState& state, const std::strin
         block.data = item.string("data");
     } else if (block.type == "text") {
         block.text_start = state.response.text.size();
-        const auto text = item.optionalString("text").value_or("");
-        state.response.text += text;
-        emitTextDelta(state, text);
+        appendDelta(state, item.optionalString("text").value_or(""));
     }
     if (item.failed()) return item.error();
     return {};
@@ -251,15 +250,13 @@ std::expected<void, std::string> content(StreamState& state, const StreamEvent& 
     json::Reader delta(reader.value("delta"));
     const auto kind = delta.string("type");
     if (kind == "text_delta" && block.type == "text") {
-        const auto text = delta.string("text");
-        state.response.text += text;
-        emitTextDelta(state, text);
+        appendDelta(state, delta.string("text"));
     } else if (kind == "input_json_delta" && block.type == "tool_use") {
-        block.data += delta.string("partial_json");
+        appendText(block.data, delta.string("partial_json"));
     } else if (kind == "thinking_delta" && block.type == "thinking") {
-        block.data += delta.string("thinking");
+        appendText(block.data, delta.string("thinking"));
     } else if (kind == "signature_delta" && block.type == "thinking") {
-        block.signature += delta.string("signature");
+        appendText(block.signature, delta.string("signature"));
     }
     if (delta.failed()) return delta.error();
     return {};

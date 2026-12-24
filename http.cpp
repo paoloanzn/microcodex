@@ -741,7 +741,7 @@ public:
     // Reads the status line and headers, skipping interim 1xx responses.
     bool readHead() {
         for (;;) {
-            const std::optional<std::string> status_line = line();
+            const auto status_line = line();
             if (!status_line) return fail({.message = "Empty reply from server", .transient = true});
             const std::optional<std::uint64_t> status = parseStatus(*status_line);
             if (!status) return fail({.message = "Unsupported HTTP response"});
@@ -760,7 +760,7 @@ public:
         if (transfer_encoded_) content_length_.reset();
         std::uint64_t received = 0;
         while (!content_length_ || received < *content_length_) {
-            if (buffer_.empty() && !fill(1)) {
+            if (!available()) {
                 if (!content_length_ && !connection_.failure()) return true;  // the body ends with the connection
                 return fail({.message = concat({"transfer closed with ",
                                                 std::to_string(content_length_.value_or(received) - received),
@@ -771,9 +771,9 @@ public:
                 content_length_
                     ? static_cast<std::size_t>(std::min<std::uint64_t>(buffer_.size(), *content_length_ - received))
                     : buffer_.size();
-            if (!deliverBody(std::string_view(buffer_).substr(0, take))) return false;
+            if (!deliverBody(buffer_.substr(0, take))) return false;
             received += take;
-            buffer_.erase(0, take);
+            buffer_.remove_prefix(take);
         }
         return true;
     }
@@ -781,7 +781,7 @@ public:
     std::expected<HttpResponse, HttpError> result() {
         if (request_.stop_token.stop_requested())
             return std::unexpected(HttpError{.message = "HTTP request interrupted"});
-        if (!callback_error_.empty()) return std::unexpected(HttpError{.message = std::move(callback_error_)});
+        if (!callback_error_.message.empty()) return std::unexpected(std::move(callback_error_));
         if (failure_) {
             // A cut error body (such as HTTP 401) is no evidence that the
             // request itself can succeed on retry.
@@ -802,7 +802,7 @@ private:
     // Hands each header line, then the blank line ending them, to the caller.
     bool readHeaders() {
         for (;;) {
-            const std::optional<std::string> header = line();
+            const auto header = line();
             if (!header) return fail({.message = "Incomplete response head", .transient = true});
             if (*header == "\r\n" || *header == "\n") return deliverHeader("\r\n");
             noteFraming(*header);
@@ -813,43 +813,38 @@ private:
     // Skips the header lines of an interim response.
     bool skipHeaders() {
         for (;;) {
-            const std::optional<std::string> header = line();
+            const auto header = line();
             if (!header) return fail({.message = "Incomplete response head", .transient = true});
             if (*header == "\r\n" || *header == "\n") return true;
         }
     }
 
-    // Buffers at least `count` bytes; false at the end of the stream or on a
-    // read failure.
-    bool fill(const std::size_t count) {
-        std::array<char, 16384> chunk{};
-        while (buffer_.size() < count) {
-            const ssize_t received = connection_.read(chunk);
-            if (received <= 0) return false;
-            buffer_.append(chunk.data(), static_cast<std::size_t>(received));
-        }
+    // All consumers finish with their view before the next socket read.
+    bool available() {
+        if (!buffer_.empty()) return true;
+        const ssize_t received = connection_.read(chunk_);
+        if (received <= 0) return false;
+        buffer_ = {chunk_.data(), static_cast<std::size_t>(received)};
         return true;
     }
 
-    // The next status, header or chunk-size line, with its line ending. A
-    // line longer than maximum_line_bytes fails the transfer.
-    std::optional<std::string> line() {
-        std::size_t searched = 0;  // bytes already known to hold no newline
-        for (;;) {
-            const std::size_t end = buffer_.find('\n', searched);
-            const std::size_t length = end == std::string::npos ? buffer_.size() : end + 1;
-            if (length > maximum_line_bytes) {
+    // Borrow contiguous status, header and chunk-size lines directly. Only
+    // a line split across reads needs storage beyond the receive buffer.
+    std::optional<std::string_view> line() {
+        partial_.clear();
+        while (available()) {
+            const auto end = buffer_.find('\n');
+            const auto part = buffer_.substr(0, end == std::string_view::npos ? end : end + 1);
+            if (part.size() > maximum_line_bytes - partial_.size()) {
                 fail({.message = concat({"Response line exceeds ", std::to_string(maximum_line_bytes), " bytes"})});
                 return std::nullopt;
             }
-            if (end != std::string::npos) {
-                std::string text = buffer_.substr(0, length);
-                buffer_.erase(0, length);
-                return text;
-            }
-            searched = buffer_.size();
-            if (!fill(searched + 1)) return std::nullopt;
+            buffer_.remove_prefix(part.size());
+            if (end != std::string_view::npos && partial_.empty()) return part;
+            partial_ += part;
+            if (end != std::string_view::npos) return partial_;
         }
+        return std::nullopt;
     }
 
     void noteFraming(const std::string_view header) {
@@ -872,7 +867,7 @@ private:
 
     bool readChunked() {
         for (;;) {
-            const std::optional<std::string> size_line = line();
+            const auto size_line = line();
             if (!size_line) {
                 return fail({.message = "transfer closed with outstanding read data remaining", .transient = true});
             }
@@ -880,12 +875,12 @@ private:
             if (!size) return fail({.message = "Illegal or missing hexadecimal sequence in chunked-encoding"});
             if (*size == 0) return true;  // trailers are ignored; the connection closes
             for (std::uint64_t remaining = *size; remaining > 0;) {
-                if (buffer_.empty() && !fill(1)) {
+                if (!available()) {
                     return fail({.message = "transfer closed with outstanding read data remaining", .transient = true});
                 }
                 const auto take = static_cast<std::size_t>(std::min<std::uint64_t>(buffer_.size(), remaining));
-                if (!deliverBody(std::string_view(buffer_).substr(0, take))) return false;
-                buffer_.erase(0, take);
+                if (!deliverBody(buffer_.substr(0, take))) return false;
+                buffer_.remove_prefix(take);
                 remaining -= take;
             }
             if (!line()) {  // the chunk's own line ending
@@ -895,14 +890,16 @@ private:
     }
 
     bool deliverBody(const std::string_view data) {
-        if (!deliver(handlers_.body, data, "HTTP body callback failed")) return false;
-        const std::size_t remaining =
-            request_.maximum_response_bytes - std::min(body_.size(), request_.maximum_response_bytes);
-        body_.append(data.substr(0, remaining));
+        // Stream only successful replies. HTTP errors need a bounded body
+        // for diagnostics and retries, not a second copy in the SSE parser.
+        if (handlers_.body != nullptr && status_ >= 200 && status_ < 300)
+            return deliver(handlers_.body, data, "HTTP body callback failed");
+        const auto remaining = request_.maximum_response_bytes - body_.size();
         if (handlers_.body == nullptr && data.size() > remaining) {
-            callback_error_ = "HTTP response exceeds its size limit";
+            callback_error_ = {.message = "HTTP response exceeds its size limit", .too_large = true};
             return false;
         }
+        body_.append(data.substr(0, remaining));
         return true;
     }
 
@@ -916,14 +913,14 @@ private:
         if (handler == nullptr) return true;
         try {
             if (auto handled = handler(data, handlers_.user_data); !handled) {
-                callback_error_ = std::move(handled.error());
+                callback_error_.message = std::move(handled.error());
                 return false;
             }
         } catch (const std::exception& error) {
-            callback_error_ = concat({what, ": ", error.what()});
+            callback_error_.message = concat({what, ": ", error.what()});
             return false;
         } catch (...) {
-            callback_error_ = what;
+            callback_error_.message = what;
             return false;
         }
         return true;
@@ -936,13 +933,15 @@ private:
     Connection& connection_;
     const HttpRequest& request_;
     Handlers handlers_;
-    std::string buffer_;  // received bytes not yet consumed
+    std::array<char, 4096> chunk_{};
+    std::string_view buffer_;  // unread suffix of chunk_
+    std::string partial_;
     long status_ = 0;
     std::optional<std::uint64_t> content_length_;
     bool transfer_encoded_ = false;
     bool chunked_ = false;
     std::string body_;
-    std::string callback_error_;
+    HttpError callback_error_;
     std::optional<Failure> failure_;
 };
 

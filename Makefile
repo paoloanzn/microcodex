@@ -54,13 +54,13 @@ ifeq ($(WERROR),1)
 WARNINGS += -Werror
 endif
 
-# -Oz shrinks the macOS executable, including C++ library templates. On
-# static Linux it increases the resident code for a one-shot prompt, so use
-# -Os with the tuned inlining threshold below. Keep vendored C at -Os.
-CXX_SIZE := -Os
+# -Oz shrinks both C++ and the vendored C libraries on macOS. On static
+# Linux it increases resident code for a one-shot prompt, so keep -Os
+# with the tuned C++ inlining threshold below.
+SIZE_OPT := -Os
 OPTIMIZATION := -ffunction-sections -fdata-sections
 ifeq ($(UNAME_S),Darwin)
-CXX_SIZE := -Oz
+SIZE_OPT := -Oz
 OPTIMIZATION += -flto
 DEAD_STRIP := -Wl,-dead_strip
 else ifeq ($(STATIC),1)
@@ -79,10 +79,10 @@ endif
 
 # TLS comes from BearSSL, built from vendor/bearssl with the other sources, so
 # the executable links only the C and C++ runtime libraries.
-CXXFLAGS := -std=c++23 $(CXX_SIZE) $(OPTIMIZATION) $(WARNINGS) -pthread $(PLATFORM_FLAGS) -isystem vendor/termbox2 \
+CXXFLAGS := -std=c++23 $(SIZE_OPT) $(OPTIMIZATION) $(WARNINGS) -pthread $(PLATFORM_FLAGS) -isystem vendor/termbox2 \
 	-isystem vendor/md4c/src -isystem vendor/bearssl/inc
-CFLAGS   := -std=c17 -Os $(OPTIMIZATION) -Wall -Wextra $(PLATFORM_FLAGS) -Ivendor/bearssl/inc -Ivendor/bearssl/src
-LDFLAGS  := $(CXX_SIZE) $(OPTIMIZATION) $(DEAD_STRIP) -pthread $(PLATFORM_FLAGS)
+CFLAGS   := -std=c17 $(SIZE_OPT) $(OPTIMIZATION) -Wall -Wextra $(PLATFORM_FLAGS) -Ivendor/bearssl/inc -Ivendor/bearssl/src
+LDFLAGS  := $(SIZE_OPT) $(OPTIMIZATION) $(DEAD_STRIP) -pthread $(PLATFORM_FLAGS)
 LDLIBS   :=
 ifeq ($(STATIC),1)
 # libc++ 19 still marks std::jthread and std::stop_token experimental.
@@ -184,7 +184,7 @@ $(BUILD_DIR)/%.cpp.o: %.cpp Makefile
 	@echo "Compiling $< -> $@"
 	@$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD_DIR)/%.c.o: %.c
+$(BUILD_DIR)/%.c.o: %.c Makefile
 	@mkdir -p $(dir $@)
 	@echo "Compiling $< -> $@"
 	@$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
