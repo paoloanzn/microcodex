@@ -61,7 +61,7 @@ microcodex --continue
 ```shell
 microcodex login anthropic
 microcodex --provider anthropic
-microcodex --provider anthropic --model claude-opus-4-6 "Review this diff"
+microcodex --provider anthropic --model claude-sonnet-5-6 "Review this diff"
 microcodex logout anthropic
 ```
 
@@ -75,11 +75,23 @@ It uses OAuth, not an API key.
 
 ### Choosing a provider and continuing a conversation
 
-`--provider openai` is the default for new conversations. `--provider anthropic`
-starts on `claude-sonnet-4-6`. Model names never select a provider. `resume ID`
-and `--continue` restore the saved provider. Passing `--provider` to `--continue`
-chooses that provider's most recent conversation in the current directory.
-In a session, `/resume` and `/model` stay with the current provider.
+OpenAI is the default, including for `list`, `show`, `resume` and `--continue`.
+Each command looks only in the selected provider's home. To work with Claude
+history, put `--provider anthropic` before the command:
+
+```shell
+microcodex --provider anthropic list
+microcodex --provider anthropic show ID
+microcodex --provider anthropic resume ID
+microcodex --provider anthropic --continue
+```
+
+`--continue` picks the most recent conversation in the current directory.
+Resume keeps the saved model unless you pass `--model`. New Anthropic sessions
+start on the newest enabled Opus in the Claude Code model picker, or
+`claude-opus-5-6` if the catalog is unavailable. Neither a model name nor a
+conversation ID selects a provider. `/resume` and `/model` stay with the
+current provider.
 
 Servers and long waits, such as "tell me when CI is done", run in the
 background: you can go on working, and the model picks up when the command
@@ -92,10 +104,11 @@ To choose how hard the model thinks, pass `--effort` or set `MICROCODEX_EFFORT`
 microcodex --effort high "Find the failing test, fix it, and run the relevant test suite"
 ```
 
-Accepted values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`,
-`ultra`, and `persistent`; the default is `medium`. Empty or unknown values are
-rejected with an error. OpenAI uses `reasoning.effort`; Anthropic uses adaptive
-thinking with `output_config.effort`. See the [CLI reference](docs/reference/cli.md) for mappings.
+Use `/effort` to see the levels available for the current model. Anthropic
+models can offer `low`, `medium`, `high`, `xhigh` and `max`. Some offer fewer
+levels or no adjustable effort. OpenAI also accepts `none`, `minimal`, `ultra`
+and `persistent`. The default is `medium` where supported. Unsupported values
+are rejected. See the [CLI reference](docs/reference/cli.md) for details.
 
 > [!WARNING]
 > MicroCodex is not a sandbox. Before starting the user's shell, it applies a
@@ -107,14 +120,16 @@ thinking with `output_config.effort`. See the [CLI reference](docs/reference/cli
 
 ### Instructions
 
-For OpenAI, global instructions go in `$CODEX_HOME/AGENTS.md` (default
-`~/.codex/AGENTS.md`). Anthropic looks in `$CLAUDE_CONFIG_DIR` (default
-`~/.claude`) and prefers `CLAUDE.md` over `AGENTS.md` there and in the project.
-Where `AGENTS.md` is used, `AGENTS.override.md` in the same directory takes
-its place when it exists.
-Instructions for one project go in `AGENTS.md` files in the project, from the
-root of its git repository down to the directory you work in. The files are
-read at startup and sent with every request; at most 32 KiB of each is used.
+| Provider | Global instructions | Project instructions |
+|---|---|---|
+| OpenAI | `$CODEX_HOME/AGENTS.md` (default `~/.codex/AGENTS.md`) | `AGENTS.md` |
+| Anthropic | `$CLAUDE_CONFIG_DIR/CLAUDE.md` (default `~/.claude/CLAUDE.md`) | `CLAUDE.md` |
+
+OpenAI uses a nonblank `AGENTS.override.md` instead of `AGENTS.md` in the
+same directory. Neither provider falls back to the other's files. MicroCodex
+reads global instructions first, then project files from the Git root down to
+the working directory. It reads them at startup and sends up to 32 KiB of
+each with every request.
 
 ### Using skills
 

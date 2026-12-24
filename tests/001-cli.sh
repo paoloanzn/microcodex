@@ -9,15 +9,16 @@ expect_process "T1.1: help describes every CLI mode" 0 \
 Usage:
   microcodex login [openai|anthropic|--device-auth]
   microcodex logout [openai|anthropic]
-  microcodex list
-  microcodex show ID
+  microcodex [--provider openai|anthropic] list
+  microcodex [--provider openai|anthropic] show ID
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] --continue [PROMPT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] serve [resume ID]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] PROMPT
 
-Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
+OpenAI effort: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
+Anthropic effort: low, medium, high, xhigh, max (varies by model)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
 STDOUT
 STDERR
@@ -27,15 +28,16 @@ expect_process "T1.2: --model requires a value" 1 \
 Usage:
   microcodex login [openai|anthropic|--device-auth]
   microcodex logout [openai|anthropic]
-  microcodex list
-  microcodex show ID
+  microcodex [--provider openai|anthropic] list
+  microcodex [--provider openai|anthropic] show ID
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] --continue [PROMPT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] serve [resume ID]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] PROMPT
 
-Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
+OpenAI effort: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
+Anthropic effort: low, medium, high, xhigh, max (varies by model)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
 STDOUT
 --model requires a model name
@@ -46,15 +48,16 @@ expect_process "T1.9: --model rejects an option-looking value" 1 \
 Usage:
   microcodex login [openai|anthropic|--device-auth]
   microcodex logout [openai|anthropic]
-  microcodex list
-  microcodex show ID
+  microcodex [--provider openai|anthropic] list
+  microcodex [--provider openai|anthropic] show ID
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] --continue [PROMPT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] serve [resume ID]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] PROMPT
 
-Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
+OpenAI effort: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
+Anthropic effort: low, medium, high, xhigh, max (varies by model)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
 STDOUT
 --model requires a model name
@@ -84,15 +87,16 @@ expect_process "T1.6: --effort requires a value" 1 \
 Usage:
   microcodex login [openai|anthropic|--device-auth]
   microcodex logout [openai|anthropic]
-  microcodex list
-  microcodex show ID
+  microcodex [--provider openai|anthropic] list
+  microcodex [--provider openai|anthropic] show ID
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] --continue [PROMPT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] serve [resume ID]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] PROMPT
 
-Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
+OpenAI effort: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
+Anthropic effort: low, medium, high, xhigh, max (varies by model)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
 STDOUT
 --effort requires an effort value (expected one of: none, minimal, low, medium, high, xhigh, max, ultra, persistent)
@@ -103,15 +107,16 @@ expect_process "T1.7: --effort rejects an unknown value" 1 \
 Usage:
   microcodex login [openai|anthropic|--device-auth]
   microcodex logout [openai|anthropic]
-  microcodex list
-  microcodex show ID
+  microcodex [--provider openai|anthropic] list
+  microcodex [--provider openai|anthropic] show ID
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] --continue [PROMPT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] serve [resume ID]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] PROMPT
 
-Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
+OpenAI effort: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
+Anthropic effort: low, medium, high, xhigh, max (varies by model)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
 STDOUT
 --effort: unsupported reasoning effort 'turbo' (expected one of: none, minimal, low, medium, high, xhigh, max, ultra, persistent)
@@ -122,16 +127,24 @@ expect_process "T1.8: --effort rejects an empty value" 1 \
 Usage:
   microcodex login [openai|anthropic|--device-auth]
   microcodex logout [openai|anthropic]
-  microcodex list
-  microcodex show ID
+  microcodex [--provider openai|anthropic] list
+  microcodex [--provider openai|anthropic] show ID
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] --continue [PROMPT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] serve [resume ID]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT]
   microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] PROMPT
 
-Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
+OpenAI effort: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
+Anthropic effort: low, medium, high, xhigh, max (varies by model)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
 STDOUT
 --effort requires an effort value (expected one of: none, minimal, low, medium, high, xhigh, max, ultra, persistent)
+STDERR
+
+expect_process "T1.10: --effort checks the provider even when --provider comes later" 1 \
+    env PATH="$TEST_BIN_DIR:$PATH" MICROCODEX_API_ENDPOINT=http://127.0.0.1:1/v1/messages \
+        sh -c 'microcodex --effort ultra --provider anthropic hi >/dev/null' <<'STDOUT' 3<<'STDERR'
+STDOUT
+--effort: unsupported reasoning effort 'ultra' (expected one of: low, medium, high, xhigh, max)
 STDERR

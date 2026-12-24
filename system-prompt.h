@@ -3,12 +3,14 @@
 
 #pragma once
 
+#include <string>
 #include <string_view>
+
+#include "model-catalog.h"
 
 namespace microcodex {
 
-// Base coding-agent instructions. Session-specific context such as the
-// available skills catalog is appended when the agent config is created.
-std::string_view codingAgentSystemPrompt();
+// Assemble the shared prompt, provider guidance and session context in one allocation.
+std::string codingAgentSystemPrompt(Provider provider, std::string_view skills, bool interactive);
 
 }  // namespace microcodex

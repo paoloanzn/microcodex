@@ -460,7 +460,7 @@ void Session::apply(const RewindConversation& rewind) {
     if (rewind.fork && previous_id) {
         show(AgentEventType::Notice,
              concat({"Forked from conversation ", *previous_id, " at turn ", std::to_string(target),
-                     ". Resume the original with: microcodex resume ", *previous_id}));
+                     ". Resume the original with: ", resumeCommandPrefix(api_.provider()), *previous_id}));
     }
     show(AgentEventType::Draft, std::move(*text));
     show(AgentEventType::Status, concat({rewind.fork ? "Forked at turn " : "Rewound to turn ", std::to_string(target),

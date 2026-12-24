@@ -10,7 +10,6 @@
 #include <filesystem>
 #include <functional>
 #include <map>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -81,12 +80,15 @@ struct RecordSpan {
 };
 
 std::expected<std::filesystem::path, std::string> conversationDirectory(Provider provider);
-// The file of the saved conversation `id`, with or without ".jsonl".
-std::expected<std::filesystem::path, std::string> conversationPath(std::string_view id,
-                                                                   std::optional<Provider> provider = {});
-// Every saved conversation, newest first. With `recent`, only those the user
-// started in the working directory and sent a message in, last used first.
-std::expected<ConversationList, std::string> listConversations(bool recent, std::optional<Provider> provider = {});
+// Resolve IDs (with or without ".jsonl") only in the selected provider's home.
+std::expected<std::filesystem::path, std::string> conversationPath(std::string_view id, Provider provider);
+// This provider's conversations, newest first. With `recent`, only those the
+// user started in the working directory and sent a message in, last used first.
+std::expected<ConversationList, std::string> listConversations(bool recent, Provider provider);
+
+constexpr std::string_view resumeCommandPrefix(const Provider provider) {
+    return provider == Provider::Anthropic ? "microcodex --provider anthropic resume " : "microcodex resume ";
+}
 
 // ConversationFile is the sole durable representation of a conversation.
 // It stores terminal turns (completed or explicitly interrupted), compaction
@@ -108,7 +110,8 @@ public:
                                                              const ConversationMetadata& metadata,
                                                              const ConversationFile& source);
 
-    std::expected<ResumedConversation, std::string> resume();
+    // Validate ownership before loading history or recovering an interrupted turn.
+    std::expected<ResumedConversation, std::string> resume(Provider provider);
 
     // `snapshot` is the workspace snapshot taken before the turn, or empty.
     std::expected<void, std::string> appendTurn(std::uint64_t number, std::string_view id,

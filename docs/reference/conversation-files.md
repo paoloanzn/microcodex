@@ -14,6 +14,11 @@ $CLAUDE_CONFIG_DIR/conversations/<id>.jsonl  # Anthropic
 ```
 
 `CODEX_HOME` defaults to `~/.codex` and `CLAUDE_CONFIG_DIR` to `~/.claude`.
+`list`, `show`, `resume` and `--continue` use only the selected home, including
+when both homes contain the same ID. The default is OpenAI. Pass
+`--provider anthropic` before the command to use Claude history. Files with mismatched
+provider metadata are skipped by listing and rejected by `show` and resume.
+
 `<id>` is the conversation ID, a random UUID. The directory is created
 with mode `0700`, and each file is created with mode `0600`. Creating a file never replaces an existing one.
 
@@ -49,6 +54,7 @@ this line. `--continue` and `/resume` also read the first message.
 | `id` | string | The conversation ID. It matches the file name. |
 | `created_at` | string | UTC time in the form `2026-11-19T13:35:23Z`. `list` sorts by this field. |
 | `working_directory` | string | Absolute path of the directory MicroCodex was started in. `resume` changes to it. |
+| `provider` | string | `anthropic` for Claude conversations. Absent for OpenAI, including older files. |
 | `model` | string | Model the conversation started with. `resume` uses it unless a [`model`](#model) record or `--model` says otherwise. |
 | `sub_agent` | boolean | `true` in the conversation of a sub-agent, and absent otherwise. `--continue` and `/resume` leave these out. |
 

@@ -119,9 +119,9 @@ flowchart TB
 | `conversation.cpp` | `ConversationFile`: append-only JSONL storage, resume, forks and history paging. Also the list of saved conversations. See [conversation files](../reference/conversation-files.md). |
 | `workspace-snapshot.cpp` | Workspace snapshots: the git trees that record the files before each turn, and restoring them for `/rewind` and `/fork`. See [workspace snapshots](conversation-state.md#workspace-snapshots). |
 | `response-item.cpp` | Builds and inspects conversation items and groups them into Anthropic messages. |
-| `model-catalog.cpp` | Provides OpenAI's remote and Anthropic's local catalogs and converts context windows into compaction limits. |
+| `model-catalog.cpp` | Fetches the OpenAI or Claude Code catalog, selects the latest enabled Opus for new Anthropic sessions and converts context windows into compaction limits. |
 | `agent.cpp` | `makeCodingTools()` and `makeCodingAgentConfig()`: the seven built-in definitions, including the `agent` tool that starts sub-agents, `ask_user_question` for interactive sessions, and the instructions sent with every request. |
-| `system-prompt.cpp`, `skills.cpp` | The base instructions, the catalog of `SKILL.md` files appended to them, and the `AGENTS.md` loader. |
+| `system-prompt.cpp`, `skills.cpp` | The base instructions, the catalog of `SKILL.md` files appended to them, and the `AGENTS.md` or `CLAUDE.md` loader. |
 | `tool.h`, `tool.cpp` | The public tool interface. `builtin-tool.h` makes a built-in tool's JSON Schema and adapter from its list of parameters at compile time. See [tools](tools.md). |
 | `read.cpp`, `write.cpp`, `edit.cpp`, `glob.cpp`, `bash.cpp`, `bash-safety.cpp`, `ask-user-question.cpp` | The built-in tools. See [built-in tools](../reference/built-in-tools.md). |
 | `http.cpp` | `performHttpRequest()`: one synchronous HTTP/1.1 request over BearSSL TLS, with proxy support, streaming callbacks, timeouts and cancellation. |
@@ -136,15 +136,17 @@ flowchart TB
 not start an agent. Otherwise it builds a session in this order:
 
 1. Parse `--provider`, `--model`, `--effort`, `--continue`, `resume ID` and the prompt words.
-2. For `resume` and `--continue`, restore the conversation's provider and
-   working directory and take its model unless `--model` was given. Reject a
-   conflicting explicit provider before loading any credentials.
+2. Resolve `list`, `show`, `resume` and `--continue` only in the selected
+   provider's home (OpenAI by default). Check the saved provider before
+   loading any history. For resume, restore the working directory and take
+   the newest saved model unless `--model` was given.
 3. Load `auth.json` for OpenAI (the default) or `anthropic.json` for Anthropic.
    Without credentials, suggest the matching `login` command.
 4. Build the config with `makeCodingAgentConfig()`, then apply, in order:
    `MICROCODEX_EFFORT`, `MICROCODEX_API_ENDPOINT`, the model catalog's
-   context limits, and the compaction and timeout variables. A failed catalog
-   request only prints a warning and keeps the built-in limits.
+   context limits, and the compaction and timeout variables. If discovery
+   fails, warn and use the built-in Anthropic catalog or, for OpenAI, the
+   built-in context limits.
 5. With a prompt, run one turn and print the answer (`runPrompt()`).
    Otherwise, build the slash command registry
    (`makeBuiltinSlashCommands()`) and start `serve` (`runServe()`) or the

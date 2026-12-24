@@ -147,7 +147,7 @@ std::optional<SkillMetadata> readSkillMetadata(const std::filesystem::path& path
 }  // namespace
 
 std::filesystem::path providerHome(const Provider provider) {
-    const auto paths = defaults(provider);
+    const auto& paths = defaults(provider);
     if (const auto configured = io::environmentValue(paths.home_variable); !configured.empty()) return configured;
     const std::string_view home = io::environmentValue("HOME");
     return home.empty() ? std::filesystem::path{} : std::filesystem::path(home) / paths.home_folder;
@@ -222,10 +222,9 @@ bool truncateInstructions(std::string& text) {
 // directory's name when there is a heading.
 void addInstructions(std::string& all, const std::string& directory, const std::string_view heading,
                      const Provider provider) {
-    // Claude's own instructions take priority when present. Shared projects
-    // can still supply AGENTS.md to both providers.
-    for (const char* name : {"CLAUDE.md", "AGENTS.override.md", "AGENTS.md"}) {
-        if (provider == Provider::OpenAI && std::string_view(name) == "CLAUDE.md") continue;
+    const auto& paths = defaults(provider);
+    for (const auto name : {paths.instruction_override, paths.instruction_file}) {
+        if (name.empty()) continue;
         const std::string path = concat({directory, "/", name});
         std::error_code error;
         if (!std::filesystem::is_regular_file(path, error)) continue;

@@ -25,10 +25,11 @@ new state.
 
 The built-in values are a fallback for a model with a 272,000-token window.
 At startup, `main.cpp` replaces the first two with values from the active
-provider's catalog (`model-catalog.cpp`). For Anthropic the catalog is local:
-Sonnet 4.6 and Opus 4.6–4.8 use a 1,000,000-token window, 950,000 usable
-tokens and a 900,000-token compaction threshold. For OpenAI the values
-come from `/models`:
+provider's catalog (`model-catalog.cpp`). For Anthropic the Claude Code
+selector supplies each model's `runtime.max_input_tokens`. MicroCodex uses
+95% of that window and compacts at 90%. For example, a 1,000,000-token
+window gives 950,000 usable tokens and a 900,000-token compaction threshold.
+For OpenAI the values come from `/models`:
 
 - `context_limit_tokens` = `context_window` × `effective_context_window_percent`
   (95% when the model does not say);
@@ -53,8 +54,8 @@ which is the smaller of `compact_at_tokens` and `context_limit_tokens`. The
 size is the larger of two numbers:
 
 - `usage.input_tokens` reported by the last completed request;
-- an estimate of the current items, plus the
-  [AGENTS.md](turn-lifecycle.md#agentsmd-files) message: their
+- an estimate of the current items and the message built from
+  [instruction files](turn-lifecycle.md#instruction-files): their
   total bytes divided by 3, rounded up (`estimateContextTokens()`). Code and JSON use more tokens per byte than
   prose, so this is deliberately cautious, and it needs no tokenizer.
 

@@ -47,26 +47,8 @@ namespace microcodex {
 
 namespace {
 
-// Accepted effort values mirror the official Codex client's ReasoningEffort
-// set (openai/codex codex-rs/protocol/src/openai_models.rs).
-constexpr auto reasoning_effort_values = std::to_array<std::string_view>({
-    "none",
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-    "ultra",
-    "persistent",
-});
-
-// Wire value for the reasoning effort. The configuration keeps the value the
-// user chose, so it can be shown back to them, and only the request carries
-// the mapped one. The Responses API calls "persistent" "disabled". "ultra" is
-// not a sampling effort of its own: Codex uses it to also run sub-agents, and
-// sends the model's highest single-agent effort. MicroCodex has no sub-agents,
-// so "ultra" is an alias for "max", which every GPT-6 model supports.
+// OpenAI keeps Codex's user-facing names. Only the Responses request maps
+// them to wire values; selecting "ultra" does not start sub-agents.
 std::string_view wireReasoningEffort(const std::string_view effort) {
     if (effort == "persistent") return "disabled";
     if (effort == "ultra") return "max";
@@ -167,7 +149,8 @@ std::expected<void, std::string> validateRequestConfig(const AgentConfig& config
              Check(config.access_token.empty(), "Access token cannot be empty"),
              Check(config.model.empty(), "Model cannot be empty"),
              Check(config.endpoint.empty(), "Endpoint cannot be empty"),
-             Check(config.reasoning_effort.empty(), "Reasoning effort cannot be empty"),
+             Check(config.reasoning_effort.empty() && config.provider == Provider::OpenAI,
+                   "Reasoning effort cannot be empty"),
              Check(config.idle_timeout_seconds <= 0, "Idle timeout must be greater than zero"),
              Check(config.maximum_tool_rounds == 0, "Maximum tool rounds must be greater than zero"),
              Check(config.maximum_parallel_tool_calls == 0, "Maximum parallel tool calls must be greater than zero"),
@@ -207,11 +190,11 @@ void appendInputItems(std::string& body, const std::string_view leading_item, co
     if (!final_item.empty()) append(final_item);
 }
 
-// The text of the AGENTS.md files, wrapped the way the model expects user
-// instructions.
-std::string userInstructionsItem(const std::string_view text) {
-    if (text.empty()) return {};
-    return userMessageItem(concat({"# AGENTS.md instructions\n\n<INSTRUCTIONS>\n", text, "\n</INSTRUCTIONS>"}));
+std::string userInstructionsItem(const AgentConfig& config) {
+    if (config.user_instructions.empty()) return {};
+    return userMessageItem(
+        concat({"# ", defaults(config.provider).instruction_file, " instructions\n\n<INSTRUCTIONS>\n",
+                config.user_instructions, "\n</INSTRUCTIONS>"}));
 }
 
 // Only the tool envelope is specialized, not the turn or HTTP loops. The
@@ -249,30 +232,14 @@ void appendUnexecutedToolOutputs(std::vector<std::string>& items, const std::spa
 
 }  // namespace
 
-std::span<const std::string_view> reasoningEffortValues() noexcept { return reasoning_effort_values; }
-
-std::string reasoningEffortList() {
-    std::string list;
-    for (const std::string_view value : reasoning_effort_values) {
-        if (!list.empty()) list += ", ";
-        list += value;
-    }
-    return list;
-}
-
-std::expected<void, std::string> validateReasoningEffort(const std::string_view effort, const std::string_view source) {
-    if (std::ranges::find(reasoning_effort_values, effort) != reasoning_effort_values.end()) return {};
-    const bool missing = effort.empty();
-    return std::unexpected(concat({source, missing ? " requires an effort value" : ": unsupported reasoning effort '",
-                                   effort, missing ? "" : "'", " (expected one of: ", reasoningEffortList(), ")"}));
-}
-
 Agent::Agent(AgentConfig config)
     : config_(std::move(config)),
-      user_instructions_item_(userInstructionsItem(config_.user_instructions)),
       compactor_(config_.compaction),
       client_identity_(config_.provider == Provider::OpenAI ? makeUuid() : claudeIdentity(config_.account_id)),
-      session_id_(makeUuid()) {}
+      session_id_(makeUuid()) {
+    // The raw files can be large. Keep only the reusable message for replay.
+    config_.user_instructions = userInstructionsItem(config_);
+}
 
 Agent::Agent(AgentConfig config, AgentEventEmitter& events) : Agent(std::move(config)) { events_ = &events; }
 
@@ -365,13 +332,12 @@ void Agent::installResumed(ResumedConversation resumed, ConversationFile file) {
 
 std::expected<void, std::string> Agent::openConversation(const std::filesystem::path& path, const bool keep_model) {
     TRY(file, ConversationFile::open(path));
-    TRY(resumed, file.resume());
+    TRY(resumed, file.resume(config_.provider));
     const ConversationMetadata& metadata = resumed.metadata;
-    if (metadata.provider != config_.provider) return std::unexpected("Conversation belongs to another provider");
     std::error_code error;
     if (!keep_model && std::filesystem::current_path(error) != metadata.working_directory) {
         return std::unexpected(concat({"Conversation '", metadata.id, "' belongs to ", metadata.working_directory,
-                                       ". Quit and run: microcodex resume ", metadata.id}));
+                                       ". Quit and run: ", resumeCommandPrefix(config_.provider), metadata.id}));
     }
     // Resuming with another model, through --model or because the catalog no
     // longer has the saved one, is a model change too.
@@ -424,7 +390,7 @@ std::expected<std::string, std::string> Agent::rewindConversation(const std::uin
     // which also restores turns that compaction had summarized.
     ConversationFile& file = forked ? *forked : *conversation_file_;
     TRY_VOID(file.appendRewind(turn - 1));
-    TRY(resumed, file.resume());
+    TRY(resumed, file.resume(config_.provider));
     installResumed(std::move(resumed), std::move(file));
     if (fork) {
         hooks_.reset();
@@ -593,6 +559,7 @@ std::expected<AgentStatus, std::string> Agent::status() const {
     return AgentStatus{
         .model = config_.model,
         .reasoning_effort = config_.reasoning_effort,
+        .effort_levels = config_.effortLevels(),
         .saved_turns = conversation_file_ ? conversation_file_->turnCount() : 0,
         .context_tokens = usage.tokens(),
         .context_limit_tokens = config_.compaction.context_limit_tokens,
@@ -603,9 +570,9 @@ std::expected<AgentStatus, std::string> Agent::status() const {
 }
 
 std::expected<void, std::string> Agent::setReasoningEffort(std::string effort) {
-    TRY_VOID(validateReasoningEffort(effort, "Reasoning effort"));
     const std::lock_guard lock(turn_mutex_);
     TRY_VOID(requireIdle("change the reasoning effort"));
+    TRY_VOID(config_.effortLevels().validate(effort, "/effort"));
     config_.reasoning_effort = std::move(effort);
     return {};
 }
@@ -628,12 +595,17 @@ std::expected<void, std::string> Agent::setModel(const std::string_view model) {
 
 bool Agent::useModel(const std::string_view model) {
     const ModelContextLimits* limits = findModelContextLimits(config_.models, model);
-    if (limits == nullptr) return false;
-    CompactionConfig compaction = compactionConfigForModel(*limits, config_.compaction.retained_context_tokens);
+    // A Claude model can leave the picker while remaining usable by ID.
+    // /resume preserves it just like CLI resume. /model still requires a listed ID.
+    if (!limits && config_.provider != Provider::Anthropic) return false;
+    CompactionConfig compaction = AgentConfig::fallback_compaction;
+    compaction.retained_context_tokens = config_.compaction.retained_context_tokens;
+    if (limits) compaction = compactionConfigForModel(*limits, compaction.retained_context_tokens);
     if (config_.compact_at_tokens_override) compaction.compact_at_tokens = *config_.compact_at_tokens_override;
     config_.compaction = compaction;
     compactor_ = ContextCompactor(compaction);
     config_.model = model;
+    config_.reasoning_effort = config_.effortLevels().adjusted(config_.reasoning_effort);
     return true;
 }
 
@@ -678,7 +650,7 @@ std::expected<void, std::string> Agent::requireIdle(const std::string_view actio
 
 ContextUsage Agent::contextUsage() const {
     const std::size_t history = estimateContextTokens(context_.items);
-    const std::size_t instructions = estimateContextTokens(std::span(&user_instructions_item_, 1));
+    const std::size_t instructions = estimateContextTokens(std::span(&config_.user_instructions, 1));
     constexpr std::size_t maximum = std::numeric_limits<std::size_t>::max();
     return {.reported_input_tokens = context_.reported_input_tokens,
             .estimated_tokens = history > maximum - instructions ? maximum : history + instructions};
@@ -830,13 +802,8 @@ std::expected<std::string, std::string> encode(const SamplingRequest& request) {
         json::append(body, R"(,"metadata":{"user_id":$})", user_id);
     }
     if (request.final_item.empty() && !config.tools.empty()) appendToolDefinitions<Provider::Anthropic>(body, config);
-    std::string_view effort = config.reasoning_effort;
-    if (effort != "none" && effort != "persistent") {
-        if (effort == "minimal") effort = "low";
-        if (effort == "ultra") effort = "max";
-        if (config.model.starts_with("claude-sonnet") && (effort == "max" || effort == "xhigh")) effort = "high";
-        if (config.model == "claude-opus-4-6" && effort == "xhigh") effort = "high";
-        json::append(body, R"(,"thinking":{"type":"adaptive"},"output_config":{"effort":$})", effort);
+    if (!config.reasoning_effort.empty()) {
+        json::append(body, R"(,"thinking":{"type":"adaptive"},"output_config":{"effort":$})", config.reasoning_effort);
     }
     TRY_VOID(appendMessages(body, request.leading, request.items, request.final_item));
     // Build the normalized request first. Only the two top-level fields at
@@ -863,7 +830,7 @@ std::expected<std::string, std::string> Agent::buildRequestBody(const std::span<
                                   .session = session_id_,
                                   .identity = client_identity_,
                                   .generation = context_.compaction_generation,
-                                  .leading = user_instructions_item_,
+                                  .leading = config_.user_instructions,
                                   .items = items,
                                   .final_item = final_item};
     if (config_.provider == Provider::Anthropic) return anthropic::encode(request);

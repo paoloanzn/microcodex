@@ -62,18 +62,26 @@ renewed at startup and during a turn, that two processes renew it once between
 them, and that nothing else in `auth.json` changes.
 The Anthropic cases in `002-prompt.sh` drive the loopback PKCE callback and
 refresh against the same fake issuer, with a separate `anthropic.json`. The
-server independently checks the Unicode prompt fingerprint and normalized
+mock Claude Code selector checks the startup request, newest enabled Opus,
+explicit and saved choices, context limits and offline fallback. Effort tests
+check model-specific CLI and environment validation, the `/effort` picker,
+and how switching models adjusts or disables effort for later turns.
+The server independently checks the Unicode prompt fingerprint and normalized
 request checksum, signed thinking, multiline tool arguments, parallel results,
 post-tool retries, compaction and resume. A `max_tokens` stop in a fragmented
 tool input preserves only the partial answer. A `serve` receipt checks cumulative
-token counts across a failed tool and a cached reply. The two provider homes are isolated.
+token counts across a failed tool and a cached reply. Mixed-home cases verify
+that each provider gets its own instructions, skills and credentials, and
+that Claude never falls back to `AGENTS.md`. The hook suite approves and
+runs commands in both homes and project layers, checking separate trust logs.
 The tool cases also verify that bash sees exports loaded from the user's shell
 startup file. PTY-driven interruption cases exercise the real termbox UI and
 prove that both partial assistant output and interrupted function calls are
 replayed when the user sends `continue`.
 Conversation scenarios also cover durable JSONL turns, listing and walking
-saved history, exact replay after resume, which conversation `--continue`
-picks, a turn whose process is killed, compaction checkpoints, and the
+saved history, identical IDs in both homes, misplaced provider metadata,
+exact replay after resume, which conversation `--continue` picks, a turn
+whose process is killed, compaction checkpoints, and the
 invariant that compaction never removes the durable transcript.
 Workspace snapshot scenarios drive `/rewind` and `/fork` through the real UI
 in a scratch git repository: a rewind that restores a file the edit tool
@@ -127,9 +135,12 @@ properties there, and avoid matching UUIDs or other per-run values.
 
 `make footprint` checks the size of the executable and the peak memory of a
 session against the budgets at the top of `tests/footprint.sh`. It reuses the
-mock server's scenarios, and `tests/peak-rss.c` measures the memory. The
-`anthropic-parallel` scenario uses the default `.claude` directory in an
-isolated home, signed thinking, two concurrent reads and the follow-up reply.
+mock server's scenarios, and `tests/peak-rss.c` measures the memory.
+`default-model` and `anthropic-default-model` include catalog discovery and
+use the same prompt and streamed reply without tool calls. `tool-finish-order`
+exercises OpenAI parallel commands; `anthropic-parallel` exercises signed
+thinking, two concurrent reads and the follow-up reply. Both Anthropic
+scenarios use the default `.claude` directory in an isolated home.
 `make footprint FOOTPRINT_BASE=origin/main` also builds that commit in a
 temporary worktree and fails on too much growth over it. CI runs the check on
 every push and pull request; see

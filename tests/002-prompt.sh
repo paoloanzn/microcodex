@@ -177,7 +177,10 @@ fi
 project_home=$TEST_WORKDIR/project-home
 write_test_credentials "$project_home" || exit 1
 printf 'Global rule.\n' > "$project_home/AGENTS.md" || exit 1
+printf 'Claude only.\n' > "$project_home/CLAUDE.md" || exit 1
 mkdir -p "$TEST_WORKDIR/outside/repository/.git" "$TEST_WORKDIR/outside/repository/a/b" || exit 1
+printf 'Claude root.\n' > "$TEST_WORKDIR/outside/repository/CLAUDE.md" || exit 1
+printf 'Claude nested.\n' > "$TEST_WORKDIR/outside/repository/a/CLAUDE.md" || exit 1
 printf 'Outside.\n' > "$TEST_WORKDIR/outside/AGENTS.md" || exit 1
 printf 'Root rule.\n' > "$TEST_WORKDIR/outside/repository/AGENTS.md" || exit 1
 printf 'Nested rule.\n' > "$TEST_WORKDIR/outside/repository/a/b/AGENTS.md" || exit 1
@@ -269,8 +272,12 @@ expect_process "T2.27: Anthropic browser login checks state and exchanges a PKCE
 
 # A Claude skill must be visible; the AGENTS.md in the OpenAI home must not.
 # shellcheck disable=SC2154 # run.sh sets an isolated CLAUDE_CONFIG_DIR.
-mkdir -p "$CLAUDE_CONFIG_DIR/skills/check" || exit 1
+mkdir -p "$CLAUDE_CONFIG_DIR/skills/check" "$openai_dir/skills/check" || exit 1
 printf '%s\n' '---' 'name: check' 'description: Anthropic skill' '---' > "$CLAUDE_CONFIG_DIR/skills/check/SKILL.md" || exit 1
+printf '%s\n' '---' 'name: check' 'description: OpenAI only' '---' > "$openai_dir/skills/check/SKILL.md" || exit 1
+# No CLAUDE.md yet: even an override in the Claude home must be ignored.
+printf 'OpenAI only' > "$CLAUDE_CONFIG_DIR/AGENTS.override.md" || exit 1
+printf 'OpenAI only' > "$case_cwd/AGENTS.md" || exit 1
 
 anthropic_session() {
     scenario_name=$1
@@ -292,15 +299,25 @@ STDOUT
 [tool read completed] cch=00000
 STDERR
 
-# shellcheck disable=SC2016 # Run list and resume in the same isolated environment.
-expect_process "T2.29: a resume cannot change providers" 1 \
-    env CODEX_HOME="$openai_dir" PATH="$TEST_BIN_DIR:$PATH" sh -c 'microcodex --provider openai resume "$(microcodex list | cut -f1)" hello' <<'STDOUT' 3<<'STDERR'
+set -- "$CLAUDE_CONFIG_DIR"/conversations/*.jsonl
+[ "$#" -eq 1 ] && [ -f "$1" ] || exit 1
+claude_id=$(basename "$1" .jsonl)
+
+# shellcheck disable=SC2016 # The inner sh receives the Claude conversation ID.
+expect_process "T2.29: unqualified history commands never look in the Claude home" 0 \
+    env CODEX_HOME="$openai_dir" PATH="$TEST_BIN_DIR:$PATH" MICROCODEX_API_ENDPOINT=http://127.0.0.1:1/responses \
+        sh -ec 'microcodex list
+            if microcodex show "$1"; then exit 1; fi
+            if microcodex resume "$1" hello; then exit 1; fi
+            if microcodex --continue hello; then exit 1; fi' sh "$claude_id" <<'STDOUT' 3<<STDERR
 STDOUT
-Conversation belongs to another provider
+Conversation '$claude_id' was not found
+Conversation '$claude_id' was not found
+There is no conversation to continue in this directory
 STDERR
 
-expect_process "T2.30: continue restores the provider and replays signed blocks from disk" 0 \
-    anthropic_session anthropic-resume --continue Continue now <<'STDOUT' 3<<'STDERR'
+expect_process "T2.30: Anthropic continue replays signed blocks from its own home" 0 \
+    anthropic_session anthropic-resume --provider anthropic --continue Continue now <<'STDOUT' 3<<'STDERR'
 Resumed
 STDOUT
 STDERR
@@ -309,7 +326,7 @@ expect_process "T2.31: Anthropic compaction uses a tool-free summary request" 0 
     run_with_mock anthropic-compact env CODEX_HOME="$openai_dir" PATH="$TEST_BIN_DIR:$PATH" \
         CLAUDE_CODE_DEVICE_ID= CLAUDE_CODE_ACCOUNT_UUID= \
         MICROCODEX_COMPACT_AT_TOKENS=1 MICROCODEX_RETAINED_CONTEXT_TOKENS=0 \
-        microcodex --continue Compact now <<'STDOUT' 3<<'STDERR'
+        microcodex --provider anthropic --continue Compact now <<'STDOUT' 3<<'STDERR'
 Compacted
 STDOUT
 STDERR
@@ -322,7 +339,7 @@ Agent failed: The response was incomplete: max_output_tokens
 STDERR
 
 expect_process "T2.33: Anthropic resumes partial text without an orphaned tool call" 0 \
-    anthropic_session anthropic-recover --continue Finish <<'STDOUT' 3<<'STDERR'
+    anthropic_session anthropic-recover --provider anthropic resume "$claude_id" Finish <<'STDOUT' 3<<'STDERR'
 Finished
 STDOUT
 STDERR
@@ -348,11 +365,131 @@ expect_process "T2.34: Anthropic receipts count cumulative usage once and exclud
 STDOUT
 STDERR
 
+# Repeat T2.22 with both providers' files present and no Claude instructions
+# at the leaf. The AGENTS.override.md there must not be used.
+printf '  Claude global.\n' > "$CLAUDE_CONFIG_DIR/CLAUDE.md" || exit 1
+case_cwd=$TEST_WORKDIR/outside/repository/a/b expect_process \
+    "T2.35: an explicit Opus uses its native effort and only Claude instructions" 0 \
+    anthropic_session anthropic-explicit --provider anthropic --model claude-opus-4-6 --effort high Test <<'STDOUT' 3<<'STDERR'
+Done
+STDOUT
+STDERR
+
+expect_process "T2.36: a selector without Opus uses its first enabled model and supports max effort" 0 \
+    anthropic_session anthropic-sonnet --provider anthropic --effort max Test <<'STDOUT' 3<<'STDERR'
+Done
+STDOUT
+STDERR
+
+expect_process "T2.37: an unavailable selector falls back to the built-in Opus" 0 \
+    anthropic_session anthropic-offline --provider anthropic Test <<'STDOUT' 3<<'STDERR'
+Done
+STDOUT
+Warning: Models API returned HTTP 503. Using built-in Anthropic catalog.
+STDERR
+
+# shellcheck disable=SC2016 # Ruby checks picker order and the selected model through the serve protocol.
+expect_process "T2.38: /model filters the selector and updates context limits and thinking" 0 \
+    run_with_mock anthropic-picker env CODEX_HOME="$openai_dir" PATH="$TEST_BIN_DIR:$PATH" \
+        CLAUDE_CODE_DEVICE_ID= CLAUDE_CODE_ACCOUNT_UUID= \
+        "$RUBY" -rjson -rtimeout -e '
+    Timeout.timeout(8) do
+      IO.popen(%w[microcodex --provider anthropic serve], "r+") do |cli|
+        events = cli.each_line.lazy.map { |line| JSON.parse(line) }
+        cli.puts JSON.generate(op: "command", text: "/model")
+        picker = events.find { |e| e["event"] == "picker" }
+        puts picker.fetch("options").map { |o| o.fetch("label") }.join(" ")
+        abort unless picker.fetch("selected") == 2
+        # The picker, the active level and validation follow the model together.
+        command = ->(text) { cli.puts JSON.generate(op: "command", text: text) }
+        levels = lambda do
+          command.call("/effort")
+          list = events.find { |e| e["event"] == "picker" }
+          options = list.fetch("options").map { |o| o.fetch("label") }
+          puts "#{options.join(" ")} (#{options.fetch(list.fetch("selected"))})"
+        end
+        levels.call
+        command.call("/effort none")
+        puts events.find { |e| e["event"] == "error" }.fetch("message")
+        command.call("/effort xhigh")
+        command.call("/model claude-opus-4-6")
+        levels.call
+        command.call("/effort xhigh")
+        puts events.find { |e| e["event"] == "error" }.fetch("message")
+        command.call("/model claude-opus-5-10")
+        levels.call
+        cli.puts JSON.generate(op: "send", text: "Test adjusted effort")
+        abort unless events.find { |e| e["event"] == "turn_completed" }
+        idle = events.find { |e| e["event"] == "status" && !e["busy"] }
+        abort unless idle.fetch("effort") == "high"
+        # The offline session saved an Opus that is absent from this picker.
+        previous = IO.popen(%w[microcodex --provider anthropic list], &:read).lines.find { |row| row.include?("claude-opus-5-6") }
+        command.call("/resume #{previous.split.first}")
+        command.call("/status")
+        restored = events.find { |e| e["event"] == "notice" && e["message"].include?("Context:") }
+        abort unless restored.fetch("message").include?("Model: claude-opus-5-6")
+        command.call(picker.fetch("options").last.fetch("command"))
+        command.call("/status")
+        status = events.find { |e| e["event"] == "notice" && e["message"].include?("Context:") }
+        abort unless status.fetch("message").match?(/190,000 tokens.*compacts at 180,000/)
+        abort unless status.fetch("message").include?("Reasoning effort: not adjustable")
+        command.call("/effort")
+        puts events.find { |e| e["event"] == "notice" }.fetch("message")
+        command.call("/effort medium")
+        puts events.find { |e| e["event"] == "error" }.fetch("message")
+        cli.puts JSON.generate(op: "send", text: "Test")
+        abort unless events.find { |e| e["event"] == "turn_completed" }
+      end
+    end' <<'STDOUT' 3<<'STDERR'
+claude-sonnet-5-6 claude-opus-5-9 claude-opus-5-10 claude-opus-4-6 claude-haiku-4-5-20251001
+low medium high xhigh max (medium)
+/effort: unsupported reasoning effort 'none' (expected one of: low, medium, high, xhigh, max)
+low medium high max (high)
+/effort: unsupported reasoning effort 'xhigh' (expected one of: low, medium, high, max)
+low medium high xhigh max (high)
+This model has no adjustable reasoning effort
+/effort: this model has no adjustable reasoning effort
+STDOUT
+STDERR
+
+expect_process "T2.39: a missing cc surface falls back without exposing the chat list" 0 \
+    anthropic_session anthropic-missing --provider anthropic Test <<'STDOUT' 3<<'STDERR'
+Done
+STDOUT
+Warning: Claude Code selector returned no usable models. Using built-in Anthropic catalog.
+STDERR
+
+expect_process "T2.40: --effort rejects a level missing from the selected model" 1 \
+    anthropic_session anthropic-invalid-effort --provider anthropic --model claude-opus-4-6 --effort xhigh Test <<'STDOUT' 3<<'STDERR'
+STDOUT
+--effort: unsupported reasoning effort 'xhigh' (expected one of: low, medium, high, max)
+STDERR
+
+expect_process "T2.41: a model with no effort control rejects explicit environment effort" 1 \
+    run_with_mock anthropic-invalid-effort env MICROCODEX_EFFORT=medium PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex --provider anthropic --model claude-haiku-4-5-20251001 Test <<'STDOUT' 3<<'STDERR'
+STDOUT
+MICROCODEX_EFFORT: this model has no adjustable reasoning effort
+STDERR
+
+expect_process "T2.42: Anthropic rejects Codex environment aliases before discovery" 1 \
+    env MICROCODEX_EFFORT=minimal MICROCODEX_API_ENDPOINT=http://127.0.0.1:1/v1/messages PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex --provider anthropic Test <<'STDOUT' 3<<'STDERR'
+STDOUT
+MICROCODEX_EFFORT: unsupported reasoning effort 'minimal' (expected one of: low, medium, high, xhigh, max)
+STDERR
+
+expect_process "T2.43: a 401 during discovery refreshes the token and retries the selector once" 0 \
+    anthropic_session anthropic-selector-renew --provider anthropic Test <<'STDOUT' 3<<'STDERR'
+Done
+STDOUT
+STDERR
+
 # shellcheck disable=SC2016 # The inner sh checks its own credential paths.
-expect_process "T2.35: logout removes only the Anthropic credentials" 0 \
+expect_process "T2.44: logout removes only the Anthropic credentials" 0 \
     env CODEX_HOME="$openai_dir" PATH="$TEST_BIN_DIR:$PATH" sh -ec '
         test -f "$CLAUDE_CONFIG_DIR/anthropic.lock"
-        grep -q refresh-renewed "$CLAUDE_CONFIG_DIR/anthropic.json"
+        grep -q refresh-rotated "$CLAUDE_CONFIG_DIR/anthropic.json"
         test ! -e "$CODEX_HOME/anthropic.lock"
         test ! -e "$CODEX_HOME/anthropic.json"
         test ! -e "$CODEX_HOME/conversations"

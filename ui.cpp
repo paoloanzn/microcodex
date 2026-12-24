@@ -1101,8 +1101,8 @@ StyledLine TerminalUi::footerLine(const bool menu_open) const {
     const bool active = session_.busy();
     std::string text = "  ";
     if (!active && status_ != "Ready") text += status_ + "  ·  ";
-    text +=
-        concat({agent_.model, " ", agent_.effort, "  ·  ", std::to_string(agent_.context_percent), "% context  ·  "});
+    text += concat({agent_.model, agent_.effort.empty() ? "" : " ", agent_.effort, "  ·  ",
+                    std::to_string(agent_.context_percent), "% context  ·  "});
     if (agent_.background_commands != 0) text += std::to_string(agent_.background_commands) + " running /ps  ·  ";
 
     std::string keys = active ? "esc / ctrl + c interrupt   ctrl + q quit"

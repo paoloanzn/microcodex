@@ -339,6 +339,9 @@ def validate_scenario!(scenario, request_number, payload)
     assert(%r{\AOnly the first 32768 of 40000 bytes of /\S+/AGENTS\.override\.md were loaded\.</truncated>\z}
              .match?(note.to_s), "the cut AGENTS.override.md has no truncation note")
   when "agents-md-project"
+    guidance = payload.fetch("instructions")
+    assert(guidance.include?("AGENTS.override.md") && guidance.include?("$CODEX_HOME") &&
+           !guidance.include?("CLAUDE.md"), "wrong OpenAI repository guidance")
     text = input_text(payload).delete_prefix("# AGENTS.md instructions\n\n<INSTRUCTIONS>\n")
     root = text[/\nInstructions for (.+):\n\nRoot rule/, 1]
     assert(text == "Global rule.\n\nInstructions for #{root}:\n\nRoot rule.\n\n" \
@@ -1278,8 +1281,9 @@ def anthropic_token(socket, scenario, payload, directory)
            challenge == grant["code_challenge"], "invalid browser grant")
     token = "expired"
   else
-    assert(payload["grant_type"] == "refresh_token" && payload["refresh_token"] == "refresh-expired", "wrong refresh grant")
-    token = "renewed"
+    expected = scenario == "anthropic-selector-renew" ? "renewed" : "expired"
+    assert(payload["grant_type"] == "refresh_token" && payload["refresh_token"] == "refresh-#{expected}", "wrong refresh grant")
+    token = scenario == "anthropic-selector-renew" ? "rotated" : "renewed"
   end
   send_response(socket, 200, "OK", "application/json",
                 JSON.generate(access_token: token, refresh_token: "refresh-#{token}", expires_in: 3600))
@@ -1341,7 +1345,43 @@ def anthropic_checksum(payload)
   format("%05x", (h ^ (h >> 32)) & 0xfffff)
 end
 
-def validate_anthropic!(line, headers, payload, ids)
+def anthropic_selector(server, scenario, token)
+  socket = server.accept
+  line, headers, body = read_request(socket)
+  assert(line == "GET /api/model_selector/cc HTTP/1.1" && body.empty?, "wrong selector request: #{line}")
+  assert(headers["authorization"] == "Bearer #{token}" && headers["accept"] == "application/json" &&
+         headers["anthropic-client-platform"] == "claude_code_cli" && headers["anthropic-version"] == "2023-06-01" &&
+         headers["anthropic-beta"] == "oauth-2025-04-20" && !headers.key?("chatgpt-account-id") &&
+         !headers.key?("originator"), "wrong selector headers")
+  if scenario == "anthropic-selector-renew" && token == "renewed"
+    send_response(socket, 401, "Unauthorized", "application/json", "{}")
+    return
+  end
+  if scenario == "anthropic-offline"
+    send_response(socket, 503, "Unavailable", "application/json", "{}")
+    return
+  end
+
+  runtime = {max_input_tokens: 1_000_000, effort_levels: %w[low medium high xhigh max]}
+  models = [{id: "claude-sonnet-5-6", runtime: runtime},
+            {id: "claude-opus-5-9", runtime: runtime},
+            {id: "claude-opus-7", runtime: runtime, disabled: true},
+            {id: "claude-opus-8", runtime: {max_input_tokens: 0}},
+            {id: "claude-opus-5-9", runtime: runtime},
+            {id: "claude-opus-5-10", runtime: runtime},
+            {id: "claude-opus-4-6", runtime: runtime.merge(effort_levels: ["low", "medium", {id: "high"}, "max"])},
+            {id: "claude-haiku-4-5-20251001", runtime: {max_input_tokens: 200_000, effort_levels: []}}]
+  # The saved conversation must keep its model when the catalog changes.
+  models << {id: "claude-opus-6", runtime: runtime} if scenario == "anthropic-resume"
+  models.reject! { |m| m[:id].start_with?("claude-opus-") } if scenario == "anthropic-sonnet"
+  surfaces = [{id: "chat", models: [{id: "claude-opus-8", runtime: runtime}]}, {id: "cc", models: models}]
+  surfaces.pop if scenario == "anthropic-missing"
+  send_response(socket, 200, "OK", "application/json", JSON.generate(model_selector_config: surfaces))
+ensure
+  socket&.close
+end
+
+def validate_anthropic!(line, headers, payload, ids, scenario)
   assert(line == "POST /v1/messages?beta=true HTTP/1.1", "not a Messages request: #{line}")
   assert(headers["anthropic-version"] == "2023-06-01" && headers["anthropic-beta"].include?("oauth-2025-04-20") &&
          headers["x-app"] == "cli" && headers["user-agent"] == "claude-cli/2.1.332 (external, sdk-cli)", "subscription headers")
@@ -1350,10 +1390,22 @@ def validate_anthropic!(line, headers, payload, ids)
   assert(request.size == 36 && !ids.include?(request), "missing or reused request id")
   ids << request
   assert(headers.fetch("x-claude-code-session-id").size == 36, "missing session id")
-  assert(payload.fetch("stream") && payload.fetch("model") == "claude-sonnet-4-6" && payload.fetch("max_tokens").positive?, "model")
-  assert(payload.dig("thinking", "type") == "adaptive" && payload.dig("output_config", "effort") == "medium", "thinking")
+  model, effort = {"anthropic-offline" => %w[claude-opus-5-6 medium],
+                   "anthropic-missing" => %w[claude-opus-5-6 medium],
+                   "anthropic-picker" => ids.size == 1 ? %w[claude-opus-5-10 high] : ["claude-haiku-4-5-20251001", nil],
+                   "anthropic-explicit" => %w[claude-opus-4-6 high],
+                   "anthropic-sonnet" => %w[claude-sonnet-5-6 max]}.fetch(scenario, %w[claude-opus-5-10 medium])
+  assert(payload.fetch("stream") && payload.fetch("model") == model && payload.fetch("max_tokens").positive?, "model")
+  if effort
+    assert(payload.dig("thinking", "type") == "adaptive" && payload.dig("output_config", "effort") == effort, "thinking")
+  else
+    assert(!payload.key?("thinking") && !payload.key?("output_config"), "unsupported thinking")
+  end
   assert(payload.dig("system", 1, "text") == "You are a Claude agent, built on Anthropic's Claude Agent SDK.", "system order")
-  assert(payload.dig("system", 2, "text").include?("You are MicroCodex"), "missing instructions")
+  guidance = payload.dig("system", 2, "text")
+  assert(guidance.include?("You are MicroCodex") && guidance.include?("CLAUDE.md") &&
+         guidance.include?("$CLAUDE_CONFIG_DIR") && !guidance.include?("$CODEX_HOME") &&
+         !guidance.include?("AGENTS."), "wrong Claude repository guidance")
   assert(!payload.to_s.include?("OpenAI only"), "read global instructions from CODEX_HOME")
   assert(!payload.key?("metadata"), "unexpected installation identity")
   require "digest"
@@ -1377,8 +1429,21 @@ def serve_anthropic(server, scenario, directory)
   vector = {"model" => "claude-opus-5", "messages" => [{role: "user", content: "A"}], "max_tokens" => 64000,
             "stream" => true, "system" => [{type: "text", text: "x-anthropic-billing-header: cc_version=2.1.224.000; cc_entrypoint=sdk-cli; cch=00000;"}]}
   assert(anthropic_checksum(vector) == "7ba34", "incorrect checksum fixture")
+  token = "renewed"
+  if scenario == "anthropic-selector-renew"
+    anthropic_selector(server, scenario, token)
+    socket = server.accept
+    line, _headers, _body, payload = read_request(socket)
+    assert(line == "POST /oauth/token HTTP/1.1", "selector did not trigger a refresh")
+    anthropic_token(socket, scenario, payload, directory)
+    socket.close
+    token = "rotated"
+  end
+  anthropic_selector(server, scenario, scenario == "anthropic-tools" ? "expired" : token) unless scenario == "anthropic-login"
+  return if %w[anthropic-invalid-effort anthropic-hooks].include?(scenario) # Discovery only.
   ids = []
-  count = {"anthropic-tools" => 5, "anthropic-compact" => 2, "anthropic-parallel" => 2, "anthropic-usage" => 2}.fetch(scenario, 1)
+  count = {"anthropic-tools" => 5, "anthropic-compact" => 2, "anthropic-parallel" => 2,
+           "anthropic-usage" => 2, "anthropic-picker" => 2}.fetch(scenario, 1)
   count.times do |index|
     socket = server.accept
     line, headers, _body, payload = read_request(socket)
@@ -1386,15 +1451,32 @@ def serve_anthropic(server, scenario, directory)
       anthropic_token(socket, scenario, payload, directory)
       next
     end
-    validate_anthropic!(line, headers, payload, ids)
+    validate_anthropic!(line, headers, payload, ids, scenario)
     if scenario == "anthropic-tools" && index.zero?
       assert(headers["authorization"] == "Bearer expired", "wrong initial credentials")
       send_response(socket, 401, "Unauthorized", "application/json", "{}")
       next
     end
-    assert(headers["authorization"] == "Bearer renewed", "wrong access token")
+    assert(headers["authorization"] == "Bearer #{token}", "wrong access token")
     messages = payload.fetch("messages")
     case scenario
+    when "anthropic-default-model"
+      assert(messages.last.dig("content", 0, "text") == "Say hello with the default model", "wrong default prompt")
+      send_response(socket, 200, "OK", "text/event-stream", anthropic_reply("Hello from the default model!"))
+      next
+    when "anthropic-explicit"
+      content = messages.first.fetch("content")
+      text = content.first.fetch("text")
+      root = text[/\nInstructions for (.+):\n\nClaude root/, 1]
+      assert(text == "# CLAUDE.md instructions\n\n<INSTRUCTIONS>\nClaude global.\n\n" \
+                     "Instructions for #{root}:\n\nClaude root.\n\n" \
+                     "Instructions for #{root}/a:\n\nClaude nested.\n</INSTRUCTIONS>", "wrong Claude instructions")
+      assert(content.length == 2 && content.last.fetch("text") == "Test", "wrong prompt after Claude instructions")
+      send_response(socket, 200, "OK", "text/event-stream", anthropic_reply("Done"))
+      next
+    when "anthropic-offline", "anthropic-missing", "anthropic-picker", "anthropic-sonnet", "anthropic-selector-renew"
+      send_response(socket, 200, "OK", "text/event-stream", anthropic_reply("Done"))
+      next
     when "anthropic-usage"
       if index.zero?
         # Missing command: a tool error. Nested names also verify that only

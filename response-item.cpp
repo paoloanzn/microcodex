@@ -76,7 +76,7 @@ std::expected<void, std::string> anthropic::appendMessages(std::string& body, co
         TRY(type, responseItemType(item));
         if (type == "message") {
             TRY(message, responseMessage(item));
-            // Developer hook context and AGENTS.md are input, never assistant output.
+            // Developer hook context and CLAUDE.md are input, never assistant output.
             start(message->role == "assistant" ? "assistant" : "user");
             json::append(body, R"({"type":"text","text":$})", message->text);
         } else if (type == "function_call_output") {

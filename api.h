@@ -29,27 +29,19 @@ namespace microcodex {
 
 std::string makeUuid();
 
-// The user-facing reasoning effort values, in the order they are listed.
-std::span<const std::string_view> reasoningEffortValues() noexcept;
-// The same values, separated by ", ".
-std::string reasoningEffortList();
-
-// Checks a user-facing effort value. `source` names where the value came from
-// ("--effort", "MICROCODEX_EFFORT" or "/effort") in the error message.
-std::expected<void, std::string> validateReasoningEffort(std::string_view effort, std::string_view source);
-
 struct AgentConfig {
     Provider provider = Provider::OpenAI;
     std::string access_token;
     std::string account_id;
     std::string model;
     std::string instructions;
-    // The text of the AGENTS.md files. When set, every sampling request starts its
-    // input with it as a user message. It is never added to the history or
-    // saved, so a resumed conversation always uses the current files.
+    // Text from the instruction files. Agent wraps its private copy as the
+    // first user message for every request. It is never added to the history
+    // or saved, so a resumed conversation always uses the current files.
     std::string user_instructions;
-    // One of reasoningEffortValues(), mapped by the provider's encoder.
+    // Empty only when the model has no adjustable effort.
     std::string reasoning_effort = "medium";
+    [[nodiscard]] EffortLevels effortLevels() const { return supportedEfforts(provider, model, models); }
     std::string endpoint{defaults(provider).endpoint};
     long idle_timeout_seconds = 300;
     std::size_t maximum_tool_rounds = 128;
@@ -66,11 +58,12 @@ struct AgentConfig {
     // provider catalog supplies limits for known models before an online run. Keeping an
     // explicit fallback lets Agent initialize and load saved conversation
     // history without network access, even though it cannot sample a model.
-    CompactionConfig compaction{
+    static constexpr CompactionConfig fallback_compaction{
         .context_limit_tokens = 258'400,
         .compact_at_tokens = 244'800,
         .retained_context_tokens = std::size_t{20} * 1024,
     };
+    CompactionConfig compaction = fallback_compaction;
     // The provider catalog loaded at startup. setModel() accepts only these
     // models and takes their context limits from it. Empty when the catalog
     // could not be read, which makes setModel() refuse every model.
@@ -93,6 +86,7 @@ struct AgentConfig {
 struct AgentStatus {
     std::string model;
     std::string reasoning_effort;
+    EffortLevels effort_levels;
     std::size_t saved_turns = 0;
     // The larger of the last reported input token count and the byte-based
     // estimate, the same size compaction compares against its threshold.
@@ -263,8 +257,6 @@ private:
     void emitEvent(AgentEventType type, std::string_view turn_id, std::string_view text) const;
 
     AgentConfig config_;
-    // config_.user_instructions as a user message item, or empty.
-    std::string user_instructions_item_;
     ContextCompactor compactor_;
     AgentEventEmitter* events_ = nullptr;
     // What the model has seen of the conversation. Only the thread that runs

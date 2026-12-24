@@ -27,7 +27,7 @@ constexpr std::string_view summary_instructions =
     "Summarize the conversation so far for another coding agent that must continue the work. "
     "Preserve the user's goal and constraints, decisions and their reasons, files inspected "
     "and changed, important code behavior, commands and test results, unresolved errors, and "
-    "remaining work. Leave out AGENTS.md instructions, which that agent also gets, and "
+    "remaining work. Leave out the initial <INSTRUCTIONS> block, which that agent also gets, and "
     "conversational filler. Reply with the summary only.";
 
 std::size_t turnStart(const ContextView& context, const std::size_t turn_index) {

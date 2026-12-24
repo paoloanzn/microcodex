@@ -181,3 +181,66 @@ expect_process "T4.15: the killed turn is saved as an interrupted one" 0 \
 2 user assistant
 STDOUT
 STDERR
+
+# Return from the crash fixture to the directory saved by T4.1.
+case_cwd=$previous_case_cwd
+# The same ID can exist in both homes. Make a separate Claude conversation
+# and put a legacy (implicitly OpenAI) file beside it to check ownership.
+# shellcheck disable=SC2154 # run.sh sets an isolated CLAUDE_CONFIG_DIR.
+claude_saved=$CLAUDE_CONFIG_DIR/conversations
+mkdir -p "$claude_saved" || exit 1
+head -n 2 "$saved/$conversation_id.jsonl" | sed '
+    1s/"model":"test-model"/"model":"claude-opus-5-10","provider":"anthropic"/
+    2s/Remember alpha/Remember gamma/; 2s/Alpha stored/Gamma stored/' > "$claude_saved/$conversation_id.jsonl" || exit 1
+cp "$saved/older.jsonl" "$claude_saved/older.jsonl" || exit 1
+
+# shellcheck disable=SC2016 # The inner sh receives the shared ID.
+expect_process "T4.16: list and show resolve identical IDs only in the selected home, without login" 0 \
+    env CODEX_HOME="$conversation_home" PATH="$TEST_BIN_DIR:$PATH" sh -ec '
+        microcodex --provider anthropic list | cut -f1,3
+        microcodex --provider anthropic show "$1.jsonl"
+        microcodex show "$1"' sh "$conversation_id" <<STDOUT 3<<'STDERR'
+$conversation_id	claude-opus-5-10
+user: Remember gamma
+assistant: Gamma stored
+user: Remember alpha
+assistant: Alpha stored
+user: Recall beta
+assistant: Alpha and beta recalled
+user: Recall beta
+assistant: Alpha and beta recalled
+STDOUT
+STDERR
+
+expect_process "T4.17: show rejects a misplaced OpenAI file before displaying its turns" 1 \
+    env CODEX_HOME="$conversation_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex --provider anthropic show older <<'STDOUT' 3<<'STDERR'
+STDOUT
+Conversation belongs to another provider
+STDERR
+
+expect_process "T4.18: serve resume rejects mismatched metadata before login" 1 \
+    env CODEX_HOME="$conversation_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex --provider anthropic serve resume older <<'STDOUT' 3<<'STDERR'
+STDOUT
+Conversation belongs to another provider
+STDERR
+
+# No provider overrides or credentials. The same ID is recent in both homes.
+defaults_dir=$TEST_WORKDIR/defaults
+mkdir -p "$defaults_dir/.codex/conversations" "$defaults_dir/.claude/conversations" || exit 1
+cp "$saved/$conversation_id.jsonl" "$defaults_dir/.codex/conversations/" || exit 1
+cp "$claude_saved/$conversation_id.jsonl" "$defaults_dir/.claude/conversations/" || exit 1
+# shellcheck disable=SC2016 # The inner sh receives the shared ID.
+expect_process "T4.19: default .codex and .claude histories stay separate even for --continue" 0 \
+    env -u CODEX_HOME -u CLAUDE_CONFIG_DIR HOME="$defaults_dir" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -ec 'microcodex list | cut -f3
+            microcodex --provider anthropic list | cut -f3
+            if microcodex --provider anthropic --continue hi; then exit 1; fi
+            if microcodex resume "$1" hi; then exit 1; fi' sh "$conversation_id" <<'STDOUT' 3<<'STDERR'
+test-model
+claude-opus-5-10
+STDOUT
+Not logged in. Run 'microcodex login anthropic' first.
+Not logged in. Run 'microcodex login' first.
+STDERR

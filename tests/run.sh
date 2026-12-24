@@ -48,7 +48,7 @@ fi
 
 TEST_BIN_DIR=$TEST_WORKDIR/bin
 TEST_HOME=$TEST_WORKDIR/codex-home
-# Unqualified list, show and resume also look in the Claude config directory.
+# Keep each suite's Anthropic settings and history isolated too.
 CLAUDE_CONFIG_DIR=$TEST_WORKDIR/claude-home
 export CLAUDE_CONFIG_DIR
 TEST_PROJECT=$TEST_WORKDIR/project

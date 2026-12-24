@@ -69,7 +69,7 @@ OpenAI uses the Responses API:
 |---|---|
 | `model` | `AgentConfig::model`, for example `gpt-6.3-astra`. |
 | `instructions` | The system prompt plus the skills catalog. |
-| `input` | The [AGENTS.md](#agentsmd-files) message when there is one, then every item in `context_.items`, in order. |
+| `input` | The [AGENTS.md](#instruction-files) message when there is one, then every item in `context_.items`, in order. |
 | `tools`, `tool_choice`, `parallel_tool_calls` | The tool definitions, `"auto"` and `true`. |
 | `reasoning` | `{"effort": …}`. The value `persistent` is sent as `disabled`, and `ultra` as `max`. |
 | `store` | `false`: the server keeps nothing, so every request carries the full conversation. |
@@ -78,7 +78,7 @@ OpenAI uses the Responses API:
 | `prompt_cache_key` | The session ID, which is the conversation ID. |
 | `client_metadata` | Installation, session, thread and window IDs. The window ID is `<session>:<compaction generation>`. |
 
-### AGENTS.md files
+### Instruction files
 
 At startup `makeCodingAgentConfig()` calls `loadInstructions()`
 (`skills.cpp`), which looks for instructions in these directories, in order:
@@ -88,12 +88,15 @@ At startup `makeCodingAgentConfig()` calls `loadInstructions()`
    holds a `.git` entry, down to the working directory. Outside a repository,
    only the working directory.
 
-Anthropic first looks for `CLAUDE.md` in each directory. Otherwise both
-providers read `AGENTS.override.md`, or `AGENTS.md` when the override is
-missing, unreadable or blank. A file that cannot be read is
-skipped without a message. The trimmed texts are joined and stored in
-`AgentConfig::user_instructions`. Every request then starts its `input`
-with them as one user message:
+OpenAI reads `AGENTS.override.md`, or `AGENTS.md` when the override is
+missing, unreadable or blank. Anthropic reads only `CLAUDE.md`. This rule
+applies to the home and to every project directory. If no applicable file
+can be read, that directory contributes nothing.
+
+The trimmed texts are joined in `AgentConfig::user_instructions`. Every
+request starts with them as a user message (the first text block in
+Anthropic `messages`, headed `# CLAUDE.md instructions`). For OpenAI,
+the first `input` item looks like this:
 
 ```text
 # AGENTS.md instructions

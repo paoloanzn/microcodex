@@ -28,7 +28,7 @@ Exact formats, flags and limits, for when you need the precise value.
 
 | Page | Covers |
 |---|---|
-| [Command line](reference/cli.md) | Subcommands, options, environment variables, files under `CODEX_HOME`, interactive keys and slash commands. |
+| [Command line](reference/cli.md) | Subcommands, options, environment variables, files under `CODEX_HOME` and `CLAUDE_CONFIG_DIR`, interactive keys and slash commands. |
 | [Conversation files](reference/conversation-files.md) | The JSONL record types, their fields, the rules a file must satisfy, and how damaged files are handled. |
 | [Built-in tools](reference/built-in-tools.md) | The arguments, output and failure messages of `read`, `write`, `edit`, `glob`, `bash`, `agent` and `ask_user_question`. |
 

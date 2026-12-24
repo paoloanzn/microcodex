@@ -42,22 +42,25 @@ std::string groupDigits(const std::size_t value) {
     return grouped;
 }
 
+void addChoice(OpenPicker& picker, const std::string_view command, const std::string_view value, const bool current) {
+    if (current) picker.selected = picker.options.size();
+    picker.options.push_back({.label = std::string(value),
+                              .description = current ? "current" : "",
+                              .command = concat({command, " ", value})});
+}
+
 CommandEffect effortCommand(const std::string_view arguments, const CommandSnapshot& snapshot) {
     if (arguments.empty()) {
-        const std::string_view current = snapshot.agent ? snapshot.agent->reasoning_effort : std::string_view{};
+        if (!snapshot.agent) return ShowError{"The agent status is not available"};
+        const AgentStatus& agent = *snapshot.agent;
+        if (agent.effort_levels.mask == 0) return ShowNotice{"This model has no adjustable reasoning effort"};
         OpenPicker picker{.title = "Reasoning effort"};
-        for (const std::string_view level : reasoningEffortValues()) {
-            if (level == current) picker.selected = picker.options.size();
-            picker.options.push_back({
-                .label = std::string(level),
-                .description = level == current ? "current" : "",
-                .command = "/effort " + std::string(level),
-            });
+        for (const std::string_view level : EffortLevels::names) {
+            if (!agent.effort_levels.supports(level)) continue;
+            addChoice(picker, "/effort", level, level == agent.reasoning_effort);
         }
         return picker;
     }
-    auto valid = validateReasoningEffort(arguments, "/effort");
-    if (!valid) return ShowError{valid.error()};
     return UpdateApi{[level = std::string(arguments)](Agent& api) -> std::expected<std::string, std::string> {
         TRY_VOID(api.setReasoningEffort(level));
         return "Reasoning effort set to " + level;
@@ -74,14 +77,7 @@ CommandEffect modelCommand(const std::string_view arguments, const CommandSnapsh
     }
     if (arguments.empty()) {
         OpenPicker picker{.title = "Model"};
-        for (const std::string& model : agent.models) {
-            if (model == agent.model) picker.selected = picker.options.size();
-            picker.options.push_back({
-                .label = model,
-                .description = model == agent.model ? "current" : "",
-                .command = "/model " + model,
-            });
-        }
+        for (const std::string& model : agent.models) addChoice(picker, "/model", model, model == agent.model);
         return picker;
     }
     if (std::ranges::find(agent.models, arguments) == agent.models.end()) {
@@ -162,7 +158,8 @@ CommandEffect statusCommand(std::string_view /*arguments*/, const CommandSnapsho
     if (!snapshot.agent) return ShowError{"The agent status is not available"};
     const AgentStatus& agent = *snapshot.agent;
     std::string text =
-        concat({"Model: ", agent.model, "\nReasoning effort: ", agent.reasoning_effort,
+        concat({"Model: ", agent.model, "\nReasoning effort: ",
+                agent.reasoning_effort.empty() ? "not adjustable" : std::string_view(agent.reasoning_effort),
                 "\nSaved turns: ", std::to_string(agent.saved_turns), "\nContext: ", groupDigits(agent.context_tokens),
                 " of ", groupDigits(agent.context_limit_tokens), " tokens"});
     if (agent.context_limit_tokens != 0) {

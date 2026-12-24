@@ -64,9 +64,8 @@ struct TurnBoundary {
 };
 ```
 
-The only item a request sends that is not in `context_.items` is the
-[AGENTS.md](turn-lifecycle.md#agentsmd-files) message, which comes
-first and is never saved.
+The message built from [instruction files](turn-lifecycle.md#instruction-files)
+comes before `context_.items` in each request. It is never saved.
 
 `context_.items` is a flat list. The turn boundaries are kept next to it rather
 than inside it: a turn is a slice of `context_.items`, and its boundary records

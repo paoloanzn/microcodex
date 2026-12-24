@@ -49,20 +49,22 @@ using Status = std::expected<void, std::string>;
 
 void printUsage(const std::string_view executable) {
     io::out() << "Usage:\n";
-    for (const std::string_view arguments : {
-             "login [openai|anthropic|--device-auth]",
-             "logout [openai|anthropic]",
-             "list",
-             "show ID",
-             "[--provider openai|anthropic] [--model MODEL] [--effort EFFORT] resume ID [PROMPT]",
-             "[--provider openai|anthropic] [--model MODEL] [--effort EFFORT] --continue [PROMPT]",
-             "[--provider openai|anthropic] [--model MODEL] [--effort EFFORT] serve [resume ID]",
-             "[--provider openai|anthropic] [--model MODEL] [--effort EFFORT]",
-             "[--provider openai|anthropic] [--model MODEL] [--effort EFFORT] PROMPT",
-         }) {
-        io::out() << "  " << executable << ' ' << arguments << '\n';
-    }
-    io::out() << "\nEffort values: " << reasoningEffortList() << " (default: medium)\n"
+    constexpr std::string_view provider = " [--provider openai|anthropic]";
+    constexpr std::string_view session = " [--provider openai|anthropic] [--model MODEL] [--effort EFFORT]";
+    static constexpr auto usage = std::to_array<std::pair<std::string_view, std::string_view>>({
+        {"", " login [openai|anthropic|--device-auth]"},
+        {"", " logout [openai|anthropic]"},
+        {provider, " list"},
+        {provider, " show ID"},
+        {session, " resume ID [PROMPT]"},
+        {session, " --continue [PROMPT]"},
+        {session, " serve [resume ID]"},
+        {session, ""},
+        {session, " PROMPT"},
+    });
+    for (const auto& [options, command] : usage) io::out() << "  " << executable << options << command << '\n';
+    io::out() << "\nOpenAI effort: " << supportedEfforts(Provider::OpenAI).list() << " (default: medium)\n"
+              << "Anthropic effort: " << supportedEfforts(Provider::Anthropic).list() << " (varies by model)\n"
               << "  MICROCODEX_EFFORT selects the effort when --effort is absent.\n";
 }
 
@@ -91,17 +93,17 @@ private:
 };
 
 struct AgentRequest {
-    std::optional<Provider> provider;
+    enum class Mode : unsigned char { Chat, Serve, List, Show };
+    Mode mode = Mode::Chat;
+    Provider provider = Provider::OpenAI;
     std::optional<std::string> model;
-    std::optional<std::string> reasoning_effort;
-    bool serve = false;
-    // Empty for --continue, until prepareResume() finds the conversation.
-    std::optional<std::string> resume_id;
+    std::optional<std::string_view> reasoning_effort;
+    // For show and resume. Empty for --continue until prepareResume() finds it.
+    std::optional<std::string> conversation_id;
     std::optional<std::string> prompt;
 };
 
-std::expected<AgentRequest, std::string> parseAgentRequest(Arguments arguments) {
-    AgentRequest request;
+Status parseOptions(Arguments& arguments, AgentRequest& request) {
     for (;;) {
         if (arguments.take("--provider")) {
             TRY(provider, parseProvider(arguments.next()));
@@ -115,18 +117,36 @@ std::expected<AgentRequest, std::string> parseAgentRequest(Arguments arguments) 
             }
         } else if (arguments.take("--effort")) {
             request.reasoning_effort = arguments.next();
-            TRY_VOID(validateReasoningEffort(*request.reasoning_effort, "--effort"));
         } else if (arguments.take("--continue")) {
-            request.resume_id.emplace();
+            request.conversation_id.emplace();
         } else {
-            break;
+            return {};
         }
     }
+}
 
-    request.serve = arguments.take("serve");
+std::expected<AgentRequest, std::string> parseAgentRequest(Arguments arguments) {
+    AgentRequest request;
+    TRY_VOID(parseOptions(arguments, request));
+    // Only --provider can precede a history command. In particular, keep
+    // `--continue list ...` and `--model MODEL show ...` as prompts.
+    if (!request.model && !request.reasoning_effort && !request.conversation_id) {
+        if (arguments.take("list")) {
+            if (arguments.size() != 0) return std::unexpected("list does not take arguments");
+            request.mode = AgentRequest::Mode::List;
+            return request;
+        }
+        if (arguments.take("show")) {
+            if (arguments.size() != 1) return std::unexpected("show requires one conversation ID");
+            request.mode = AgentRequest::Mode::Show;
+            request.conversation_id = arguments.next();
+            return request;
+        }
+    }
+    if (arguments.take("serve")) request.mode = AgentRequest::Mode::Serve;
     if (arguments.take("resume")) {
-        request.resume_id = arguments.next();
-        if (request.resume_id->empty()) return std::unexpected("resume requires a conversation ID");
+        request.conversation_id = arguments.next();
+        if (request.conversation_id->empty()) return std::unexpected("resume requires a conversation ID");
     }
 
     std::string prompt;
@@ -134,13 +154,14 @@ std::expected<AgentRequest, std::string> parseAgentRequest(Arguments arguments) 
         if (!prompt.empty()) prompt += ' ';
         prompt += arguments.next();
     }
-    if (request.serve && !prompt.empty()) return std::unexpected("serve does not take a prompt");
+    if (request.mode == AgentRequest::Mode::Serve && !prompt.empty())
+        return std::unexpected("serve does not take a prompt");
     if (!prompt.empty()) request.prompt = std::move(prompt);
     return request;
 }
 
-Status listSavedConversations() {
-    TRY(conversations, listConversations(false));
+Status listSavedConversations(const Provider provider) {
+    TRY(conversations, listConversations(false, provider));
     for (const auto& [created_at, conversation] : conversations) {
         const ConversationMetadata& metadata = conversation.metadata;
         io::out() << metadata.id << '\t' << created_at << '\t' << metadata.model << '\t' << metadata.working_directory
@@ -159,10 +180,10 @@ Status printSavedItem(const std::string_view item) {
     return {};
 }
 
-Status showSavedConversation(const std::string_view id) {
-    TRY(path, conversationPath(id));
+Status showSavedConversation(const std::string_view id, const Provider provider) {
+    TRY(path, conversationPath(id, provider));
     TRY(file, ConversationFile::openReadOnly(path));
-    TRY_VOID(file.resume());
+    TRY_VOID(file.resume(provider));
     TRY(turns, file.readTurnsBefore(file.turnCount(), std::numeric_limits<std::size_t>::max()));
     for (const SavedTurn& turn : turns) {
         for (const std::string& item : turn.items) TRY_VOID(printSavedItem(item));
@@ -281,7 +302,6 @@ int runPrompt(AgentConfig config, const std::string_view prompt) {
         }
     });
 
-    config.instructions += "\n\nThis session ends with your turn, and background commands stop with it.";
     Agent agent(std::move(config), events);
     connectAgentTool(agent);
     std::expected<AgentResponse, std::string> response;
@@ -340,17 +360,23 @@ std::expected<void, std::string> applyEnvironment(AgentConfig& config) {
     return {};
 }
 
-std::expected<void, std::string> applyModelContextLimits(AgentConfig& config) {
-    for (bool renewed = false;; renewed = true) {
-        auto models = fetchModelContextLimits(config.provider, config.endpoint, config.access_token, config.account_id);
-        if (models) {
-            // Kept even when it does not list the starting model, so /model can
-            // still switch to a model it does list.
-            config.models = std::move(*models);
-            break;
-        }
-        const bool expired = !renewed && models.error().contains("HTTP 401");
-        if (!expired || !renewAccessToken(config)) return std::unexpected(std::move(models.error()));
+std::expected<void, std::string> applyModelContextLimits(AgentConfig& config, const bool choose_default) {
+    const auto fetch = [&config] {
+        return fetchModelContextLimits(config.provider, config.endpoint, config.access_token, config.account_id);
+    };
+    auto models = fetch();
+    if (!models && models.error().starts_with("Models API returned HTTP 401") && renewAccessToken(config)) {
+        models = fetch();
+    }
+    if (!models) {
+        if (config.provider != Provider::Anthropic) return std::unexpected(std::move(models.error()));
+        io::err() << "Warning: " << models.error() << ". Using built-in Anthropic catalog.\n";
+        config.models = anthropic::fallbackModels();
+    } else {
+        config.models = std::move(*models);
+    }
+    if (choose_default && config.provider == Provider::Anthropic) {
+        config.model = anthropic::defaultModel(config.models);
     }
     const ModelContextLimits* model = findModelContextLimits(config.models, config.model);
     if (model == nullptr)
@@ -362,7 +388,7 @@ std::expected<void, std::string> applyModelContextLimits(AgentConfig& config) {
 // For a resumed conversation, restore its newest model (unless --model was
 // given) and its working directory, and return the path of its file.
 std::expected<std::optional<std::filesystem::path>, std::string> prepareResume(AgentRequest& request) {
-    std::optional<std::string>& resume_id = request.resume_id;
+    std::optional<std::string>& resume_id = request.conversation_id;
     if (!resume_id) return std::nullopt;
     if (resume_id->empty()) {
         TRY(recent, listConversations(true, request.provider));
@@ -370,15 +396,11 @@ std::expected<std::optional<std::filesystem::path>, std::string> prepareResume(A
         resume_id = std::move(recent.begin()->second.metadata.id);
     }
 
-    TRY(path, conversationPath(*resume_id));
-    // resume() checks every record and reports the newest model record as
+    TRY(path, conversationPath(*resume_id, request.provider));
+    // resume() checks ownership and reports the newest model record as
     // the metadata's model.
     TRY(file, ConversationFile::openReadOnly(path));
-    TRY(resumed, file.resume());
-    if (request.provider && *request.provider != resumed.metadata.provider) {
-        return std::unexpected("Conversation belongs to another provider");
-    }
-    request.provider = resumed.metadata.provider;
+    TRY(resumed, file.resume(request.provider));
     if (!request.model) request.model = std::move(resumed.metadata.model);
 
     std::error_code error;
@@ -396,19 +418,22 @@ std::expected<AgentConfig, std::string> configureAgent(AgentRequest& request,
                                                        const OAuthCredentials& credentials) {
     // A one-shot prompt has no user to answer ask_user_question.
     const bool interactive = !request.prompt;
+    const bool choose_default = !request.model;  // prepareResume has already restored any saved choice.
     auto config = makeCodingAgentConfig(
         credentials.provider, std::move(request.model).value_or(std::string(defaults(credentials.provider).model)),
         interactive);
     config.resume_conversation = std::move(resume_path);
     applyOAuthCredentials(config, credentials);
-    // Validate the effort before any network attempt so a bad value fails
-    // with its own clear error instead of following a models-API warning.
-    // An explicit --effort flag wins over the environment.
+    // Reject invalid provider values before discovery. The selector can
+    // narrow the list further, but only after the actual model is known.
+    std::string_view effort_source;
     if (request.reasoning_effort) {
-        config.reasoning_effort = std::move(*request.reasoning_effort);
-    } else if (const char* effort = std::getenv("MICROCODEX_EFFORT"); effort != nullptr) {
-        TRY_VOID(validateReasoningEffort(effort, "MICROCODEX_EFFORT"));
-        config.reasoning_effort = effort;
+        effort_source = "--effort";
+        config.reasoning_effort = *request.reasoning_effort;
+    } else if (const char* value = std::getenv("MICROCODEX_EFFORT"); value != nullptr) {
+        effort_source = "MICROCODEX_EFFORT";
+        TRY_VOID(supportedEfforts(config.provider).validate(value, effort_source));
+        config.reasoning_effort = value;
     }
     // Keep transport selection at the executable boundary so black-box tests
     // can exercise the real CLI against a deterministic loopback server. The
@@ -416,8 +441,14 @@ std::expected<AgentConfig, std::string> configureAgent(AgentRequest& request,
     if (const std::string_view endpoint = io::environmentValue("MICROCODEX_API_ENDPOINT"); !endpoint.empty()) {
         config.endpoint = endpoint;
     }
-    if (const auto applied = applyModelContextLimits(config); !applied) {
+    if (const auto applied = applyModelContextLimits(config, choose_default); !applied) {
         io::err() << "Warning: " << applied.error() << ". Using built-in context limits.\n";
+    }
+    const EffortLevels levels = config.effortLevels();
+    if (!effort_source.empty()) {
+        TRY_VOID(levels.validate(config.reasoning_effort, effort_source));
+    } else {
+        config.reasoning_effort = levels.adjusted(config.reasoning_effort);
     }
     TRY_VOID(applyEnvironment(config));
     return config;
@@ -442,11 +473,6 @@ std::expected<int, std::string> run(Arguments arguments, const std::string_view 
         if (command.size() != 0) return std::unexpected("Unexpected login or logout argument");
         return done(login ? browserLogin(provider) : logout(provider));
     }
-    if (command.take("list")) return done(listSavedConversations());
-    if (command.take("show")) {
-        if (command.size() != 1) return std::unexpected("show requires one conversation ID");
-        return done(showSavedConversation(command.next()));
-    }
 
     auto request = parseAgentRequest(arguments);
     if (!request) {
@@ -454,8 +480,19 @@ std::expected<int, std::string> run(Arguments arguments, const std::string_view 
         printUsage(executable);
         return 1;
     }
+    const Provider provider = request->provider;
+    if (request->mode == AgentRequest::Mode::List) return done(listSavedConversations(provider));
+    if (request->mode == AgentRequest::Mode::Show)
+        return done(showSavedConversation(*request->conversation_id, provider));
+
     TRY(resume_path, prepareResume(*request));
-    const Provider provider = request->provider.value_or(Provider::OpenAI);
+    if (request->reasoning_effort) {
+        const auto valid = supportedEfforts(provider).validate(*request->reasoning_effort, "--effort");
+        if (!valid) {
+            printUsage(executable);
+            return std::unexpected(valid.error());
+        }
+    }
     const auto credentials = loadOAuthCredentials(provider);
     if (!credentials) return std::unexpected("Could not load saved credentials: " + credentials.error());
     const std::optional<OAuthCredentials>& saved = *credentials;
@@ -466,7 +503,7 @@ std::expected<int, std::string> run(Arguments arguments, const std::string_view 
     TRY(config, configureAgent(*request, std::move(resume_path), *saved));
     if (const std::optional<std::string>& prompt = request->prompt) return runPrompt(std::move(config), *prompt);
     TRY(commands, makeBuiltinSlashCommands(provider));
-    if (request->serve) return runServe(std::move(config), commands);
+    if (request->mode == AgentRequest::Mode::Serve) return runServe(std::move(config), commands);
     return done(runInteractive(std::move(config), commands));
 }
 

@@ -80,7 +80,8 @@ struct AgentRequest {
 std::expected<std::vector<std::string>, std::string> agentCommand(AgentRequest request) {
     auto& [task, agent_id, model, effort] = request;
     if (task.empty()) return std::unexpected("task must not be empty");
-    if (!effort.empty()) TRY_VOID(validateReasoningEffort(effort, "effort"));
+    const Provider provider = parent_session ? parent_session->provider() : Provider::OpenAI;
+    if (!effort.empty()) TRY_VOID(supportedEfforts(provider).validate(effort, "effort"));
     // A new sub-agent starts on the parent's model; a follow-up keeps its
     // own unless the call names one.
     if (parent_session != nullptr) {
@@ -92,7 +93,7 @@ std::expected<std::vector<std::string>, std::string> agentCommand(AgentRequest r
     std::vector<std::string> command{std::move(executable)};
     if (parent_session != nullptr) {
         command.emplace_back("--provider");
-        command.emplace_back(defaults(parent_session->provider()).name);
+        command.emplace_back(defaults(provider).name);
     }
     for (auto [flag, value] :
          {std::pair{"--model", &model}, std::pair{"--effort", &effort}, std::pair{"resume", &agent_id}}) {
@@ -234,8 +235,7 @@ bool isSubAgent() {
 AgentConfig makeCodingAgentConfig(const Provider provider, std::string model, const bool interactive) {
     AgentConfig config{.provider = provider};
     config.model = std::move(model);
-    config.instructions = std::string(codingAgentSystemPrompt());
-    config.instructions += availableSkillsInstructions(provider);
+    config.instructions = codingAgentSystemPrompt(provider, availableSkillsInstructions(provider), interactive);
     config.user_instructions = loadInstructions(provider);
     config.tools = makeCodingTools(interactive);
     return config;

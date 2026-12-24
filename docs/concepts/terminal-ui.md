@@ -334,9 +334,10 @@ prevent `mutable` members, global variables or I/O:
 
 A picker option runs its command line exactly as if the user had typed it, so
 a picker needs no callbacks and the command validates its argument in one
-place. `/effort` with no argument returns an `OpenPicker` whose options are
-`/effort none` to `/effort persistent`. Choosing one runs that command, which
-returns an `UpdateApi` that calls `Agent::setReasoningEffort()`. `/model`
+place. `/effort` with no argument returns an `OpenPicker` listing the current
+model's supported levels, or a notice if the model has no adjustable effort.
+Choosing a level runs that command, which returns an `UpdateApi` that calls
+`Agent::setReasoningEffort()`. `/model`
 works the same way with the catalog's models and `Agent::setModel()`.
 
 `UpdateApi` is the one effect that carries code. The command only builds the

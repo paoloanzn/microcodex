@@ -38,7 +38,7 @@ namespace {
 
 constexpr std::size_t maximum_record_bytes = std::size_t{16} * 1024 * 1024;
 
-std::expected<ConversationMetadata, std::string> parseMetadata(const std::string_view line) {
+std::expected<ConversationMetadata, std::string> parseMetadata(const std::string_view line, const Provider provider) {
     json::Reader record(line);
     const std::string type = record.string("type");
     const std::uint64_t version = record.number("version");
@@ -51,10 +51,11 @@ std::expected<ConversationMetadata, std::string> parseMetadata(const std::string
         .sub_agent = json::valueAt(line, {"sub_agent"}) == "true",
     };
     if (const auto name = record.optionalString("provider")) {
-        TRY(provider, parseProvider(*name));
-        metadata.provider = provider;
+        TRY(saved, parseProvider(*name));
+        metadata.provider = saved;
     }
     record.require(type == "conversation", "Conversation file does not begin with metadata");
+    record.require(metadata.provider == provider, "Conversation belongs to another provider");
     if (!record.failed() && version != 1) {
         return std::unexpected("Unsupported conversation file version " + std::to_string(version));
     }
@@ -150,7 +151,7 @@ struct ResumeScan {
     std::uint64_t last_generation = 0;
 
     // Validates one complete record and folds it into the scan.
-    std::expected<void, std::string> add(const std::string_view line, const RecordSpan span) {
+    std::expected<void, std::string> add(const std::string_view line, const RecordSpan span, const Provider provider) {
         if (line.size() > maximum_record_bytes) return std::unexpected("Conversation record exceeds the size limit");
         const auto type = json::requiredJsonString(line, "type");
         if (!type) {
@@ -158,7 +159,7 @@ struct ResumeScan {
                 concat({"Invalid conversation record at byte ", std::to_string(span.offset), ": ", type.error()}));
         }
         if (!metadata) {
-            TRY(parsed, parseMetadata(line));
+            TRY(parsed, parseMetadata(line, provider));
             metadata = std::move(parsed);
             return {};
         }
@@ -221,21 +222,15 @@ std::expected<std::filesystem::path, std::string> conversationDirectory(const Pr
     return home / "conversations";
 }
 
-std::expected<std::filesystem::path, std::string> conversationPath(const std::string_view id,
-                                                                   const std::optional<Provider> provider) {
+std::expected<std::filesystem::path, std::string> conversationPath(const std::string_view id, const Provider provider) {
     if (id.empty() || id.contains('/') || id == "." || id == "..") {
         return std::unexpected("Invalid conversation ID");
     }
-    std::filesystem::path filename(id);
-    if (filename.extension() != ".jsonl") filename += ".jsonl";
-    for (const auto candidate : {Provider::OpenAI, Provider::Anthropic}) {
-        if (provider && candidate != *provider) continue;
-        auto directory = conversationDirectory(candidate);
-        if (!directory) continue;
-        auto path = *directory / filename;
-        std::error_code error;
-        if (std::filesystem::is_regular_file(path, error)) return path;
-    }
+    TRY(directory, conversationDirectory(provider));
+    auto path = directory / id;
+    if (path.extension() != ".jsonl") path += ".jsonl";
+    std::error_code error;
+    if (std::filesystem::is_regular_file(path, error)) return path;
     return std::unexpected(concat({"Conversation '", id, "' was not found"}));
 }
 
@@ -439,7 +434,7 @@ std::expected<void, std::string> ConversationFile::removeUnterminatedTail(const 
     return {};
 }
 
-std::expected<ResumedConversation, std::string> ConversationFile::resume() {
+std::expected<ResumedConversation, std::string> ConversationFile::resume(const Provider provider) {
     io::LineReader input(path_.string());
     if (!input) return std::unexpected(concat({"Could not read conversation '", path_.native(), "'"}));
 
@@ -451,7 +446,7 @@ std::expected<ResumedConversation, std::string> ConversationFile::resume() {
             TRY_VOID(removeUnterminatedTail(span.offset));
             break;
         }
-        TRY_VOID(scan.add(line, span));
+        TRY_VOID(scan.add(line, span, provider));
         offset += span.length;
     }
     if (!scan.metadata) return std::unexpected("Conversation file is empty");
@@ -523,9 +518,11 @@ std::string firstMessage(io::LineReader& records) {
     return {};
 }
 
-std::expected<void, std::string> collectConversations(ConversationList& conversations,
-                                                      const std::filesystem::path& directory, const Provider provider,
-                                                      const bool recent) {
+}  // namespace
+
+std::expected<ConversationList, std::string> listConversations(const bool recent, const Provider provider) {
+    TRY(directory, conversationDirectory(provider));
+    ConversationList conversations;
     std::error_code error;
     if (!std::filesystem::exists(directory, error)) {
         if (error) {
@@ -543,8 +540,8 @@ std::expected<void, std::string> collectConversations(ConversationList& conversa
         io::LineReader records(entries->path().string());
         std::string line;
         records.getline(line);
-        auto metadata = parseMetadata(line);
-        if (!metadata || provider != metadata->provider) continue;
+        auto metadata = parseMetadata(line, provider);
+        if (!metadata) continue;
         std::string key = metadata->created_at;
         std::string message;
         struct stat info {};
@@ -565,24 +562,6 @@ std::expected<void, std::string> collectConversations(ConversationList& conversa
     }
     if (error) {
         return std::unexpected("Could not list conversations: " + error.message());
-    }
-    return {};
-}
-
-}  // namespace
-
-std::expected<ConversationList, std::string> listConversations(const bool recent,
-                                                               const std::optional<Provider> provider) {
-    // Unqualified list/continue orders both homes by the same keys.
-    ConversationList conversations;
-    for (const auto candidate : {Provider::OpenAI, Provider::Anthropic}) {
-        if (provider && candidate != *provider) continue;
-        auto directory = conversationDirectory(candidate);
-        if (!directory) {
-            if (provider) return std::unexpected(directory.error());
-            continue;
-        }
-        TRY_VOID(collectConversations(conversations, *directory, candidate, recent));
     }
     return conversations;
 }
