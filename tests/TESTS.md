@@ -60,6 +60,13 @@ Login scenarios make the mock server refuse the saved token and play the login
 server too, through `MICROCODEX_OAUTH_ISSUER`. They check that the login is
 renewed at startup and during a turn, that two processes renew it once between
 them, and that nothing else in `auth.json` changes.
+The Anthropic cases in `002-prompt.sh` drive the loopback PKCE callback and
+refresh against the same fake issuer, with a separate `anthropic.json`. The
+server independently checks the Unicode prompt fingerprint and normalized
+request checksum, signed thinking, multiline tool arguments, parallel results,
+post-tool retries, compaction and resume. A `max_tokens` stop in a fragmented
+tool input preserves only the partial answer. A `serve` receipt checks cumulative
+token counts across a failed tool and a cached reply. The two provider homes are isolated.
 The tool cases also verify that bash sees exports loaded from the user's shell
 startup file. PTY-driven interruption cases exercise the real termbox UI and
 prove that both partial assistant output and interrupted function calls are
@@ -120,7 +127,9 @@ properties there, and avoid matching UUIDs or other per-run values.
 
 `make footprint` checks the size of the executable and the peak memory of a
 session against the budgets at the top of `tests/footprint.sh`. It reuses the
-mock server's scenarios, and `tests/peak-rss.c` measures the memory.
+mock server's scenarios, and `tests/peak-rss.c` measures the memory. The
+`anthropic-parallel` scenario uses the default `.claude` directory in an
+isolated home, signed thinking, two concurrent reads and the follow-up reply.
 `make footprint FOOTPRINT_BASE=origin/main` also builds that commit in a
 temporary worktree and fails on too much growth over it. CI runs the check on
 every push and pull request; see

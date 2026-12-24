@@ -9,12 +9,13 @@ the file maps to the in-memory state is explained in
 ## Location
 
 ```text
-$CODEX_HOME/conversations/<id>.jsonl
+$CODEX_HOME/conversations/<id>.jsonl         # OpenAI
+$CLAUDE_CONFIG_DIR/conversations/<id>.jsonl  # Anthropic
 ```
 
-`CODEX_HOME` defaults to `~/.codex`. `<id>` is the conversation ID, a random
-UUID. The directory is created with mode `0700`, and each file is created
-with mode `0600`. Creating a file never replaces an existing one.
+`CODEX_HOME` defaults to `~/.codex` and `CLAUDE_CONFIG_DIR` to `~/.claude`.
+`<id>` is the conversation ID, a random UUID. The directory is created
+with mode `0700`, and each file is created with mode `0600`. Creating a file never replaces an existing one.
 
 ## Format
 
@@ -66,7 +67,13 @@ One terminal turn: completed or interrupted. A failed turn is never written.
 The items are the turn's user message, every item the model returned
 (messages, reasoning, function calls), the `function_call_output` for every
 call, and, for an interrupted turn, a final `<turn_aborted>` user message.
-Every `function_call` in a saved turn has a matching output.
+Every `function_call` in a saved turn has a matching output. The metadata's
+optional `provider` field defaults to `openai` for existing files. With
+`"provider":"anthropic"`, calls are `tool_use` blocks with the original name,
+ID and input. `thinking` (including its signature) and `redacted_thinking`
+blocks stay in their original order. Text and tool results use the same local
+items as OpenAI, with `"is_error":true` on failed Anthropic tool results.
+Resuming with a different provider is rejected.
 
 ### `checkpoint`
 

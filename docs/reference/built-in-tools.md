@@ -241,7 +241,7 @@ the user explicitly asks for sub-agents, delegation or parallel agents.
 | `effort` | string | the parent's current effort | One of the `--effort` values (see [command line](cli.md#prompt-and-interactive-session)). |
 
 "Current" includes changes made with `/model` and `/effort`: the tool reads
-them from the session's `CodexApi`, which `connectAgentTool()` gives it when
+them from the session's `Agent`, which `connectAgentTool()` gives it when
 the session starts.
 
 The output is a JSON object:

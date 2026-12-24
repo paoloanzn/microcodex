@@ -93,6 +93,13 @@ std::expected<ModelContextLimits, std::string> parseModelEntry(const std::string
 
 }  // namespace
 
+std::expected<Provider, std::string> parseProvider(const std::string_view name) {
+    for (const auto provider : {Provider::OpenAI, Provider::Anthropic}) {
+        if (defaults(provider).name == name) return provider;
+    }
+    return std::unexpected("Expected provider 'openai' or 'anthropic'");
+}
+
 std::expected<std::vector<ModelContextLimits>, std::string> parseModelContextLimits(const std::string_view response) {
     TRY(models_json, json::findJsonMember(response, "models"));
     if (!models_json) return std::unexpected("Models response has no models array");
@@ -109,7 +116,17 @@ std::expected<std::vector<ModelContextLimits>, std::string> parseModelContextLim
 
 std::expected<std::vector<ModelContextLimits>, std::string> fetchModelContextLimits(
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): distinct values named at the one call site in main.cpp.
-    const std::string_view responses_endpoint, const std::string_view access_token, const std::string_view account_id) {
+    const Provider provider, const std::string_view responses_endpoint, const std::string_view access_token,
+    const std::string_view account_id) {
+    // The subscription endpoint does not supply a Codex-style catalog. Keep
+    // the adaptive-thinking models and their context windows locally.
+    if (provider == Provider::Anthropic) {
+        std::vector<ModelContextLimits> models;
+        for (const char* name : {"claude-sonnet-4-6", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8"}) {
+            models.push_back({name, 1'000'000, 1'000'000, 95, 950'000, 900'000});
+        }
+        return models;
+    }
     TRY(endpoint, modelsEndpoint(responses_endpoint));
 
     std::vector<std::string> headers{

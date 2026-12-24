@@ -190,7 +190,7 @@ another thread, so check it first. `/status` does:
 
 ```cpp
 if (!snapshot.agent) return ShowError{"The agent status is not available"};
-const CodexApiStatus& agent = *snapshot.agent;
+const AgentStatus& agent = *snapshot.agent;
 ```
 
 `snapshot.background` lists the running background commands and is always
@@ -205,7 +205,7 @@ this, after checking the value:
 ```cpp
 auto valid = validateReasoningEffort(arguments, "/effort");
 if (!valid) return ShowError{valid.error()};
-return UpdateApi{[level = std::string(arguments)](CodexApi& api) -> std::expected<std::string, std::string> {
+return UpdateApi{[level = std::string(arguments)](Agent& api) -> std::expected<std::string, std::string> {
     TRY_VOID(api.setReasoningEffort(level));
     return "Reasoning effort set to " + level;
 }};

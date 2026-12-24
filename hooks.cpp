@@ -3,8 +3,6 @@
 
 #include "hooks.h"
 
-#include <bearssl_hash.h>
-
 #include <fcntl.h>
 #include <stdlib.h>  // NOLINT(modernize-deprecated-headers): POSIX declares mkstemp here.
 #include <unistd.h>
@@ -131,22 +129,6 @@ struct Decoder {
         return elements ? std::move(*elements) : std::vector<View>{};
     }
 };
-
-// Bind trust to the file, event, position and exact declaration. Use
-// the same encoding when constructing the ID across registry reloads.
-std::string fingerprint(const std::string_view identity) {
-    std::array<unsigned char, br_sha256_SIZE> digest{};
-    br_sha256_context context{};
-    br_sha256_init(&context);
-    br_sha256_update(&context, identity.data(), identity.size());
-    br_sha256_out(&context, digest.data());
-    std::string id;
-    for (const unsigned char byte : digest) {
-        id += hex_digits[byte >> 4U];
-        id += hex_digits[byte & 15U];
-    }
-    return id;
-}
 
 // Only this part of a declaration has to outlive a registry reload.
 struct Command {
@@ -385,7 +367,7 @@ struct Registry {
         handler.matcher = matcher;
         std::string identity;
         json::append(identity, "$$$:$$$", path, json::Raw{label(event)}, group_index, index, matcher, json::Raw{data});
-        handler.id = fingerprint(identity);
+        handler.id = sha256Hex(identity);
     }
 
     void loadGroup(Decoder& fields, const std::string& path, HookKind event, View group, std::size_t group_index) {
@@ -458,7 +440,7 @@ struct Registry {
 void notice(const HookTurn& turn, View text) {
     if (turn.events && !text.empty()) {
         turn.events->emit(
-            {.type = CodexEventType::HookMessage, .turn_id = std::string(turn.turn), .text = std::string(text)});
+            {.type = AgentEventType::HookMessage, .turn_id = std::string(turn.turn), .text = std::string(text)});
     }
 }
 
@@ -505,7 +487,7 @@ std::string payload(const HookTurn& turn, const HookEvent& event, const View cwd
     }
     if (event.name == prompt) json::append(text, R"(,"prompt":$)", event.text);
     if (event.tool != nullptr) {
-        const CodexToolCall& call = *event.tool;
+        const ToolCall& call = *event.tool;
         const View arguments = trimmed(call.arguments);
         json::append(text, R"(,"tool_name":$,"tool_use_id":$,"tool_input":$)", toolName(call.name), call.call_id,
                      json::Raw{object(arguments) ? arguments : "null"});
@@ -642,7 +624,7 @@ void execute(Outcome& result, const Command& handler, View input, const std::sto
 
 struct ReviewHooks {
     std::string arguments;
-    std::expected<std::string, std::string> operator()(CodexApi& api) const { return api.reviewHooks(arguments); }
+    std::expected<std::string, std::string> operator()(Agent& api) const { return api.reviewHooks(arguments); }
 };
 
 // One command that runs, or has run, for an event. It borrows nothing from the
@@ -691,24 +673,24 @@ struct Hooks::State {
 
     // Keep sessions that never open a hooks file free of registry and job
     // storage. A review reload replaces only declarations, not live jobs.
-    static void discover(std::unique_ptr<State>& state) {
+    static void discover(std::unique_ptr<State>& state, const Provider provider) {
         if (state) {
             state->registry.handlers.clear();
             state->registry.warning.clear();
         }
-        const auto home = codexHomeDirectory().string();
+        const auto home = providerHome(provider).string();
         if (home.empty()) return;
         const auto home_file = concat({home, "/hooks.json"});
         const auto depth = gitRootDepth().value_or(0);
         // The common case needs only existence checks. Avoid opening files
         // or materializing an absolute working directory until a layer exists.
-        if (!state && !hasFiles(home_file, depth)) return;
-        loadLayers(state, home, depth, home_file);
+        if (!state && !hasFiles(home_file, depth, defaults(provider).home_folder)) return;
+        loadLayers(state, home, depth, home_file, defaults(provider).home_folder);
     }
 
-    static bool hasFiles(const std::string& home_file, std::size_t depth) {
+    static bool hasFiles(const std::string& home_file, std::size_t depth, View folder) {
         if (::access(home_file.c_str(), F_OK) == 0) return true;
-        std::string path = ".codex/hooks.json";
+        std::string path = concat({folder, "/hooks.json"});
         for (;;) {
             if (::access(path.c_str(), F_OK) == 0) return true;
             if (depth == 0) return false;
@@ -717,7 +699,8 @@ struct Hooks::State {
         }
     }
 
-    static void loadLayers(std::unique_ptr<State>& state, View home, std::size_t depth, const std::string& home_file) {
+    static void loadLayers(std::unique_ptr<State>& state, View home, std::size_t depth, const std::string& home_file,
+                           View folder) {
         std::error_code error;
         const auto cwd = std::filesystem::current_path(error).string();
         if (error) return;
@@ -733,7 +716,7 @@ struct Hooks::State {
         auto root = path.size();
         for (auto levels = depth; levels > 0 && root > 0; --levels) root = path.rfind('/', root - 1);
         for (auto end = root;;) {
-            const auto layer = concat({path.substr(0, end), "/.codex"});
+            const auto layer = concat({path.substr(0, end), "/", folder});
             if (View(layer) != home) load(concat({layer, "/hooks.json"}));
             if (end == path.size()) break;
             end = std::min(path.find('/', end + 1), path.size());
@@ -764,7 +747,7 @@ struct Hooks::State {
     }
 };
 
-HookTurn CodexApi::hookTurn(const std::string_view id, const std::stop_token& token) const {
+HookTurn Agent::hookTurn(const std::string_view id, const std::stop_token& token) const {
     return {
         .session = session_id_,
         .turn = id,
@@ -774,7 +757,7 @@ HookTurn CodexApi::hookTurn(const std::string_view id, const std::stop_token& to
         .token = token};
 }
 
-std::expected<std::string, std::string> CodexApi::reviewHooks(const std::string_view arguments) {
+std::expected<std::string, std::string> Agent::reviewHooks(const std::string_view arguments) {
     const std::lock_guard lock(turn_mutex_);
     if (turn_running_) return std::unexpected("Cannot review hooks during a turn");
     return hooks_.review(arguments);
@@ -786,10 +769,10 @@ std::string Hooks::checkSubmission(const HookTurn& turn, std::string_view& sourc
     std::string reason;
     if (!source.empty()) reason = run(turn, {.name = start, .text = std::exchange(source, {})});
     if (reason.empty()) reason = run(turn, {.name = prompt, .text = message});
-    if (turn.token.stop_requested()) reason = "Codex turn was interrupted";
+    if (turn.token.stop_requested()) reason = "Turn was interrupted";
     if (!reason.empty() && turn.events)
         turn.events->emit(
-            {.type = turn.token.stop_requested() ? CodexEventType::TurnInterrupted : CodexEventType::Error,
+            {.type = turn.token.stop_requested() ? AgentEventType::TurnInterrupted : AgentEventType::Error,
              .turn_id = std::string(turn.turn),
              .text = reason,
              .succeeded = false});
@@ -809,7 +792,7 @@ UpdateApi Hooks::command(const std::string_view arguments) {
     return UpdateApi{ReviewHooks{.arguments = std::string(arguments)}};
 }
 
-Hooks::Hooks() { State::discover(state_); }
+Hooks::Hooks(const Provider provider) : provider_(provider) { State::discover(state_, provider_); }
 bool Hooks::configured() const { return state_ != nullptr; }
 Hooks::~Hooks() { reset(); }
 
@@ -825,7 +808,7 @@ void Hooks::reset() {
 
 std::expected<std::string, std::string> Hooks::review(View arguments) {
     if (arguments.empty()) {
-        State::discover(state_);
+        State::discover(state_, provider_);
         if (!state_ || (state_->registry.handlers.empty() && state_->registry.warning.empty()))
             return "No command hooks found.";
         return state_->registry.list();

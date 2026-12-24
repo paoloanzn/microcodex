@@ -145,19 +145,18 @@ std::optional<SkillMetadata> readSkillMetadata(const std::filesystem::path& path
 
 }  // namespace
 
-std::filesystem::path codexHomeDirectory() {
-    if (const std::string_view codex_home = io::environmentValue("CODEX_HOME"); !codex_home.empty()) return codex_home;
+std::filesystem::path providerHome(const Provider provider) {
+    const auto paths = defaults(provider);
+    if (const auto configured = io::environmentValue(paths.home_variable.data()); !configured.empty())
+        return configured;
     const std::string_view home = io::environmentValue("HOME");
-    return home.empty() ? std::filesystem::path{} : std::filesystem::path(home) / ".codex";
+    return home.empty() ? std::filesystem::path{} : std::filesystem::path(home) / paths.home_folder;
 }
 
-std::filesystem::path codexSkillsDirectory() {
-    const std::filesystem::path home = codexHomeDirectory();
-    return home.empty() ? home : home / "skills";
-}
-
-std::vector<SkillMetadata> discoverCodexSkills() {
-    const std::filesystem::path root = codexSkillsDirectory();
+std::vector<SkillMetadata> discoverSkills(const Provider provider) {
+    const auto home = providerHome(provider);
+    if (home.empty()) return {};
+    const auto root = home / "skills";
     std::error_code error;
     if (root.empty() || !std::filesystem::is_directory(root, error) || error) return {};
 
@@ -192,8 +191,8 @@ std::vector<SkillMetadata> discoverCodexSkills() {
     return skills;
 }
 
-std::string availableSkillsInstructions() {
-    const std::vector<SkillMetadata> skills = discoverCodexSkills();
+std::string availableSkillsInstructions(const Provider provider) {
+    const std::vector<SkillMetadata> skills = discoverSkills(provider);
     if (skills.empty()) return {};
 
     std::string catalog =
@@ -212,8 +211,12 @@ namespace {
 
 // Adds the instructions in `directory` to `all`, after `heading` and the
 // directory's name when there is a heading.
-void addInstructions(std::string& all, const std::string& directory, const std::string_view heading) {
-    for (const char* name : {"AGENTS.override.md", "AGENTS.md"}) {
+void addInstructions(std::string& all, const std::string& directory, const std::string_view heading,
+                     const Provider provider) {
+    // Claude's own instructions take priority when present. Shared projects
+    // can still supply AGENTS.md to both providers.
+    for (const char* name : {"CLAUDE.md", "AGENTS.override.md", "AGENTS.md"}) {
+        if (provider == Provider::OpenAI && std::string_view(name) == "CLAUDE.md") continue;
         const std::string path = concat({directory, "/", name});
         std::error_code error;
         if (!std::filesystem::is_regular_file(path, error)) continue;
@@ -245,10 +248,10 @@ void addInstructions(std::string& all, const std::string& directory, const std::
 
 }  // namespace
 
-std::string loadInstructions() {
+std::string loadInstructions(const Provider provider) {
     std::string all;
-    const std::string home = codexHomeDirectory().string();
-    if (!home.empty()) addInstructions(all, home, {});
+    const auto home = providerHome(provider).string();
+    if (!home.empty()) addInstructions(all, home, {}, provider);
 
     std::error_code error;
     const std::string working_directory = std::filesystem::current_path(error).string();
@@ -264,7 +267,7 @@ std::string loadInstructions() {
     // From the root of the repository down to the working directory.
     for (;; end = working_directory.find('/', end + 1)) {
         const std::string directory = working_directory.substr(0, end);
-        if (directory != home) addInstructions(all, directory, "Instructions for ");
+        if (directory != home) addInstructions(all, directory, "Instructions for ", provider);
         if (end >= working_directory.size()) return all;
     }
 }

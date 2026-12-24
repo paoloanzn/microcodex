@@ -22,6 +22,7 @@
 #include "concat.h"
 #include "hooks.h"
 #include "json.h"
+#include "model-catalog.h"
 #include "size-policy.h"
 #include "slash-command.h"
 
@@ -57,7 +58,7 @@ CommandEffect effortCommand(const std::string_view arguments, const CommandSnaps
     }
     auto valid = validateReasoningEffort(arguments, "/effort");
     if (!valid) return ShowError{valid.error()};
-    return UpdateApi{[level = std::string(arguments)](CodexApi& api) -> std::expected<std::string, std::string> {
+    return UpdateApi{[level = std::string(arguments)](Agent& api) -> std::expected<std::string, std::string> {
         TRY_VOID(api.setReasoningEffort(level));
         return "Reasoning effort set to " + level;
     }};
@@ -65,7 +66,7 @@ CommandEffect effortCommand(const std::string_view arguments, const CommandSnaps
 
 CommandEffect modelCommand(const std::string_view arguments, const CommandSnapshot& snapshot) {
     if (!snapshot.agent) return ShowError{"The agent status is not available"};
-    const CodexApiStatus& agent = *snapshot.agent;
+    const AgentStatus& agent = *snapshot.agent;
     if (agent.models.empty()) {
         return ShowError{
             "/model: the model list is not available, because the models catalog "
@@ -91,7 +92,7 @@ CommandEffect modelCommand(const std::string_view arguments, const CommandSnapsh
         }
         return ShowError{concat({"/model: unsupported model '", arguments, "' (expected one of: ", list, ")"})};
     }
-    return UpdateApi{[model = std::string(arguments)](CodexApi& api) -> std::expected<std::string, std::string> {
+    return UpdateApi{[model = std::string(arguments)](Agent& api) -> std::expected<std::string, std::string> {
         TRY_VOID(api.setModel(model));
         std::string text = "Model set to " + model;
         auto status = api.status();
@@ -159,7 +160,7 @@ CommandEffect psCommand(const std::string_view arguments, const CommandSnapshot&
 
 CommandEffect statusCommand(std::string_view /*arguments*/, const CommandSnapshot& snapshot) {
     if (!snapshot.agent) return ShowError{"The agent status is not available"};
-    const CodexApiStatus& agent = *snapshot.agent;
+    const AgentStatus& agent = *snapshot.agent;
     std::string text =
         concat({"Model: ", agent.model, "\nReasoning effort: ", agent.reasoning_effort,
                 "\nSaved turns: ", std::to_string(agent.saved_turns), "\nContext: ", groupDigits(agent.context_tokens),
@@ -252,11 +253,11 @@ private:
 
 }  // namespace
 
-std::expected<SlashCommandRegistry, std::string> makeBuiltinSlashCommands() {
+std::expected<SlashCommandRegistry, std::string> makeBuiltinSlashCommands(const Provider provider) {
     SlashCommandRegistry registry;
     for (const auto& command : commands) {
         // Preserve the original completions and prompt handling when no hooks exist.
-        if (command.run == hooksCommand && !Hooks{}.configured()) continue;
+        if (command.run == hooksCommand && !Hooks{provider}.configured()) continue;
         TRY_VOID(registry.add(std::make_shared<BuiltinCommand>(command)));
     }
     return registry;

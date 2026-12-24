@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -17,6 +18,7 @@
 #include <vector>
 
 #include "io.h"
+#include "model-catalog.h"
 
 namespace microcodex {
 
@@ -31,6 +33,7 @@ struct ConversationMetadata {
     std::string created_at;
     std::string working_directory;
     std::string model;
+    Provider provider = Provider::OpenAI;
     // The conversation of a sub-agent, which the user did not start.
     bool sub_agent = false;
 };
@@ -77,12 +80,13 @@ struct RecordSpan {
     std::uint64_t length;
 };
 
-std::expected<std::filesystem::path, std::string> conversationDirectory();
+std::expected<std::filesystem::path, std::string> conversationDirectory(Provider provider);
 // The file of the saved conversation `id`, with or without ".jsonl".
-std::expected<std::filesystem::path, std::string> conversationPath(std::string_view id);
+std::expected<std::filesystem::path, std::string> conversationPath(std::string_view id,
+                                                                   std::optional<Provider> provider = {});
 // Every saved conversation, newest first. With `recent`, only those the user
 // started in the working directory and sent a message in, last used first.
-std::expected<ConversationList, std::string> listConversations(bool recent);
+std::expected<ConversationList, std::string> listConversations(bool recent, std::optional<Provider> provider = {});
 
 // ConversationFile is the sole durable representation of a conversation.
 // It stores terminal turns (completed or explicitly interrupted), compaction

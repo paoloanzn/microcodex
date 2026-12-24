@@ -20,6 +20,7 @@
 #include "event-emitter.h"
 #include "http.h"
 #include "json.h"
+#include "model-catalog.h"
 #include "oauth.h"
 #include "response-item.h"
 #include "size-policy.h"
@@ -30,19 +31,54 @@ namespace microcodex {
 
 namespace {
 
-constexpr std::string_view incomplete_response_prefix = "The Codex response was incomplete: ";
+constexpr std::string_view incomplete_response_prefix = "The response was incomplete: ";
+
+// Messages streams deliver one content block at a time. A tool input is not
+// executable until its final JSON fragment and the message stop have arrived.
+struct ContentBlock {
+    std::string type;
+    std::string id;
+    std::string name;
+    std::string data;
+    std::string signature;
+    std::size_t text_start = 0;
+};
+
+// Messages usage is cumulative. A later event can replace just one count.
+struct MessageUsage {
+    std::size_t input = 0;
+    std::size_t created = 0;
+    std::size_t cached = 0;
+    std::size_t output = 0;
+
+    void update(const std::string_view usage, AgentResponse& response) {
+        json::Reader tokens(usage);
+        input = tokens.optionalNumber("input_tokens").value_or(input);
+        created = tokens.optionalNumber("cache_creation_input_tokens").value_or(created);
+        cached = tokens.optionalNumber("cache_read_input_tokens").value_or(cached);
+        output = tokens.optionalNumber("output_tokens").value_or(output);
+        response.input_tokens = input + created + cached;
+        response.new_tokens = input + created + output;
+    }
+};
 
 // State belongs to one HTTP attempt. Callbacks can accumulate a partial
 // response and emit deltas, but have no access to the conversation history.
 struct StreamState {
-    CodexApiResponse response;
+    Provider provider;
+    // Only the Messages decoder needs an open block.
+    std::optional<ContentBlock> block;
+    MessageUsage usage;
+    std::size_t next_block = 0;
+    bool invalid_tool = false;
+    AgentResponse response;
     std::vector<std::string> output_items;
     std::string fallback_text;
     std::string line_buffer;
     std::string event_data;
     std::string turn_state;
     std::string turn_id;
-    CodexEventEmitter* events = nullptr;
+    AgentEventEmitter* events = nullptr;
     // From the Retry-After header, when it is a number of seconds.
     std::size_t retry_after = 0;
     bool rate_limited = false;
@@ -55,11 +91,13 @@ void emitTextDelta(StreamState& state, const std::string_view text) {
         return;
     }
     state.events->emit({
-        .type = CodexEventType::TextDelta,
+        .type = AgentEventType::TextDelta,
         .turn_id = state.turn_id,
         .text = std::string(text),
     });
 }
+
+namespace openai {
 
 std::expected<void, std::string> handleOutputTextDelta(const std::string_view data, StreamState& state) {
     TRY(delta, json::requiredJsonString(data, "delta"));
@@ -120,29 +158,136 @@ std::string errorEventMessage(const std::string_view data) {
     return json::stringAt(data, {"message"}).value_or("The Codex API returned an error event");
 }
 
-std::expected<void, std::string> handleEvent(const std::string_view data, StreamState& state) {
-    if (data.empty() || data == "[DONE]") {
-        return {};
-    }
-
-    auto type = json::requiredJsonString(data, "type");
-    if (!type) {
-        return std::unexpected("Invalid Responses API event: " + type.error());
-    }
-
-    if (*type == "response.output_text.delta") return handleOutputTextDelta(data, state);
-    if (*type == "response.output_item.done") return handleOutputItemDone(data, state);
-    if (*type == "response.completed") return handleResponseCompleted(data, state);
-    if (*type == "response.failed") {
+std::expected<void, std::string> decode(StreamState& state, const std::string_view type, const std::string_view data) {
+    if (type == "response.output_text.delta") return handleOutputTextDelta(data, state);
+    if (type == "response.output_item.done") return handleOutputItemDone(data, state);
+    if (type == "response.completed") return handleResponseCompleted(data, state);
+    if (type == "response.failed") {
         state.rate_limited = json::stringAt(data, {"response", "error", "code"}) == "rate_limit_exceeded";
         return std::unexpected(responseFailedMessage(data));
     }
-    if (*type == "response.incomplete") return std::unexpected(responseIncompleteMessage(data));
-    if (*type == "error") return std::unexpected(errorEventMessage(data));
-
-    // Creation, progress, and metadata events do not affect this minimal
-    // turn runner. Final response items above are the durable state.
+    if (type == "response.incomplete") return std::unexpected(responseIncompleteMessage(data));
+    if (type == "error") return std::unexpected(errorEventMessage(data));
     return {};
+}
+}  // namespace openai
+
+namespace anthropic {
+
+std::expected<void, std::string> finishBlock(StreamState& state) {
+    auto& block = *state.block;
+    ++state.next_block;
+    if (block.type == "text") {
+        const auto text = std::string_view(state.response.text).substr(block.text_start);
+        if (!text.empty()) state.output_items.push_back(assistantMessageItem(text));
+    } else if (block.type == "tool_use") {
+        if (block.data.empty()) block.data = "{}";
+        // Streamed arguments can span lines. Both the JSONL record and the
+        // checksum on replay need the compact form, not the raw fragments.
+        auto parsed = json::compactObject(block.data);
+        if (!parsed) {
+            // A max_tokens stop can cut JSON in half. Wait for the stop
+            // reason before treating this as a malformed stream.
+            state.invalid_tool = true;
+            state.block.reset();
+            return {};
+        }
+        auto& input = *parsed;
+        state.output_items.push_back(
+            json::object(R"({"type":"tool_use","id":$,"name":$,"input":$})", block.id, block.name, json::Raw{input}));
+        state.response.tool_calls.push_back({.call_id = std::move(block.id),
+                                             .name = std::string(microcodex::anthropic::toolName(block.name, false)),
+                                             .arguments = std::move(input)});
+    } else if (block.type == "thinking") {
+        state.output_items.push_back(
+            json::object(R"({"type":"thinking","thinking":$,"signature":$})", block.data, block.signature));
+    } else if (block.type == "redacted_thinking") {
+        state.output_items.push_back(json::object(R"({"type":"redacted_thinking","data":$})", block.data));
+    }
+    state.block.reset();
+    return {};
+}
+
+std::expected<void, std::string> content(StreamState& state, const std::string_view type, const std::string_view data) {
+    json::Reader event(data);
+    const auto index = event.number("index");
+    if (event.failed()) return event.error();
+    if (index != state.next_block) return std::unexpected("Unexpected content block index");
+    if (type == "content_block_start") {
+        if (state.block) return std::unexpected("Overlapping content blocks");
+        json::Reader item(event.value("content_block"));
+        auto& block = state.block.emplace();
+        block.type = item.string("type");
+        if (block.type == "tool_use") {
+            block.id = item.string("id");
+            block.name = item.string("name");
+            if (const auto input = item.optionalValue("input"); input && *input != "{}") block.data = *input;
+        } else if (block.type == "thinking") {
+            block.data = item.optionalString("thinking").value_or("");
+            block.signature = item.optionalString("signature").value_or("");
+        } else if (block.type == "redacted_thinking") {
+            block.data = item.string("data");
+        } else if (block.type == "text") {
+            block.text_start = state.response.text.size();
+            const auto text = item.optionalString("text").value_or("");
+            state.response.text += text;
+            emitTextDelta(state, text);
+        }
+        if (item.failed()) return item.error();
+        return {};
+    }
+    if (!state.block) return std::unexpected("Missing content block start");
+    if (type == "content_block_stop") return finishBlock(state);
+    auto& block = *state.block;
+    json::Reader delta(event.value("delta"));
+    const auto kind = delta.string("type");
+    if (kind == "text_delta" && block.type == "text") {
+        const auto text = delta.string("text");
+        state.response.text += text;
+        emitTextDelta(state, text);
+    } else if (kind == "input_json_delta" && block.type == "tool_use") {
+        block.data += delta.string("partial_json");
+    } else if (kind == "thinking_delta" && block.type == "thinking") {
+        block.data += delta.string("thinking");
+    } else if (kind == "signature_delta" && block.type == "thinking") {
+        block.signature += delta.string("signature");
+    }
+    if (delta.failed()) return delta.error();
+    return {};
+}
+
+std::expected<void, std::string> decode(StreamState& state, const std::string_view type, const std::string_view data) {
+    auto& response = state.response;
+    if (type == "message_start") {
+        state.usage.update(json::valueAt(data, {"message", "usage"}).value_or("{}"), response);
+    } else if (type.starts_with("content_block_")) {
+        return content(state, type, data);
+    } else if (type == "message_delta") {
+        state.usage.update(json::valueAt(data, {"usage"}).value_or("{}"), response);
+        const auto reason = json::stringAt(data, {"delta", "stop_reason"});
+        if (reason == "max_tokens") return std::unexpected("The response was incomplete: max_output_tokens");
+        response.unfinished = reason == "pause_turn";
+    } else if (type == "message_stop") {
+        if (state.block) return std::unexpected("Unfinished content block");
+        if (state.invalid_tool) return std::unexpected("Invalid tool input");
+        state.completed = true;
+    } else if (type == "error") {
+        const auto kind = json::stringAt(data, {"error", "type"});
+        state.unauthorized = kind == "authentication_error";
+        state.rate_limited = kind == "rate_limit_error" || kind == "overloaded_error";
+        auto message = json::stringAt(data, {"error", "message"}).value_or("Anthropic stream failed");
+        if (state.rate_limited || kind == "api_error") message = "Anthropic stream interrupted: " + message;
+        return std::unexpected(std::move(message));
+    }
+    return {};
+}
+}  // namespace anthropic
+
+std::expected<void, std::string> handleEvent(const std::string_view data, StreamState& state) {
+    if (data.empty() || data == "[DONE]") return {};
+    TRY(type, json::requiredJsonString(data, "type"));
+    if (state.provider == Provider::Anthropic) return anthropic::decode(state, type, data);
+    return openai::decode(state, type, data);
 }
 
 std::expected<void, std::string> finishEvent(StreamState& state) {
@@ -210,7 +355,7 @@ std::expected<void, std::string> receiveResponseHeader(const std::string_view li
 }
 
 std::string responseErrorMessage(const std::string_view body, const long status) {
-    std::string message = "Codex API returned HTTP " + std::to_string(status);
+    std::string message = "API returned HTTP " + std::to_string(status);
     std::optional<std::string> reason = json::stringAt(body, {"error", "message"});
     if (!reason) reason = json::stringAt(body, {"detail"});
     if (reason) message += ": " + *reason;
@@ -229,34 +374,45 @@ std::expected<void, HttpError> receiveModelStream(const HttpRequest& request, St
         // A used-up plan or balance does not come back within a retry.
         const std::string_view body = response->body;
         state.rate_limited = status == 429 && !body.contains("\"usage_") && !body.contains("\"insufficient_quota\"");
-        return std::unexpected(HttpError{
-            .message = responseErrorMessage(response->body, status),
-            .retryable = state.rate_limited || status == 500 || status == 502 || status == 503 || status == 504});
+        return std::unexpected(HttpError{.message = responseErrorMessage(response->body, status),
+                                         .retryable = state.rate_limited || status == 500 || status == 502 ||
+                                                      status == 503 || status == 504 ||
+                                                      (status == 529 && state.provider == Provider::Anthropic)});
     }
     auto final_event = finishSse(state);
     if (!final_event) return std::unexpected(HttpError{.message = std::move(final_event.error())});
-    if (!state.completed) return std::unexpected(HttpError{.message = "Codex stream closed before response.completed"});
+    if (!state.completed)
+        return std::unexpected(HttpError{.message = state.provider == Provider::OpenAI
+                                                        ? "Codex stream closed before response.completed"
+                                                        : "Anthropic stream closed before message_stop"});
     return {};
 }
 
 }  // namespace
 
-std::expected<void, std::string> CodexApi::performRequest(const std::string& request_body,
-                                                          const std::stop_token stop_token,
-                                                          const std::string_view turn_id, const bool emit_events,
-                                                          ModelResponse& received) {
-    std::vector<std::string> headers{
-        "Authorization: Bearer " + config_.access_token,
-        "Content-Type: application/json",
-        "Accept: text/event-stream",
-        "originator: codex_cli_rs",
-        "session-id: " + session_id_,
-        "thread-id: " + session_id_,
-        "x-client-request-id: " + session_id_,
-        concat({"x-codex-window-id: ", session_id_, ":", std::to_string(context_.turn_number - 1)}),
-    };
-    if (!config_.account_id.empty()) headers.push_back("ChatGPT-Account-ID: " + config_.account_id);
-    if (emit_events && !context_.turn_state.empty()) headers.push_back("x-codex-turn-state: " + context_.turn_state);
+std::expected<void, std::string> Agent::performRequest(const std::string& request_body,
+                                                       const std::stop_token stop_token, const std::string_view turn_id,
+                                                       const bool emit_events, ModelResponse& received) {
+    std::vector<std::string> headers{"Authorization: Bearer " + config_.access_token, "Content-Type: application/json",
+                                     "Accept: text/event-stream"};
+    if (config_.provider == Provider::OpenAI) {
+        headers.emplace_back("originator: codex_cli_rs");
+        headers.push_back("session-id: " + session_id_);
+        headers.push_back("thread-id: " + session_id_);
+        headers.push_back("x-client-request-id: " + session_id_);
+        headers.push_back(concat({"x-codex-window-id: ", session_id_, ":", std::to_string(context_.turn_number - 1)}));
+        if (!config_.account_id.empty()) headers.push_back("ChatGPT-Account-ID: " + config_.account_id);
+        if (emit_events && !context_.turn_state.empty())
+            headers.push_back("x-codex-turn-state: " + context_.turn_state);
+    } else {
+        headers.emplace_back("anthropic-version: 2023-06-01");
+        headers.emplace_back("anthropic-beta: claude-code-20250219,oauth-2025-04-20");
+        headers.push_back(
+            concat({"User-Agent: claude-cli/", microcodex::anthropic::protocol_version, " (external, sdk-cli)"}));
+        headers.emplace_back("x-app: cli");
+        headers.push_back("x-claude-code-session-id: " + session_id_);
+        headers.emplace_back();  // Fresh request ID on each attempt.
+    }
 
     const HttpRequest request{
         .method = HttpMethod::Post,
@@ -271,10 +427,13 @@ std::expected<void, std::string> CodexApi::performRequest(const std::string& req
     bool renewed = false;
     for (unsigned attempt = 0;; ++attempt) {
         if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
-        StreamState state{.turn_id = std::string(turn_id), .events = emit_events ? events_ : nullptr};
+        if (config_.provider == Provider::Anthropic) headers.back() = "x-client-request-id: " + makeUuid();
+        StreamState state{
+            .provider = config_.provider, .turn_id = std::string(turn_id), .events = emit_events ? events_ : nullptr};
         auto completed = receiveModelStream(request, state);
-        // An access token expires after some days. Renew it once per request.
-        if (state.unauthorized && !renewed) {
+        // Never replay visible output, even on an in-stream authentication error.
+        const bool can_replay = state.response.text.empty() && state.output_items.empty() && !state.completed;
+        if (state.unauthorized && !renewed && can_replay) {
             renewed = true;
             const auto renewal = renewAccessToken(config_);
             if (renewal) {
@@ -285,8 +444,7 @@ std::expected<void, std::string> CodexApi::performRequest(const std::string& req
         }
         // Retry this sampling round, never the tools that produced its input.
         // Once the stream has produced text or items we cannot replay it transparently.
-        if (!completed && completed.error().retryable && attempt < (state.rate_limited ? 6U : 3U) &&
-            state.response.text.empty() && state.output_items.empty() && !state.completed) {
+        if (!completed && completed.error().retryable && attempt < (state.rate_limited ? 6U : 3U) && can_replay) {
             std::mutex mutex;
             std::unique_lock lock(mutex);
             std::condition_variable_any wake;

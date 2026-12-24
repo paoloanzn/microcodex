@@ -26,9 +26,8 @@ struct ToolBatch {
 
     // Emit completions as they arrive. Return one model-facing output per
     // call in input order, including for errors, interruptions and timeouts.
-    [[nodiscard]] std::expected<std::vector<CodexToolOutput>, std::string> run(std::span<CodexToolCall> calls,
-                                                                               Hooks& hooks,
-                                                                               const HookTurn& turn) const;
+    [[nodiscard]] std::expected<std::vector<ToolOutput>, std::string> run(std::span<ToolCall> calls, Hooks& hooks,
+                                                                          const HookTurn& turn) const;
 };
 
 }  // namespace microcodex::detail

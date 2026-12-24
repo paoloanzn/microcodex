@@ -45,22 +45,20 @@ MICROCODEX_SIZE_BEGIN
 namespace microcodex {
 namespace {
 
-constexpr std::string_view default_model = "gpt-6.3-astra";
-
 using Status = std::expected<void, std::string>;
 
 void printUsage(const std::string_view executable) {
     io::out() << "Usage:\n";
     for (const std::string_view arguments : {
-             "login [--device-auth]",
-             "logout",
+             "login [openai|anthropic|--device-auth]",
+             "logout [openai|anthropic]",
              "list",
              "show ID",
-             "[--model MODEL] [--effort EFFORT] resume ID [PROMPT]",
-             "[--model MODEL] [--effort EFFORT] --continue [PROMPT]",
-             "[--model MODEL] [--effort EFFORT] serve [resume ID]",
-             "[--model MODEL] [--effort EFFORT]",
-             "[--model MODEL] [--effort EFFORT] PROMPT",
+             "[--provider openai|anthropic] [--model MODEL] [--effort EFFORT] resume ID [PROMPT]",
+             "[--provider openai|anthropic] [--model MODEL] [--effort EFFORT] --continue [PROMPT]",
+             "[--provider openai|anthropic] [--model MODEL] [--effort EFFORT] serve [resume ID]",
+             "[--provider openai|anthropic] [--model MODEL] [--effort EFFORT]",
+             "[--provider openai|anthropic] [--model MODEL] [--effort EFFORT] PROMPT",
          }) {
         io::out() << "  " << executable << ' ' << arguments << '\n';
     }
@@ -93,6 +91,7 @@ private:
 };
 
 struct AgentRequest {
+    std::optional<Provider> provider;
     std::optional<std::string> model;
     std::optional<std::string> reasoning_effort;
     bool serve = false;
@@ -104,7 +103,10 @@ struct AgentRequest {
 std::expected<AgentRequest, std::string> parseAgentRequest(Arguments arguments) {
     AgentRequest request;
     for (;;) {
-        if (arguments.take("--model")) {
+        if (arguments.take("--provider")) {
+            TRY(provider, parseProvider(arguments.next()));
+            request.provider = provider;
+        } else if (arguments.take("--model")) {
             request.model = arguments.next();
             // An option-looking token is not a model name; --model is
             // still missing its value.
@@ -176,13 +178,15 @@ Status completeLogin(const std::expected<OAuthCredentials, std::string>& credent
     return {};
 }
 
-Status browserLogin() {
-    auto login = OAuthLogin::start();
+Status browserLogin(const Provider provider) {
+    auto login = OAuthLogin::start(oauthOptions(provider));
     if (!login) return std::unexpected("Login failed: " + login.error());
     io::out() << "Open this URL to log in:\n"
               << login->authorizationUrl() << "\n\n"
-              << "Waiting for the browser callback on port " << login->callbackPort() << "...\n"
-              << "On a remote machine? Run 'microcodex login --device-auth' instead.\n";
+              << "Waiting for the browser callback on port " << login->callbackPort() << "...\n";
+    if (provider == Provider::OpenAI)
+        io::out() << "On a remote machine? Run 'microcodex login --device-auth' instead.\n";
+    io::out() << io::flush;
     return completeLogin(login->finish());
 }
 
@@ -198,15 +202,15 @@ Status deviceLogin() {
     return completeLogin(finishOAuthDeviceLogin(*login));
 }
 
-Status logout() {
-    const auto logged_out = logoutOAuth();
+Status logout(const Provider provider) {
+    const auto logged_out = logoutOAuth(provider);
     if (!logged_out) return std::unexpected("Logout failed: " + logged_out.error());
     io::out() << (*logged_out ? "Logged out.\n" : "Already logged out.\n");
     return {};
 }
 
 // Turns SIGINT, SIGTERM and SIGHUP during a headless turn into
-// CodexApi::interrupt(), so the turn stops its tools and their commands before
+// Agent::interrupt(), so the turn stops its tools and their commands before
 // MicroCodex exits, instead of leaving them running. This is also how a parent
 // agent stops a sub-agent. A second signal exits at once. A signal ignored on entry, as
 // SIGINT is in a background job, stays ignored.
@@ -214,7 +218,7 @@ class HeadlessInterrupts {
 public:
     // Must run before any other thread starts, so every thread blocks the
     // signals and only the watcher receives them.
-    explicit HeadlessInterrupts(CodexApi& agent) {
+    explicit HeadlessInterrupts(Agent& agent) {
         sigemptyset(&signals_);
         for (const int signal_number : {SIGINT, SIGTERM, SIGHUP}) {
             struct sigaction action {};
@@ -257,19 +261,19 @@ private:
     std::thread watcher_;
 };
 
-int runPrompt(CodexApiConfig config, const std::string_view prompt) {
+int runPrompt(AgentConfig config, const std::string_view prompt) {
     bool received_text = false;
-    CodexEventEmitter events([&received_text](const CodexEvent& event) {
+    AgentEventEmitter events([&received_text](const AgentEvent& event) {
         switch (event.type) {
-            case CodexEventType::TextDelta:
+            case AgentEventType::TextDelta:
                 io::out() << event.text << io::flush;
                 received_text = true;
                 break;
-            case CodexEventType::HookMessage: io::err() << "[hook] " << event.text << '\n'; break;
-            case CodexEventType::ToolStarted:
+            case AgentEventType::HookMessage: io::err() << "[hook] " << event.text << '\n'; break;
+            case AgentEventType::ToolStarted:
                 io::err() << "\n[tool " << event.tool_name << "] " << event.text << '\n';
                 break;
-            case CodexEventType::ToolFinished:
+            case AgentEventType::ToolFinished:
                 io::err() << "[tool " << event.tool_name << (event.succeeded ? " completed]" : " failed]") << ' '
                           << event.text << '\n';
                 break;
@@ -278,9 +282,9 @@ int runPrompt(CodexApiConfig config, const std::string_view prompt) {
     });
 
     config.instructions += "\n\nThis session ends with your turn, and background commands stop with it.";
-    CodexApi agent(std::move(config), events);
+    Agent agent(std::move(config), events);
     connectAgentTool(agent);
-    std::expected<CodexApiResponse, std::string> response;
+    std::expected<AgentResponse, std::string> response;
     {
         const HeadlessInterrupts interrupts(agent);
         response = agent.sendUserMessage(prompt);
@@ -307,7 +311,7 @@ std::expected<std::optional<std::size_t>, std::string> sizeSetting(const char* n
     return value;
 }
 
-std::expected<void, std::string> applyEnvironment(CodexApiConfig& config) {
+std::expected<void, std::string> applyEnvironment(AgentConfig& config) {
     TRY(compact_at, sizeSetting("MICROCODEX_COMPACT_AT_TOKENS"));
     if (compact_at) {
         config.compaction.compact_at_tokens = *compact_at;
@@ -336,9 +340,9 @@ std::expected<void, std::string> applyEnvironment(CodexApiConfig& config) {
     return {};
 }
 
-std::expected<void, std::string> applyModelContextLimits(CodexApiConfig& config) {
+std::expected<void, std::string> applyModelContextLimits(AgentConfig& config) {
     for (bool renewed = false;; renewed = true) {
-        auto models = fetchModelContextLimits(config.endpoint, config.access_token, config.account_id);
+        auto models = fetchModelContextLimits(config.provider, config.endpoint, config.access_token, config.account_id);
         if (models) {
             // Kept even when it does not list the starting model, so /model can
             // still switch to a model it does list.
@@ -361,7 +365,7 @@ std::expected<std::optional<std::filesystem::path>, std::string> prepareResume(A
     std::optional<std::string>& resume_id = request.resume_id;
     if (!resume_id) return std::nullopt;
     if (resume_id->empty()) {
-        TRY(recent, listConversations(true));
+        TRY(recent, listConversations(true, request.provider));
         if (recent.empty()) return std::unexpected("There is no conversation to continue in this directory");
         resume_id = std::move(recent.begin()->second.metadata.id);
     }
@@ -371,6 +375,10 @@ std::expected<std::optional<std::filesystem::path>, std::string> prepareResume(A
     // the metadata's model.
     TRY(file, ConversationFile::openReadOnly(path));
     TRY(resumed, file.resume());
+    if (request.provider && *request.provider != resumed.metadata.provider) {
+        return std::unexpected("Conversation belongs to another provider");
+    }
+    request.provider = resumed.metadata.provider;
     if (!request.model) request.model = std::move(resumed.metadata.model);
 
     std::error_code error;
@@ -383,12 +391,14 @@ std::expected<std::optional<std::filesystem::path>, std::string> prepareResume(A
 
 // Build the agent configuration from the request, the saved credentials and
 // the environment. A missing model catalog only prints a warning.
-std::expected<CodexApiConfig, std::string> configureAgent(AgentRequest& request,
-                                                          std::optional<std::filesystem::path> resume_path,
-                                                          const OAuthCredentials& credentials) {
+std::expected<AgentConfig, std::string> configureAgent(AgentRequest& request,
+                                                       std::optional<std::filesystem::path> resume_path,
+                                                       const OAuthCredentials& credentials) {
     // A one-shot prompt has no user to answer ask_user_question.
     const bool interactive = !request.prompt;
-    auto config = makeCodingAgentConfig(std::move(request.model).value_or(std::string(default_model)), interactive);
+    auto config = makeCodingAgentConfig(
+        credentials.provider, std::move(request.model).value_or(std::string(defaults(credentials.provider).model)),
+        interactive);
     config.resume_conversation = std::move(resume_path);
     applyOAuthCredentials(config, credentials);
     // Validate the effort before any network attempt so a bad value fails
@@ -402,7 +412,7 @@ std::expected<CodexApiConfig, std::string> configureAgent(AgentRequest& request,
     }
     // Keep transport selection at the executable boundary so black-box tests
     // can exercise the real CLI against a deterministic loopback server. The
-    // default remains the production Codex endpoint.
+    // default is the selected provider's production endpoint.
     if (const std::string_view endpoint = io::environmentValue("MICROCODEX_API_ENDPOINT"); !endpoint.empty()) {
         config.endpoint = endpoint;
     }
@@ -425,13 +435,13 @@ std::expected<int, std::string> run(Arguments arguments, const std::string_view 
         printUsage(executable);
         return 0;
     }
-    if (command.take("login")) {
-        if (command.size() == 0) return done(browserLogin());
-        if (command.size() == 1 && command.take("--device-auth")) return done(deviceLogin());
-        printUsage(executable);
-        return 1;
+    const bool login = command.take("login");
+    if (login || command.take("logout")) {
+        if (login && command.size() == 1 && command.take("--device-auth")) return done(deviceLogin());
+        TRY(provider, parseProvider(command.size() == 0 ? "openai" : command.next()));
+        if (command.size() != 0) return std::unexpected("Unexpected login or logout argument");
+        return done(login ? browserLogin(provider) : logout(provider));
     }
-    if (command.take("logout")) return done(logout());
     if (command.take("list")) return done(listSavedConversations());
     if (command.take("show")) {
         if (command.size() != 1) return std::unexpected("show requires one conversation ID");
@@ -445,14 +455,17 @@ std::expected<int, std::string> run(Arguments arguments, const std::string_view 
         return 1;
     }
     TRY(resume_path, prepareResume(*request));
-    const auto credentials = loadOAuthCredentials();
+    const Provider provider = request->provider.value_or(Provider::OpenAI);
+    const auto credentials = loadOAuthCredentials(provider);
     if (!credentials) return std::unexpected("Could not load saved credentials: " + credentials.error());
     const std::optional<OAuthCredentials>& saved = *credentials;
-    if (!saved) return std::unexpected(concat({"Not logged in. Run '", executable, " login' first."}));
+    if (!saved)
+        return std::unexpected(concat({"Not logged in. Run '", executable, " login",
+                                       provider == Provider::Anthropic ? " anthropic" : "", "' first."}));
 
     TRY(config, configureAgent(*request, std::move(resume_path), *saved));
     if (const std::optional<std::string>& prompt = request->prompt) return runPrompt(std::move(config), *prompt);
-    TRY(commands, makeBuiltinSlashCommands());
+    TRY(commands, makeBuiltinSlashCommands(provider));
     if (request->serve) return runServe(std::move(config), commands);
     return done(runInteractive(std::move(config), commands));
 }

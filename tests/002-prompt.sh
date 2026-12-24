@@ -23,7 +23,7 @@ expect_process "T2.2: API errors reach stderr and fail the command" 1 \
     run_with_mock http-error env CODEX_HOME="$prompt_home" PATH="$TEST_BIN_DIR:$PATH" \
         microcodex trigger-error <<'STDOUT' 3<<'STDERR'
 STDOUT
-Agent failed: Codex API returned HTTP 429: rate limited
+Agent failed: API returned HTTP 429: rate limited
 STDERR
 
 expect_process "T2.3: no --model sends the GPT-6.3 default" 0 \
@@ -233,5 +233,131 @@ expect_process "T2.26: a login that cannot be renewed says why" 1 \
         microcodex --model test-model Renew the login <<'STDOUT' 3<<'STDERR'
 STDOUT
 Warning: Models API returned HTTP 401: token expired. Using built-in context limits.
-Agent failed: Codex API returned HTTP 401: token expired. Could not renew the login: OAuth token endpoint returned HTTP 400: Log in again
+Agent failed: API returned HTTP 401: token expired. Could not renew the login: OAuth token endpoint returned HTTP 400: Log in again
+STDERR
+
+# Use the actual browser callback without ever visiting the authorization URL.
+# shellcheck disable=SC2154 # run.sh sets tests_run before sourcing this file.
+grant_dir=$TEST_WORKDIR/mock-$((tests_run + 2))
+openai_dir=$TEST_WORKDIR/openai
+write_test_credentials "$openai_dir" || exit 1
+printf 'OpenAI only' > "$openai_dir/AGENTS.md" || exit 1
+case_cwd=$TEST_PROJECT
+printf 'cch=00000' > "$TEST_PROJECT/fixture" || exit 1
+# shellcheck disable=SC2016 # Ruby reads the grant and the callback response.
+expect_process "T2.27: Anthropic browser login checks state and exchanges a PKCE grant" 0 \
+    run_with_mock anthropic-login env CODEX_HOME="$openai_dir" PATH="$TEST_BIN_DIR:$PATH" \
+        "$RUBY" -rjson -rsocket -ruri -rtimeout -e '
+    Timeout.timeout(8) do
+      IO.popen(%w[microcodex login anthropic]) do |cli|
+        cli.gets
+        url = URI(cli.gets.strip)
+        grant = URI.decode_www_form(url.query).to_h
+        abort unless url.host == "claude.ai" && grant["code_challenge_method"] == "S256"
+        callback = URI(grant.fetch("redirect_uri"))
+        abort unless callback.host == "localhost" && callback.path == "/callback"
+        File.write(File.join(ARGV.first, "grant"), JSON.generate(grant))
+        ["wrong", grant.fetch("state")].each_with_index do |state, i|
+          TCPSocket.open("127.0.0.1", callback.port) do |socket|
+            socket.write("GET /callback?code=test%2Bcode&state=#{state} HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            abort unless socket.read.start_with?("HTTP/1.1 #{i.zero? ? 400 : 200}")
+          end
+        end
+        abort unless cli.read.end_with?("Logged in.\n")
+      end
+    end' "$grant_dir" </dev/null 3</dev/null
+
+# A Claude skill must be visible; the AGENTS.md in the OpenAI home must not.
+# shellcheck disable=SC2154 # run.sh sets an isolated CLAUDE_CONFIG_DIR.
+mkdir -p "$CLAUDE_CONFIG_DIR/skills/check" || exit 1
+printf '%s\n' '---' 'name: check' 'description: Anthropic skill' '---' > "$CLAUDE_CONFIG_DIR/skills/check/SKILL.md" || exit 1
+
+anthropic_session() {
+    scenario_name=$1
+    shift
+    run_with_mock "$scenario_name" env CODEX_HOME="$openai_dir" PATH="$TEST_BIN_DIR:$PATH" \
+        CLAUDE_CODE_DEVICE_ID= CLAUDE_CODE_ACCOUNT_UUID= \
+        microcodex "$@"
+}
+
+expect_process "T2.28: Messages refresh, signed thinking, parallel tool calls and retry" 0 \
+    anthropic_session anthropic-tools --provider anthropic 'Test🧩 漢 cch=00000' <<'STDOUT' 3<<'STDERR'
+Read both
+STDOUT
+
+[tool read] {"path":"fixture","offset":0,"limit":32}
+
+[tool read] {"path":"fixture","offset":0,"limit":32}
+[tool read completed] cch=00000
+[tool read completed] cch=00000
+STDERR
+
+expect_process "T2.29: a resume cannot change providers" 1 \
+    env CODEX_HOME="$openai_dir" PATH="$TEST_BIN_DIR:$PATH" sh -c 'microcodex --provider openai resume "$(microcodex list | cut -f1)" hello' <<'STDOUT' 3<<'STDERR'
+STDOUT
+Conversation belongs to another provider
+STDERR
+
+expect_process "T2.30: continue restores the provider and replays signed blocks from disk" 0 \
+    anthropic_session anthropic-resume --continue Continue now <<'STDOUT' 3<<'STDERR'
+Resumed
+STDOUT
+STDERR
+
+expect_process "T2.31: Anthropic compaction uses a tool-free summary request" 0 \
+    run_with_mock anthropic-compact env CODEX_HOME="$openai_dir" PATH="$TEST_BIN_DIR:$PATH" \
+        CLAUDE_CODE_DEVICE_ID= CLAUDE_CODE_ACCOUNT_UUID= \
+        MICROCODEX_COMPACT_AT_TOKENS=1 MICROCODEX_RETAINED_CONTEXT_TOKENS=0 \
+        microcodex --continue Compact now <<'STDOUT' 3<<'STDERR'
+Compacted
+STDOUT
+STDERR
+
+expect_process "T2.32: Anthropic max_tokens interrupts a truncated tool without running it" 1 \
+    anthropic_session anthropic-limit --provider anthropic --continue Start <<'STDOUT' 3<<'STDERR'
+Partial answer
+STDOUT
+Agent failed: The response was incomplete: max_output_tokens
+STDERR
+
+expect_process "T2.33: Anthropic resumes partial text without an orphaned tool call" 0 \
+    anthropic_session anthropic-recover --continue Finish <<'STDOUT' 3<<'STDERR'
+Finished
+STDOUT
+STDERR
+
+# shellcheck disable=SC2016 # Ruby drives the serving process through its pipes.
+expect_process "T2.34: Anthropic receipts count cumulative usage once and exclude cache hits" 0 \
+    run_with_mock anthropic-usage env CODEX_HOME="$openai_dir" PATH="$TEST_BIN_DIR:$PATH" \
+        CLAUDE_CODE_DEVICE_ID= CLAUDE_CODE_ACCOUNT_UUID= \
+        "$RUBY" -rjson -rtimeout -e '
+    Timeout.timeout(8) do
+      IO.popen(%w[microcodex --provider anthropic serve], "r+") do |cli|
+        cli.puts JSON.generate(op: "send", text: "Run the test")
+        cli.each_line do |line|
+          event = JSON.parse(line)
+          abort line if event["event"] == "error"
+          next unless event["event"] == "notice"
+          puts event["message"]
+          break
+        end
+      end
+    end' <<'STDOUT' 3<<'STDERR'
+1 command failed · 37 new tokens
+STDOUT
+STDERR
+
+# shellcheck disable=SC2016 # The inner sh checks its own credential paths.
+expect_process "T2.35: logout removes only the Anthropic credentials" 0 \
+    env CODEX_HOME="$openai_dir" PATH="$TEST_BIN_DIR:$PATH" sh -ec '
+        test -f "$CLAUDE_CONFIG_DIR/anthropic.lock"
+        grep -q refresh-renewed "$CLAUDE_CONFIG_DIR/anthropic.json"
+        test ! -e "$CODEX_HOME/anthropic.lock"
+        test ! -e "$CODEX_HOME/anthropic.json"
+        test ! -e "$CODEX_HOME/conversations"
+        microcodex logout anthropic
+        test ! -e "$CLAUDE_CONFIG_DIR/anthropic.json"
+        grep -q test-access-token "$CODEX_HOME/auth.json"' <<'STDOUT' 3<<'STDERR'
+Logged out.
+STDOUT
 STDERR

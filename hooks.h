@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "event-emitter.h"
+#include "model-catalog.h"
 #include "response-item.h"
 
 namespace microcodex {
@@ -23,7 +24,7 @@ struct HookTurn {
     std::string_view turn;
     std::string_view model;
     std::string_view transcript;
-    CodexEventEmitter* events;
+    AgentEventEmitter* events;
     const std::stop_token& token;
     static void addItem(std::vector<std::string>& items, std::string&& item);
     static void cancel(std::stop_source& source);
@@ -35,7 +36,7 @@ struct HookEvent {
     HookKind name;
     // The session source, submitted prompt or final assistant message.
     std::string_view text;
-    const CodexToolCall* tool = nullptr;
+    const ToolCall* tool = nullptr;
     std::string_view output;
     bool stop_active = false;
 };
@@ -44,7 +45,7 @@ struct HookEvent {
 // their session and must never retain a reference to it.
 class Hooks {
 public:
-    Hooks();
+    explicit Hooks(Provider provider);
     ~Hooks();
     Hooks(const Hooks&) = delete;
     Hooks& operator=(const Hooks&) = delete;
@@ -65,6 +66,7 @@ public:
 
 private:
     struct State;
+    Provider provider_;
     std::unique_ptr<State> state_;
 };
 

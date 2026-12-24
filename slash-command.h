@@ -18,6 +18,7 @@
 
 #include "api.h"
 #include "bash.h"
+#include "model-catalog.h"
 
 namespace microcodex {
 
@@ -92,7 +93,7 @@ struct OpenPicker {
 // never called concurrently with the worker. Success text is shown as a
 // notice and failure text as an error.
 struct UpdateApi {
-    std::function<std::expected<std::string, std::string>(CodexApi&)> apply;
+    std::function<std::expected<std::string, std::string>(Agent&)> apply;
 };
 
 using CommandEffect =
@@ -103,7 +104,7 @@ using CommandEffect =
 // thread during a turn, so `agent` is empty while one is running.
 struct CommandSnapshot {
     bool turn_running = false;
-    std::optional<CodexApiStatus> agent;
+    std::optional<AgentStatus> agent;
     std::vector<BackgroundCommand> background;
 };
 
@@ -149,6 +150,6 @@ private:
 };
 
 // The commands every interactive session starts with.
-std::expected<SlashCommandRegistry, std::string> makeBuiltinSlashCommands();
+std::expected<SlashCommandRegistry, std::string> makeBuiltinSlashCommands(Provider provider);
 
 }  // namespace microcodex

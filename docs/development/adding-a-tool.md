@@ -276,7 +276,7 @@ return json::object(R"({"stdout":$,"stderr":$,"exit_code":$})", result.output, r
 ### Tools that need session state
 
 A timed-out worker can outlive the session. Do not retain references to
-`CodexApi`, the UI or the event emitter in a new tool. Prefer explicit input
+`Agent`, the UI or the event emitter in a new tool. Prefer explicit input
 or immutable owned data. `agent` is a special case: `connectAgentTool()`
 connects it to the parent's model and effort before the first turn. Its own
 timeout is disabled, so the session waits for it even after an interruption.

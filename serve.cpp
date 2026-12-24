@@ -35,23 +35,23 @@ struct EventNames {
     std::string_view text_key;
 };
 
-constexpr EventNames eventNames(const CodexEventType type) {
+constexpr EventNames eventNames(const AgentEventType type) {
     switch (type) {
-        case CodexEventType::TurnStarted: return {.event = "turn_started", .text_key = {}};
-        case CodexEventType::TextDelta: return {.event = "text_delta", .text_key = "text"};
-        case CodexEventType::ToolStarted: return {.event = "tool_started", .text_key = "args"};
-        case CodexEventType::ToolFinished: return {.event = "tool_finished", .text_key = "output"};
-        case CodexEventType::TurnCompleted: return {.event = "turn_completed", .text_key = "text"};
-        case CodexEventType::TurnInterrupted: return {.event = "turn_interrupted", .text_key = "reason"};
-        case CodexEventType::HookMessage: return {.event = "hook", .text_key = "message"};
-        case CodexEventType::UserMessage: return {.event = "user_message", .text_key = "text"};
-        case CodexEventType::Conversation: return {.event = "conversation", .text_key = "id"};
-        case CodexEventType::Notice:
-        case CodexEventType::Status: return {.event = "notice", .text_key = "message"};
-        case CodexEventType::Draft: return {.event = "draft", .text_key = "text"};
-        case CodexEventType::Copy: return {.event = "copy", .text_key = "text"};
-        case CodexEventType::PullRequest: return {.event = "pull_request", .text_key = "text"};
-        case CodexEventType::Error: break;
+        case AgentEventType::TurnStarted: return {.event = "turn_started", .text_key = {}};
+        case AgentEventType::TextDelta: return {.event = "text_delta", .text_key = "text"};
+        case AgentEventType::ToolStarted: return {.event = "tool_started", .text_key = "args"};
+        case AgentEventType::ToolFinished: return {.event = "tool_finished", .text_key = "output"};
+        case AgentEventType::TurnCompleted: return {.event = "turn_completed", .text_key = "text"};
+        case AgentEventType::TurnInterrupted: return {.event = "turn_interrupted", .text_key = "reason"};
+        case AgentEventType::HookMessage: return {.event = "hook", .text_key = "message"};
+        case AgentEventType::UserMessage: return {.event = "user_message", .text_key = "text"};
+        case AgentEventType::Conversation: return {.event = "conversation", .text_key = "id"};
+        case AgentEventType::Notice:
+        case AgentEventType::Status: return {.event = "notice", .text_key = "message"};
+        case AgentEventType::Draft: return {.event = "draft", .text_key = "text"};
+        case AgentEventType::Copy: return {.event = "copy", .text_key = "text"};
+        case AgentEventType::PullRequest: return {.event = "pull_request", .text_key = "text"};
+        case AgentEventType::Error: break;
     }
     return {.event = "error", .text_key = "message"};
 }
@@ -82,7 +82,7 @@ void appendEdit(std::string& line, const EditResult& edit) {
 
 // Empty fields are left out. `id` is the raw JSON id of the command an error is
 // about.
-std::string jsonEvent(const CodexEvent& event, const std::string_view id = {}) {
+std::string jsonEvent(const AgentEvent& event, const std::string_view id = {}) {
     const EventNames names = eventNames(event.type);
     std::string line;
     json::append(line, R"({"event":$)", names.event);
@@ -90,7 +90,7 @@ std::string jsonEvent(const CodexEvent& event, const std::string_view id = {}) {
     json::append(line, R"(,"turn":$,"call":$,"tool":$)", json::OmitIfEmpty{event.turn_id},
                  json::OmitIfEmpty{event.call_id}, json::OmitIfEmpty{event.tool_name});
     if (!names.text_key.empty() && !event.text.empty()) json::append(line, ",$:$", names.text_key, event.text);
-    if (event.type == CodexEventType::ToolFinished) json::append(line, R"(,"ok":$)", event.succeeded);
+    if (event.type == AgentEventType::ToolFinished) json::append(line, R"(,"ok":$)", event.succeeded);
     if (event.edit) appendEdit(line, *event.edit);
     return line + '}';
 }
@@ -99,16 +99,15 @@ std::string jsonEvent(const CodexEvent& event, const std::string_view id = {}) {
 // runs. A client that stops reading stdout pauses the turn at its next event.
 class Server final : public SessionView {
 public:
-    Server(CodexApiConfig config, const SlashCommandRegistry& commands)
-        : session_(std::move(config), commands, *this) {}
+    Server(AgentConfig config, const SlashCommandRegistry& commands) : session_(std::move(config), commands, *this) {}
 
     int run();
 
-    void turnEvent(const CodexEvent& event) override {
+    void turnEvent(const AgentEvent& event) override {
         print(jsonEvent(event));
-        if (event.type != CodexEventType::TextDelta && event.type != CodexEventType::PullRequest) printStatus();
+        if (event.type != AgentEventType::TextDelta && event.type != AgentEventType::PullRequest) printStatus();
     }
-    void show(const CodexEvent& event) override { print(jsonEvent(event)); }
+    void show(const AgentEvent& event) override { print(jsonEvent(event)); }
     void openPicker(OpenPicker picker) override;
     void askQuestions(const std::vector<UserQuestion>& questions) override;
     void busyChanged() override { printStatus(); }
@@ -211,7 +210,7 @@ std::expected<void, std::string> Server::handle(const std::string_view line) {
 int Server::run() {
     printCommands();
     if (auto opened = session_.open(); !opened) {
-        show({.type = CodexEventType::Error, .text = std::move(opened.error())});
+        show({.type = AgentEventType::Error, .text = std::move(opened.error())});
         return 1;
     }
     printStatus();
@@ -224,7 +223,7 @@ int Server::run() {
         auto handled = handle(line);
         if (handled) continue;
         const auto id = json::findJsonMember(line, "id");
-        print(jsonEvent({.type = CodexEventType::Error, .text = std::move(handled.error())},
+        print(jsonEvent({.type = AgentEventType::Error, .text = std::move(handled.error())},
                         id ? id->value_or(std::string_view()) : std::string_view()));
     }
     return 0;
@@ -232,7 +231,7 @@ int Server::run() {
 
 }  // namespace
 
-int runServe(CodexApiConfig config, const SlashCommandRegistry& commands) {
+int runServe(AgentConfig config, const SlashCommandRegistry& commands) {
     return Server(std::move(config), commands).run();
 }
 

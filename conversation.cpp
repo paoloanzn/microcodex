@@ -49,6 +49,10 @@ std::expected<ConversationMetadata, std::string> parseMetadata(const std::string
         .model = record.string("model"),
         .sub_agent = json::valueAt(line, {"sub_agent"}) == "true",
     };
+    if (const auto name = record.optionalString("provider")) {
+        TRY(provider, parseProvider(*name));
+        metadata.provider = provider;
+    }
     record.require(type == "conversation", "Conversation file does not begin with metadata");
     if (!record.failed() && version != 1) {
         return std::unexpected("Unsupported conversation file version " + std::to_string(version));
@@ -95,6 +99,8 @@ std::string metadataRecord(const ConversationMetadata& metadata) {
     std::string record;
     json::append(record, R"({"type":"conversation","version":$,"id":$,"created_at":$,"working_directory":$,"model":$)",
                  metadata.version, metadata.id, metadata.created_at, metadata.working_directory, metadata.model);
+    if (metadata.provider != Provider::OpenAI)
+        json::append(record, R"(,"provider":$)", defaults(metadata.provider).name);
     record += metadata.sub_agent ? R"(,"sub_agent":true})" : "}";
     return record;
 }
@@ -207,25 +213,29 @@ struct ResumeScan {
 
 }  // namespace
 
-std::expected<std::filesystem::path, std::string> conversationDirectory() {
-    const std::filesystem::path home = codexHomeDirectory();
-    if (home.empty()) return std::unexpected("Neither CODEX_HOME nor HOME is set");
+std::expected<std::filesystem::path, std::string> conversationDirectory(const Provider provider) {
+    const auto home = providerHome(provider);
+    if (home.empty())
+        return std::unexpected(concat({"Neither ", defaults(provider).home_variable, " nor HOME is set"}));
     return home / "conversations";
 }
 
-std::expected<std::filesystem::path, std::string> conversationPath(const std::string_view id) {
+std::expected<std::filesystem::path, std::string> conversationPath(const std::string_view id,
+                                                                   const std::optional<Provider> provider) {
     if (id.empty() || id.contains('/') || id == "." || id == "..") {
         return std::unexpected("Invalid conversation ID");
     }
-    TRY(directory, conversationDirectory());
     std::filesystem::path filename(id);
     if (filename.extension() != ".jsonl") filename += ".jsonl";
-    std::filesystem::path path = directory / filename;
-    std::error_code error;
-    if (!std::filesystem::is_regular_file(path, error)) {
-        return std::unexpected(concat({"Conversation '", id, "' was not found"}));
+    for (const auto candidate : {Provider::OpenAI, Provider::Anthropic}) {
+        if (provider && candidate != *provider) continue;
+        auto directory = conversationDirectory(candidate);
+        if (!directory) continue;
+        auto path = *directory / filename;
+        std::error_code error;
+        if (std::filesystem::is_regular_file(path, error)) return path;
     }
-    return path;
+    return std::unexpected(concat({"Conversation '", id, "' was not found"}));
 }
 
 std::expected<ConversationFile, std::string> ConversationFile::create(const std::filesystem::path& directory,
@@ -514,9 +524,20 @@ std::string firstMessage(io::LineReader& records) {
 
 }  // namespace
 
-std::expected<ConversationList, std::string> listConversations(const bool recent) {
-    TRY(directory, conversationDirectory());
+std::expected<ConversationList, std::string> listConversations(const bool recent,
+                                                               const std::optional<Provider> provider) {
     ConversationList conversations;
+    if (!provider) {
+        // Search both homes only for unqualified list/continue. Sorting by
+        // the existing keys keeps their ordering independent of the provider.
+        for (const auto candidate : {Provider::OpenAI, Provider::Anthropic}) {
+            if (providerHome(candidate).empty()) continue;
+            TRY(found, listConversations(recent, candidate));
+            conversations.merge(found);
+        }
+        return conversations;
+    }
+    TRY(directory, conversationDirectory(*provider));
     std::error_code error;
     if (!std::filesystem::exists(directory, error)) {
         if (error) {
@@ -535,7 +556,7 @@ std::expected<ConversationList, std::string> listConversations(const bool recent
         std::string line;
         records.getline(line);
         auto metadata = parseMetadata(line);
-        if (!metadata) continue;
+        if (!metadata || (provider && *provider != metadata->provider)) continue;
         std::string key = metadata->created_at;
         std::string message;
         struct stat info {};

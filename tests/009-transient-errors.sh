@@ -10,7 +10,7 @@ expect_process "T9.1: persistent HTTP 503 aborts the turn after three retries" 1
     run_with_mock remote-503 env CODEX_HOME="$remote_home" PATH="$TEST_BIN_DIR:$PATH" \
         microcodex --model test-model Trigger remote failure <<'STDOUT' 3<<'STDERR'
 STDOUT
-Agent failed: Codex API returned HTTP 503: service unavailable
+Agent failed: API returned HTTP 503: service unavailable
 STDERR
 
 set -- "$remote_home"/conversations/*.jsonl

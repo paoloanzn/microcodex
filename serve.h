@@ -10,6 +10,6 @@ namespace microcodex {
 
 // Serves one interactive session to another program as JSON lines: commands on
 // stdin, events on stdout. Returns the exit status once stdin is closed.
-int runServe(CodexApiConfig config, const SlashCommandRegistry& commands);
+int runServe(AgentConfig config, const SlashCommandRegistry& commands);
 
 }  // namespace microcodex

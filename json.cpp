@@ -306,6 +306,29 @@ std::expected<void, std::string> skipJsonValue(const std::string_view json, std:
     return skipJsonNumber(json, position);
 }
 
+std::expected<std::string, std::string> compactObject(const std::string_view value) {
+    // Validate before dropping whitespace: e.g. two adjacent numbers must
+    // never turn into one valid argument. Decode strings, including keys,
+    // so escaped characters have the same spelling as in a fresh request.
+    std::size_t end = 0;
+    TRY_VOID(skipJsonValue(value, end));
+    if (!trim(value).starts_with('{') || !trim(value.substr(end)).empty()) {
+        return std::unexpected("Expected a single JSON object");
+    }
+    std::string result;
+    result.reserve(end);
+    for (std::size_t pos = 0; pos < end;) {
+        if (value[pos] == '"') {
+            TRY(text, parseJsonString(value, pos));
+            appendJsonString(result, text);
+        } else {
+            const char byte = value[pos++];
+            if (!isSpace(byte)) result += byte;
+        }
+    }
+    return result;
+}
+
 // Locate a direct member of an object and return an unparsed view of its value.
 // Example: findJsonMember("{\"ok\":true}", "ok") yields the view "true".
 // A missing key is successful and represented by an empty optional.

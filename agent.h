@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "api.h"
+#include "model-catalog.h"
 
 namespace microcodex {
 
@@ -25,11 +26,11 @@ std::vector<std::shared_ptr<const ToolBase>> makeCodingTools(bool interactive);
 // so they follow /model and /effort. Call it before api's first turn; api must
 // outlive every call of the tool. Without it, sub-agents start on MicroCodex's
 // defaults.
-void connectAgentTool(const CodexApi& api);
+void connectAgentTool(const Agent& api);
 
-// Provides the model instructions, the global AGENTS.md and the tool set
+// Provides the model instructions, provider and project rules and the tool set
 // common to the terminal agent; `interactive` as for makeCodingTools().
 // Authentication is deliberately left to the caller.
-CodexApiConfig makeCodingAgentConfig(std::string model, bool interactive);
+AgentConfig makeCodingAgentConfig(Provider provider, std::string model, bool interactive);
 
 }  // namespace microcodex

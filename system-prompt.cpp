@@ -8,7 +8,7 @@
 namespace microcodex {
 
 std::string_view codingAgentSystemPrompt() {
-    return R"MCPROMPT(You are MicroCodex, an agent based on GPT-5. You and the user share one workspace, and your job is to collaborate with them until their goal is genuinely handled.
+    return R"MCPROMPT(You are MicroCodex, a coding agent. You and the user share one workspace, and your job is to collaborate with them until their goal is genuinely handled.
 
 # Personality
 

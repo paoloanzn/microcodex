@@ -52,17 +52,17 @@ std::string boundedToolOutput(std::string output, const std::size_t maximum_byte
     return output.substr(0, head) + marker + output.substr(output.size() - tail);
 }
 
-std::expected<void, std::string> validateToolCalls(const std::span<const CodexToolCall> calls,
+std::expected<void, std::string> validateToolCalls(const std::span<const ToolCall> calls,
                                                    const std::size_t maximum_parallel_calls) {
     if (calls.empty()) {
         return std::unexpected("At least one tool call is required");
     }
     if (calls.size() > maximum_parallel_calls) {
-        return std::unexpected("Codex requested more than the configured maximum number of parallel tool calls");
+        return std::unexpected("The model requested more than the configured maximum number of parallel tool calls");
     }
 
     std::set<std::string_view> call_ids;
-    for (const CodexToolCall& call : calls) {
+    for (const ToolCall& call : calls) {
         if (call.call_id.empty()) {
             return std::unexpected("Tool call ID cannot be empty");
         }
@@ -76,7 +76,7 @@ std::expected<void, std::string> validateToolCalls(const std::span<const CodexTo
     return {};
 }
 
-Result executeToolCall(const ToolBase* tool, const CodexToolCall& call, const std::stop_token token,
+Result executeToolCall(const ToolBase* tool, const ToolCall& call, const std::stop_token token,
                        const std::size_t maximum_output_bytes) {
     try {
         if (token.stop_requested()) return std::unexpected("Tool execution interrupted");
@@ -119,7 +119,7 @@ struct ToolBatchProgress {
 
 // No lambda capture: a worker that ignores its stop may outlive the session.
 void runWorker(const std::stop_token token, const std::shared_ptr<ToolBatchProgress>& progress, const std::size_t index,
-               const std::shared_ptr<const ToolBase>& tool, const CodexToolCall& call,
+               const std::shared_ptr<const ToolBase>& tool, const ToolCall& call,
                const std::size_t maximum_output_bytes) {
     Completion& slot = progress->slots[index];
     try {
@@ -180,10 +180,10 @@ void stopOverdueToolTasks(const std::span<ToolTask> tasks, const Clock::time_poi
     }
 }
 
-std::vector<CodexToolOutput> collectOutputs(const std::span<ToolTask> tasks, ToolBatchProgress& progress,
-                                            const std::span<const CodexToolCall> calls, CodexEventEmitter* events,
-                                            const std::string_view turn_id) {
-    std::vector<CodexToolOutput> outputs(calls.size());
+std::vector<ToolOutput> collectOutputs(const std::span<ToolTask> tasks, ToolBatchProgress& progress,
+                                       const std::span<const ToolCall> calls, AgentEventEmitter* events,
+                                       const std::string_view turn_id) {
+    std::vector<ToolOutput> outputs(calls.size());
     std::size_t remaining = tasks.size();
     const auto report = [&](const std::size_t index) {
         ToolTask& task = tasks[index];
@@ -194,9 +194,10 @@ std::vector<CodexToolOutput> collectOutputs(const std::span<ToolTask> tasks, Too
         const auto& call = calls[index];
         auto& output = outputs[index];
         output.call_id = call.call_id;
+        output.failed = !result;
         output.output = result ? std::move(result->output) : "Error: " + result.error();
         if (events != nullptr) {
-            events->emit({.type = CodexEventType::ToolFinished,
+            events->emit({.type = AgentEventType::ToolFinished,
                           .turn_id = std::string(turn_id),
                           .call_id = call.call_id,
                           .tool_name = call.name,
@@ -232,7 +233,7 @@ std::vector<CodexToolOutput> collectOutputs(const std::span<ToolTask> tasks, Too
 }
 
 // Keep the optional policy checks together, outside the tool worker loop.
-void prepareCalls(const std::span<CodexToolCall> calls, Hooks& hooks, const HookTurn& turn,
+void prepareCalls(const std::span<ToolCall> calls, Hooks& hooks, const HookTurn& turn,
                   const std::span<Completion> slots) {
     // Resolve each policy before starting any tool deadlines. Denials
     // occupy a normal result slot so call IDs always stay paired.
@@ -247,8 +248,8 @@ void prepareCalls(const std::span<CodexToolCall> calls, Hooks& hooks, const Hook
     }
 }
 
-void finishCalls(const std::span<const CodexToolCall> calls, Hooks& hooks, const HookTurn& turn,
-                 const std::span<const ToolTask> tasks, const std::span<CodexToolOutput> outputs) {
+void finishCalls(const std::span<const ToolCall> calls, Hooks& hooks, const HookTurn& turn,
+                 const std::span<const ToolTask> tasks, const std::span<ToolOutput> outputs) {
     // ToolFinished reports what happened on disk. PostToolUse can
     // independently withhold that result from the next model request.
     for (std::size_t index = 0; index < calls.size(); ++index) {
@@ -261,8 +262,8 @@ void finishCalls(const std::span<const CodexToolCall> calls, Hooks& hooks, const
 
 }  // namespace
 
-std::expected<std::vector<CodexToolOutput>, std::string> ToolBatch::run(const std::span<CodexToolCall> calls,
-                                                                        Hooks& hooks, const HookTurn& turn) const {
+std::expected<std::vector<ToolOutput>, std::string> ToolBatch::run(const std::span<ToolCall> calls, Hooks& hooks,
+                                                                   const HookTurn& turn) const {
     auto* events = turn.events;
     const auto turn_id = turn.turn;
     const auto& stop_token = turn.token;
@@ -274,9 +275,9 @@ std::expected<std::vector<CodexToolOutput>, std::string> ToolBatch::run(const st
     if (hooks.configured()) prepareCalls(calls, hooks, turn, progress->slots);
     try {
         for (std::size_t index = 0; index < calls.size(); ++index) {
-            const CodexToolCall& call = calls[index];
+            const ToolCall& call = calls[index];
             if (events != nullptr) {
-                events->emit({.type = CodexEventType::ToolStarted,
+                events->emit({.type = AgentEventType::ToolStarted,
                               .turn_id = std::string(turn_id),
                               .call_id = call.call_id,
                               .tool_name = call.name,

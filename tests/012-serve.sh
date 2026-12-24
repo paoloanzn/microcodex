@@ -75,7 +75,7 @@ expect_process "T12.2: serve interrupts a turn from stdin and continues the conv
 {"event":"user_message","text":"Start interrupt test"}
 {"event":"turn_started","turn":"ID"}
 {"event":"text_delta","turn":"ID","text":"Partial answer"}
-{"event":"turn_interrupted","turn":"ID","reason":"Codex turn was interrupted"}
+{"event":"turn_interrupted","turn":"ID","reason":"Turn was interrupted"}
 {"event":"user_message","text":"continue"}
 {"event":"turn_started","turn":"ID"}
 {"event":"text_delta","turn":"ID","text":"Continued partial answer"}
@@ -93,7 +93,7 @@ expect_process "T12.3: interrupt during retry backoff ends the same turn" 0 \
 {"event":"conversation","id":"ID"}
 {"event":"user_message","text":"Interrupt the retry"}
 {"event":"turn_started","turn":"ID"}
-{"event":"turn_interrupted","turn":"ID","reason":"Codex turn was interrupted"}
+{"event":"turn_interrupted","turn":"ID","reason":"Turn was interrupted"}
 STDOUT
 STDERR
 
@@ -108,7 +108,7 @@ expect_process "T12.4: an interrupt sends an unread steering message as the next
 {"event":"user_message","text":"Start interrupt test"}
 {"event":"turn_started","turn":"ID"}
 {"event":"text_delta","turn":"ID","text":"Partial answer"}
-{"event":"turn_interrupted","turn":"ID","reason":"Codex turn was interrupted"}
+{"event":"turn_interrupted","turn":"ID","reason":"Turn was interrupted"}
 {"event":"user_message","text":"continue"}
 {"event":"turn_started","turn":"ID"}
 {"event":"text_delta","turn":"ID","text":"Continued partial answer"}

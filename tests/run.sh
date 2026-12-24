@@ -48,6 +48,9 @@ fi
 
 TEST_BIN_DIR=$TEST_WORKDIR/bin
 TEST_HOME=$TEST_WORKDIR/codex-home
+# Unqualified list, show and resume also look in the Claude config directory.
+CLAUDE_CONFIG_DIR=$TEST_WORKDIR/claude-home
+export CLAUDE_CONFIG_DIR
 TEST_PROJECT=$TEST_WORKDIR/project
 mkdir -p "$TEST_BIN_DIR" "$TEST_HOME" "$TEST_PROJECT" || exit 1
 ln -s "$APP" "$TEST_BIN_DIR/microcodex" || exit 1
@@ -211,7 +214,9 @@ run_with_mock() {
     done
 
     endpoint=http://$(sed -n '2p' "$port_file"):$(sed -n '1p' "$port_file")/responses
-    MICROCODEX_API_ENDPOINT=$endpoint MICROCODEX_OAUTH_ISSUER=${endpoint%/responses} "$@"
+    issuer=${endpoint%/responses}
+    case $scenario in anthropic-*) endpoint=$issuer/v1/messages?beta=true ;; esac
+    MICROCODEX_API_ENDPOINT=$endpoint MICROCODEX_OAUTH_ISSUER=$issuer "$@"
     app_status=$?
     wait "$active_mock_pid"
     server_status=$?

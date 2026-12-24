@@ -701,14 +701,17 @@ std::string authority(const Url& url, const bool with_port) {
 }
 
 std::string requestHead(const HttpRequest& request, const Url& url, const bool via_proxy) {
-    const bool has_accept = std::ranges::any_of(request.headers, [](const std::string_view header) {
-        return equalsIgnoringCase(header.substr(0, header.find(':')), "Accept");
-    });
+    const auto has = [&request](const std::string_view name) {
+        return std::ranges::any_of(request.headers, [name](const std::string_view header) {
+            return equalsIgnoringCase(header.substr(0, header.find(':')), name);
+        });
+    };
     std::string head = request.method == HttpMethod::Post ? "POST " : "GET ";
     // Through a proxy, plain http requests name the whole URL.
     head += via_proxy && !url.https ? std::string(request.url) : url.target;
-    head += concat({" HTTP/1.1\r\nHost: ", authority(url, false), "\r\nUser-Agent: microcodex\r\n"});
-    if (!has_accept) head += "Accept: */*\r\n";
+    head += concat({" HTTP/1.1\r\nHost: ", authority(url, false), "\r\n"});
+    if (!has("User-Agent")) head += "User-Agent: microcodex\r\n";
+    if (!has("Accept")) head += "Accept: */*\r\n";
     for (const std::string& header : request.headers) head += header + "\r\n";
     if (request.method == HttpMethod::Post)
         head += concat({"Content-Length: ", std::to_string(request.body.size()), "\r\n"});
