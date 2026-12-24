@@ -15,6 +15,7 @@
 
 #include "concat.h"
 #include "io.h"
+#include "model-catalog.h"
 #include "size-policy.h"
 
 MICROCODEX_SIZE_BEGIN
@@ -147,8 +148,7 @@ std::optional<SkillMetadata> readSkillMetadata(const std::filesystem::path& path
 
 std::filesystem::path providerHome(const Provider provider) {
     const auto paths = defaults(provider);
-    if (const auto configured = io::environmentValue(paths.home_variable.data()); !configured.empty())
-        return configured;
+    if (const auto configured = io::environmentValue(paths.home_variable); !configured.empty()) return configured;
     const std::string_view home = io::environmentValue("HOME");
     return home.empty() ? std::filesystem::path{} : std::filesystem::path(home) / paths.home_folder;
 }
@@ -209,6 +209,15 @@ std::string availableSkillsInstructions(const Provider provider) {
 
 namespace {
 
+// Cut before a UTF-8 continuation byte so no character is split.
+bool truncateInstructions(std::string& text) {
+    if (text.size() <= maximum_instructions_bytes) return false;
+    std::size_t end = maximum_instructions_bytes;
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) --end;
+    text.resize(end);
+    return true;
+}
+
 // Adds the instructions in `directory` to `all`, after `heading` and the
 // directory's name when there is a heading.
 void addInstructions(std::string& all, const std::string& directory, const std::string_view heading,
@@ -225,13 +234,7 @@ void addInstructions(std::string& all, const std::string& directory, const std::
         if (!read) continue;
         std::string text = std::move(*read);
 
-        const bool cut = text.size() > maximum_instructions_bytes;
-        if (cut) {
-            // Cut before a UTF-8 continuation byte so no character is split.
-            std::size_t end = maximum_instructions_bytes;
-            while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) --end;
-            text.resize(end);
-        }
+        const bool cut = truncateInstructions(text);
         std::string loaded(trim(text));
         if (loaded.empty()) continue;
         if (cut) {

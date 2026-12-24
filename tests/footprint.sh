@@ -131,7 +131,7 @@ measure_peak_rss() {
 
         (cd "$dir/project" &&
             HOME=$dir CODEX_HOME=$dir/codex SHELL=/bin/sh \
-                CLAUDE_CONFIG_DIR= CLAUDE_CODE_DEVICE_ID= CLAUDE_CODE_ACCOUNT_UUID= \
+                CLAUDE_CONFIG_DIR='' CLAUDE_CODE_DEVICE_ID='' CLAUDE_CODE_ACCOUNT_UUID='' \
                 MICROCODEX_API_ENDPOINT=http://127.0.0.1:$(sed -n '1p' "$dir/port")$path \
                 "$peak_rss" "$dir/peak" "$dir/microcodex" "$@") \
             </dev/null >"$dir/app.out" 2>"$dir/app.err"

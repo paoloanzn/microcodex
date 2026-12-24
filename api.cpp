@@ -219,13 +219,13 @@ std::string userInstructionsItem(const std::string_view text) {
 
 // Only the tool envelope is specialized, not the turn or HTTP loops. The
 // schema has static storage for built-ins and goes straight into the body.
-template <Provider provider>
+template <Provider Protocol>
 void appendToolDefinitions(std::string& body, const AgentConfig& config) {
     body += R"(,"tools":[)";
     for (const auto& tool : config.tools) {
         if (body.back() != '[') body += ',';
         const auto [name, description, parameters] = tool->definition();
-        if constexpr (provider == Provider::OpenAI) {
+        if constexpr (Protocol == Provider::OpenAI) {
             json::append(body, R"({"type":"function","name":$,"description":$,"strict":false,"parameters":$})", name,
                          description, json::Raw{parameters});
         } else {
@@ -728,7 +728,7 @@ namespace {
 
 // Pi Black's cch is the low 20 bits of seeded XXH64 over the normalized
 // UTF-8 request. memcpy permits unaligned loads on all release targets.
-std::uint64_t billingChecksum(std::string_view bytes) {
+std::uint64_t billingChecksum(std::span<const char> bytes) {
     constexpr std::uint64_t seed = 0x4d659218e32a3268ULL;
     constexpr std::uint64_t p1 = 0x9e3779b185ebca87ULL;
     constexpr std::uint64_t p2 = 0xc2b2ae3d27d4eb4fULL;
@@ -738,10 +738,10 @@ std::uint64_t billingChecksum(std::string_view bytes) {
     const auto read = [&bytes]<typename Word>(Word& word) {
         std::memcpy(&word, bytes.data(), sizeof(word));
         if constexpr (std::endian::native == std::endian::big) word = std::byteswap(word);
-        bytes.remove_prefix(sizeof(word));
+        bytes = bytes.subspan(sizeof(word));
     };
     const auto mix = [](const std::uint64_t acc, const std::uint64_t word) {
-        return std::rotl(acc + word * p2, 31) * p1;
+        return std::rotl(acc + (word * p2), 31) * p1;
     };
     const auto size = bytes.size();
     std::uint64_t hash = seed + p5;
@@ -840,9 +840,13 @@ std::expected<std::string, std::string> Agent::buildRequestBody(const std::span<
     TRY_VOID(validateRequestConfig(config_));
     if (items.empty()) return std::unexpected("Conversation has no input");
     TRY_VOID(validateRequestTools(config_.tools));
-    const SamplingRequest request{
-        config_, session_id_, client_identity_, context_.compaction_generation, user_instructions_item_,
-        items,   final_item};
+    const SamplingRequest request{.config = config_,
+                                  .session = session_id_,
+                                  .identity = client_identity_,
+                                  .generation = context_.compaction_generation,
+                                  .leading = user_instructions_item_,
+                                  .items = items,
+                                  .final_item = final_item};
     if (config_.provider == Provider::Anthropic) return anthropic::encode(request);
     return openai::encode(request);
 }

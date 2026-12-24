@@ -243,7 +243,7 @@ openai_dir=$TEST_WORKDIR/openai
 write_test_credentials "$openai_dir" || exit 1
 printf 'OpenAI only' > "$openai_dir/AGENTS.md" || exit 1
 case_cwd=$TEST_PROJECT
-printf 'cch=00000' > "$TEST_PROJECT/fixture" || exit 1
+printf 'cch=00000' > "$case_cwd/fixture" || exit 1
 # shellcheck disable=SC2016 # Ruby reads the grant and the callback response.
 expect_process "T2.27: Anthropic browser login checks state and exchanges a PKCE grant" 0 \
     run_with_mock anthropic-login env CODEX_HOME="$openai_dir" PATH="$TEST_BIN_DIR:$PATH" \
@@ -292,6 +292,7 @@ STDOUT
 [tool read completed] cch=00000
 STDERR
 
+# shellcheck disable=SC2016 # Run list and resume in the same isolated environment.
 expect_process "T2.29: a resume cannot change providers" 1 \
     env CODEX_HOME="$openai_dir" PATH="$TEST_BIN_DIR:$PATH" sh -c 'microcodex --provider openai resume "$(microcodex list | cut -f1)" hello' <<'STDOUT' 3<<'STDERR'
 STDOUT

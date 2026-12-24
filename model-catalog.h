@@ -22,16 +22,23 @@ struct ProviderDefaults {
     std::string_view name;
     std::string_view model;
     std::string_view endpoint;
-    std::string_view home_variable;
+    const char* home_variable;
     std::string_view home_folder;
 };
 
 constexpr ProviderDefaults defaults(const Provider provider) {
     if (provider == Provider::Anthropic) {
-        return {"anthropic", "claude-sonnet-4-6", "https://api.anthropic.com/v1/messages?beta=true",
-                "CLAUDE_CONFIG_DIR", ".claude"};
+        return {.name = "anthropic",
+                .model = "claude-sonnet-4-6",
+                .endpoint = "https://api.anthropic.com/v1/messages?beta=true",
+                .home_variable = "CLAUDE_CONFIG_DIR",
+                .home_folder = ".claude"};
     }
-    return {"openai", "gpt-6.3-astra", "https://chatgpt.com/backend-api/codex/responses", "CODEX_HOME", ".codex"};
+    return {.name = "openai",
+            .model = "gpt-6.3-astra",
+            .endpoint = "https://chatgpt.com/backend-api/codex/responses",
+            .home_variable = "CODEX_HOME",
+            .home_folder = ".codex"};
 }
 
 std::expected<Provider, std::string> parseProvider(std::string_view name);

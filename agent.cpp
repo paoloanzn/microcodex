@@ -29,6 +29,7 @@
 #include "builtin-tool.h"
 #include "concat.h"
 #include "json.h"
+#include "model-catalog.h"
 #include "size-policy.h"
 #include "skills.h"
 #include "system-prompt.h"

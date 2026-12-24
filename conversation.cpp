@@ -25,6 +25,7 @@
 #include "concat.h"
 #include "io.h"
 #include "json.h"
+#include "model-catalog.h"
 #include "response-item.h"
 #include "size-policy.h"
 #include "skills.h"
@@ -522,28 +523,15 @@ std::string firstMessage(io::LineReader& records) {
     return {};
 }
 
-}  // namespace
-
-std::expected<ConversationList, std::string> listConversations(const bool recent,
-                                                               const std::optional<Provider> provider) {
-    ConversationList conversations;
-    if (!provider) {
-        // Search both homes only for unqualified list/continue. Sorting by
-        // the existing keys keeps their ordering independent of the provider.
-        for (const auto candidate : {Provider::OpenAI, Provider::Anthropic}) {
-            if (providerHome(candidate).empty()) continue;
-            TRY(found, listConversations(recent, candidate));
-            conversations.merge(found);
-        }
-        return conversations;
-    }
-    TRY(directory, conversationDirectory(*provider));
+std::expected<void, std::string> collectConversations(ConversationList& conversations,
+                                                      const std::filesystem::path& directory, const Provider provider,
+                                                      const bool recent) {
     std::error_code error;
     if (!std::filesystem::exists(directory, error)) {
         if (error) {
             return std::unexpected("Could not inspect conversation directory: " + error.message());
         }
-        return conversations;
+        return {};
     }
 
     const std::filesystem::path working_directory = std::filesystem::current_path(error);
@@ -556,7 +544,7 @@ std::expected<ConversationList, std::string> listConversations(const bool recent
         std::string line;
         records.getline(line);
         auto metadata = parseMetadata(line);
-        if (!metadata || (provider && *provider != metadata->provider)) continue;
+        if (!metadata || provider != metadata->provider) continue;
         std::string key = metadata->created_at;
         std::string message;
         struct stat info {};
@@ -577,6 +565,24 @@ std::expected<ConversationList, std::string> listConversations(const bool recent
     }
     if (error) {
         return std::unexpected("Could not list conversations: " + error.message());
+    }
+    return {};
+}
+
+}  // namespace
+
+std::expected<ConversationList, std::string> listConversations(const bool recent,
+                                                               const std::optional<Provider> provider) {
+    // Unqualified list/continue orders both homes by the same keys.
+    ConversationList conversations;
+    for (const auto candidate : {Provider::OpenAI, Provider::Anthropic}) {
+        if (provider && candidate != *provider) continue;
+        auto directory = conversationDirectory(candidate);
+        if (!directory) {
+            if (provider) return std::unexpected(directory.error());
+            continue;
+        }
+        TRY_VOID(collectConversations(conversations, *directory, candidate, recent));
     }
     return conversations;
 }

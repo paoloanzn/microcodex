@@ -215,7 +215,7 @@ run_with_mock() {
 
     endpoint=http://$(sed -n '2p' "$port_file"):$(sed -n '1p' "$port_file")/responses
     issuer=${endpoint%/responses}
-    case $scenario in anthropic-*) endpoint=$issuer/v1/messages?beta=true ;; esac
+    case $scenario in anthropic-*) endpoint="$issuer/v1/messages?beta=true" ;; esac
     MICROCODEX_API_ENDPOINT=$endpoint MICROCODEX_OAUTH_ISSUER=$issuer "$@"
     app_status=$?
     wait "$active_mock_pid"

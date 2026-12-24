@@ -36,6 +36,7 @@
 #include "event-emitter.h"
 #include "io.h"
 #include "json.h"
+#include "model-catalog.h"
 #include "response-item.h"
 #include "size-policy.h"
 #include "skills.h"

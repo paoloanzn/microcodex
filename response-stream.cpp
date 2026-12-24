@@ -62,6 +62,11 @@ struct MessageUsage {
     }
 };
 
+struct StreamEvent {
+    std::string_view type;
+    std::string_view data;
+};
+
 // State belongs to one HTTP attempt. Callbacks can accumulate a partial
 // response and emit deltas, but have no access to the conversation history.
 struct StreamState {
@@ -158,7 +163,8 @@ std::string errorEventMessage(const std::string_view data) {
     return json::stringAt(data, {"message"}).value_or("The Codex API returned an error event");
 }
 
-std::expected<void, std::string> decode(StreamState& state, const std::string_view type, const std::string_view data) {
+std::expected<void, std::string> decode(StreamState& state, const StreamEvent& event) {
+    const auto& [type, data] = event;
     if (type == "response.output_text.delta") return handleOutputTextDelta(data, state);
     if (type == "response.output_item.done") return handleOutputItemDone(data, state);
     if (type == "response.completed") return handleResponseCompleted(data, state);
@@ -174,9 +180,7 @@ std::expected<void, std::string> decode(StreamState& state, const std::string_vi
 
 namespace anthropic {
 
-std::expected<void, std::string> finishBlock(StreamState& state) {
-    auto& block = *state.block;
-    ++state.next_block;
+void finishBlock(StreamState& state, ContentBlock& block) {
     if (block.type == "text") {
         const auto text = std::string_view(state.response.text).substr(block.text_start);
         if (!text.empty()) state.output_items.push_back(assistantMessageItem(text));
@@ -189,8 +193,7 @@ std::expected<void, std::string> finishBlock(StreamState& state) {
             // A max_tokens stop can cut JSON in half. Wait for the stop
             // reason before treating this as a malformed stream.
             state.invalid_tool = true;
-            state.block.reset();
-            return {};
+            return;
         }
         auto& input = *parsed;
         state.output_items.push_back(
@@ -204,42 +207,47 @@ std::expected<void, std::string> finishBlock(StreamState& state) {
     } else if (block.type == "redacted_thinking") {
         state.output_items.push_back(json::object(R"({"type":"redacted_thinking","data":$})", block.data));
     }
-    state.block.reset();
+}
+
+std::expected<void, std::string> startBlock(StreamState& state, const std::string_view data) {
+    if (state.block) return std::unexpected("Overlapping content blocks");
+    json::Reader item(data);
+    auto& block = state.block.emplace();
+    block.type = item.string("type");
+    if (block.type == "tool_use") {
+        block.id = item.string("id");
+        block.name = item.string("name");
+        if (const auto input = item.optionalValue("input"); input && *input != "{}") block.data = *input;
+    } else if (block.type == "thinking") {
+        block.data = item.optionalString("thinking").value_or("");
+        block.signature = item.optionalString("signature").value_or("");
+    } else if (block.type == "redacted_thinking") {
+        block.data = item.string("data");
+    } else if (block.type == "text") {
+        block.text_start = state.response.text.size();
+        const auto text = item.optionalString("text").value_or("");
+        state.response.text += text;
+        emitTextDelta(state, text);
+    }
+    if (item.failed()) return item.error();
     return {};
 }
 
-std::expected<void, std::string> content(StreamState& state, const std::string_view type, const std::string_view data) {
-    json::Reader event(data);
-    const auto index = event.number("index");
-    if (event.failed()) return event.error();
+std::expected<void, std::string> content(StreamState& state, const StreamEvent& event) {
+    json::Reader reader(event.data);
+    const auto index = reader.number("index");
+    if (reader.failed()) return reader.error();
     if (index != state.next_block) return std::unexpected("Unexpected content block index");
-    if (type == "content_block_start") {
-        if (state.block) return std::unexpected("Overlapping content blocks");
-        json::Reader item(event.value("content_block"));
-        auto& block = state.block.emplace();
-        block.type = item.string("type");
-        if (block.type == "tool_use") {
-            block.id = item.string("id");
-            block.name = item.string("name");
-            if (const auto input = item.optionalValue("input"); input && *input != "{}") block.data = *input;
-        } else if (block.type == "thinking") {
-            block.data = item.optionalString("thinking").value_or("");
-            block.signature = item.optionalString("signature").value_or("");
-        } else if (block.type == "redacted_thinking") {
-            block.data = item.string("data");
-        } else if (block.type == "text") {
-            block.text_start = state.response.text.size();
-            const auto text = item.optionalString("text").value_or("");
-            state.response.text += text;
-            emitTextDelta(state, text);
-        }
-        if (item.failed()) return item.error();
+    if (event.type == "content_block_start") return startBlock(state, reader.value("content_block"));
+    if (!state.block) return std::unexpected("Missing content block start");
+    auto& block = *state.block;
+    if (event.type == "content_block_stop") {
+        finishBlock(state, block);
+        state.block.reset();
+        ++state.next_block;
         return {};
     }
-    if (!state.block) return std::unexpected("Missing content block start");
-    if (type == "content_block_stop") return finishBlock(state);
-    auto& block = *state.block;
-    json::Reader delta(event.value("delta"));
+    json::Reader delta(reader.value("delta"));
     const auto kind = delta.string("type");
     if (kind == "text_delta" && block.type == "text") {
         const auto text = delta.string("text");
@@ -256,12 +264,13 @@ std::expected<void, std::string> content(StreamState& state, const std::string_v
     return {};
 }
 
-std::expected<void, std::string> decode(StreamState& state, const std::string_view type, const std::string_view data) {
+std::expected<void, std::string> decode(StreamState& state, const StreamEvent& event) {
+    const auto& [type, data] = event;
     auto& response = state.response;
     if (type == "message_start") {
         state.usage.update(json::valueAt(data, {"message", "usage"}).value_or("{}"), response);
     } else if (type.starts_with("content_block_")) {
-        return content(state, type, data);
+        return content(state, event);
     } else if (type == "message_delta") {
         state.usage.update(json::valueAt(data, {"usage"}).value_or("{}"), response);
         const auto reason = json::stringAt(data, {"delta", "stop_reason"});
@@ -286,8 +295,9 @@ std::expected<void, std::string> decode(StreamState& state, const std::string_vi
 std::expected<void, std::string> handleEvent(const std::string_view data, StreamState& state) {
     if (data.empty() || data == "[DONE]") return {};
     TRY(type, json::requiredJsonString(data, "type"));
-    if (state.provider == Provider::Anthropic) return anthropic::decode(state, type, data);
-    return openai::decode(state, type, data);
+    const StreamEvent event{.type = type, .data = data};
+    if (state.provider == Provider::Anthropic) return anthropic::decode(state, event);
+    return openai::decode(state, event);
 }
 
 std::expected<void, std::string> finishEvent(StreamState& state) {
@@ -390,9 +400,7 @@ std::expected<void, HttpError> receiveModelStream(const HttpRequest& request, St
 
 }  // namespace
 
-std::expected<void, std::string> Agent::performRequest(const std::string& request_body,
-                                                       const std::stop_token stop_token, const std::string_view turn_id,
-                                                       const bool emit_events, ModelResponse& received) {
+std::vector<std::string> Agent::requestHeaders(const bool emit_events) const {
     std::vector<std::string> headers{"Authorization: Bearer " + config_.access_token, "Content-Type: application/json",
                                      "Accept: text/event-stream"};
     if (config_.provider == Provider::OpenAI) {
@@ -413,7 +421,13 @@ std::expected<void, std::string> Agent::performRequest(const std::string& reques
         headers.push_back("x-claude-code-session-id: " + session_id_);
         headers.emplace_back();  // Fresh request ID on each attempt.
     }
+    return headers;
+}
 
+std::expected<void, std::string> Agent::performRequest(const std::string& request_body,
+                                                       const std::stop_token stop_token, const std::string_view turn_id,
+                                                       const bool emit_events, ModelResponse& received) {
+    auto headers = requestHeaders(emit_events);
     const HttpRequest request{
         .method = HttpMethod::Post,
         .url = config_.endpoint,

@@ -41,6 +41,7 @@
 #include "http.h"
 #include "io.h"
 #include "json.h"
+#include "model-catalog.h"
 #include "size-policy.h"
 #include "skills.h"
 
@@ -677,7 +678,7 @@ std::expected<std::optional<std::string>, std::string> readSmallFile(const std::
 
 std::string sha256Hex(const std::string_view text) {
     std::string hex;
-    hex.reserve(2 * br_sha256_SIZE);
+    hex.reserve(std::size_t{2} * br_sha256_SIZE);
     for (const char digit : sha256(text)) {
         const auto byte = static_cast<unsigned char>(digit);
         hex += hex_digits[byte >> 4U];
@@ -708,9 +709,11 @@ std::string claudeIdentity(const std::string_view account_id) {
     if (directory.empty()) directory = io::environmentValue("HOME");
     if (directory.empty()) return {};
     const auto file = readSmallFile(std::filesystem::path(directory) / ".claude.json");
-    if (!file || !*file) return {};
-    return identity(json::stringAt(**file, {"userID"}).value_or(""),
-                    json::stringAt(**file, {"oauthAccount", "accountUuid"}).value_or(""));
+    if (!file) return {};
+    const auto& contents = *file;
+    if (!contents) return {};
+    return identity(json::stringAt(*contents, {"userID"}).value_or(""),
+                    json::stringAt(*contents, {"oauthAccount", "accountUuid"}).value_or(""));
 }
 
 OAuthOptions oauthOptions(const Provider provider) {
@@ -1009,7 +1012,9 @@ std::expected<void, std::string> saveOAuthCredentials(const OAuthCredentials& cr
 
 std::expected<void, std::string> renewAccessToken(AgentConfig& config) {
     TRY(path, credentialsPath(config.provider));
-    const io::File lock(std::filesystem::path(path).replace_extension("lock").string(), O_RDWR | O_CREAT, 0600);
+    auto lock_path = path;
+    lock_path.replace_extension("lock");
+    const io::File lock(lock_path.native(), O_RDWR | O_CREAT, 0600);
     if (!lock || ::flock(lock.get(), LOCK_EX) != 0)
         return std::unexpected(io::systemError("Could not lock credentials"));
 

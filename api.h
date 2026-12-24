@@ -239,6 +239,7 @@ private:
                                                                        std::size_t& turn_start,
                                                                        std::string_view snapshot);
     std::expected<AgentResponse, std::string> request(std::stop_token stop_token, std::string_view turn_id);
+    [[nodiscard]] std::vector<std::string> requestHeaders(bool emit_events) const;
     // `received` is what the model sent, also when the request fails after part of it.
     std::expected<void, std::string> performRequest(const std::string& request_body, std::stop_token stop_token,
                                                     std::string_view turn_id, bool emit_events,

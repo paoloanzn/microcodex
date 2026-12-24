@@ -12,6 +12,7 @@
 
 #include "concat.h"
 #include "json.h"
+#include "model-catalog.h"
 #include "size-policy.h"
 
 MICROCODEX_SIZE_BEGIN
@@ -31,6 +32,17 @@ std::expected<std::string, std::string> joinedText(const std::string_view conten
         if (reader.failed()) return reader.error();
     }
     return text;
+}
+
+std::expected<void, std::string> appendToolResult(std::string& body, const std::string_view item) {
+    json::Reader output(item);
+    const auto id = output.value("call_id");
+    const auto text = output.value("output");
+    const bool failed = output.optionalValue("is_error") == "true";
+    if (output.failed()) return output.error();
+    json::append(body, R"({"type":"tool_result","tool_use_id":$,"content":$)", json::Raw{id}, json::Raw{text});
+    body += failed ? R"(,"is_error":true})" : "}";
+    return {};
 }
 
 }  // namespace
@@ -68,14 +80,8 @@ std::expected<void, std::string> anthropic::appendMessages(std::string& body, co
             start(message->role == "assistant" ? "assistant" : "user");
             json::append(body, R"({"type":"text","text":$})", message->text);
         } else if (type == "function_call_output") {
-            json::Reader output(item);
-            const auto id = output.value("call_id");
-            const auto text = output.value("output");
-            const bool failed = output.optionalValue("is_error") == "true";
-            if (output.failed()) return output.error();
             start("user");
-            json::append(body, R"({"type":"tool_result","tool_use_id":$,"content":$)", json::Raw{id}, json::Raw{text});
-            body += failed ? R"(,"is_error":true})" : "}";
+            return appendToolResult(body, item);
         } else if (type == "tool_use" || type == "thinking" || type == "redacted_thinking") {
             start("assistant");
             body += item;
