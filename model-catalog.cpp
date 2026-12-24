@@ -102,8 +102,10 @@ std::expected<std::vector<ModelContextLimits>, std::string> parseOpenAIModels(co
 }
 
 constexpr unsigned effortBit(const std::string_view level) {
-    for (std::size_t i = 0; i < EffortLevels::names.size(); ++i) {
-        if (EffortLevels::names[i] == level) return 1U << i;
+    unsigned bit = 1U;
+    for (const auto name : EffortLevels::names) {
+        if (name == level) return bit;
+        bit <<= 1;
     }
     return 0;
 }
@@ -233,12 +235,12 @@ std::string_view EffortLevels::adjusted(const std::string_view current) const {
     // After a model with no effort control, start again from the default.
     const unsigned target = effortBit(current.empty() ? "medium" : current);
     std::string_view selected;
-    for (std::size_t i = 0; i < names.size(); ++i) {
-        const unsigned bit = 1U << i;
-        if ((mask & bit) == 0) continue;
+    unsigned bit = 1U;
+    for (const auto name : names) {
         // Prefer the closest lower level, or the lowest available if none is lower.
         if (bit > target && !selected.empty()) break;
-        selected = names[i];
+        if ((mask & bit) != 0) selected = name;
+        bit <<= 1;
     }
     return selected;
 }

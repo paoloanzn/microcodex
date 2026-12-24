@@ -482,12 +482,15 @@ std::expected<int, std::string> run(Arguments arguments, const std::string_view 
     }
     const Provider provider = request->provider;
     if (request->mode == AgentRequest::Mode::List) return done(listSavedConversations(provider));
-    if (request->mode == AgentRequest::Mode::Show)
-        return done(showSavedConversation(*request->conversation_id, provider));
+    if (request->mode == AgentRequest::Mode::Show) {
+        const auto& id = request->conversation_id;
+        if (!id) return std::unexpected("show requires one conversation ID");
+        return done(showSavedConversation(*id, provider));
+    }
 
     TRY(resume_path, prepareResume(*request));
-    if (request->reasoning_effort) {
-        const auto valid = supportedEfforts(provider).validate(*request->reasoning_effort, "--effort");
+    if (const auto& effort = request->reasoning_effort) {
+        const auto valid = supportedEfforts(provider).validate(*effort, "--effort");
         if (!valid) {
             printUsage(executable);
             return std::unexpected(valid.error());
