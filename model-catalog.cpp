@@ -4,7 +4,6 @@
 #include "model-catalog.h"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <expected>
 #include <optional>
