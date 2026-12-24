@@ -14,7 +14,7 @@
 
 namespace microcodex {
 
-enum class CodexEventType : std::uint8_t {
+enum class AgentEventType : std::uint8_t {
     TurnStarted,
     TextDelta,
     ToolStarted,
@@ -34,7 +34,7 @@ enum class CodexEventType : std::uint8_t {
 };
 
 // Events are intentionally plain data so a UI can copy them into
-// its own event queue without depending on CodexApi internals.
+// its own event queue without depending on Agent internals.
 //
 // text contains an assistant delta, tool arguments, tool output, final
 // response, interruption reason, error, or the user's message depending on type.
@@ -46,8 +46,8 @@ enum class CodexEventType : std::uint8_t {
 // call_id and tool_name are populated only for tool events. succeeded is
 // meaningful only for ToolFinished. A successful edit also carries compact
 // display data so the UI does not have to parse the model-facing tool output.
-struct CodexEvent {
-    CodexEventType type;
+struct AgentEvent {
+    AgentEventType type;
     std::string turn_id;
     std::string call_id;
     std::string tool_name;
@@ -58,30 +58,30 @@ struct CodexEvent {
 
 // The event that shows `message`: a UserMessage, or a Notice for one that the
 // session wrote to the model in the user's place.
-CodexEvent userMessageEvent(std::string_view turn_id, std::string_view message);
+AgentEvent userMessageEvent(std::string_view turn_id, std::string_view message);
 
-using CodexEventHandler = std::function<void(const CodexEvent&)>;
+using AgentEventHandler = std::function<void(const AgentEvent&)>;
 
-// This is the one-way boundary from CodexApi to its consumer. Commands
-// travel in the opposite direction through explicit CodexApi methods.
-class CodexEventEmitter {
+// This is the one-way boundary from Agent to its consumer. Commands
+// travel in the opposite direction through explicit Agent methods.
+class AgentEventEmitter {
 public:
-    CodexEventEmitter() = default;
-    explicit CodexEventEmitter(CodexEventHandler handler);
+    AgentEventEmitter() = default;
+    explicit AgentEventEmitter(AgentEventHandler handler);
 
-    ~CodexEventEmitter() = default;
-    CodexEventEmitter(const CodexEventEmitter&) = delete;
-    CodexEventEmitter& operator=(const CodexEventEmitter&) = delete;
-    CodexEventEmitter(CodexEventEmitter&&) = delete;
-    CodexEventEmitter& operator=(CodexEventEmitter&&) = delete;
+    ~AgentEventEmitter() = default;
+    AgentEventEmitter(const AgentEventEmitter&) = delete;
+    AgentEventEmitter& operator=(const AgentEventEmitter&) = delete;
+    AgentEventEmitter(AgentEventEmitter&&) = delete;
+    AgentEventEmitter& operator=(AgentEventEmitter&&) = delete;
 
-    void setHandler(CodexEventHandler handler);
+    void setHandler(AgentEventHandler handler);
     void clearHandler();
-    void emit(const CodexEvent& event) const noexcept;
+    void emit(const AgentEvent& event) const noexcept;
 
 private:
     mutable std::mutex mutex_;
-    CodexEventHandler handler_;
+    AgentEventHandler handler_;
 };
 
 }  // namespace microcodex

@@ -185,7 +185,9 @@ public:
     }
 
 private:
-    static constexpr std::size_t buffer_bytes = std::size_t{64} * 1024;
+    // Most readers consume a skill header, a trust entry or one serve
+    // command. Long history lines grow in the caller's string, not here.
+    static constexpr std::size_t buffer_bytes = 8192;
 
     File file_;
     std::string buffer_;

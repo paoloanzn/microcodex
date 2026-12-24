@@ -25,7 +25,9 @@ max_growth_percent=5     # with --base: largest growth over that commit, per num
 # Mock-server scenarios that make up a session, as "scenario|prompt". Each runs
 # `runs` times and its largest peak counts.
 scenarios='default-model|Say hello with the default model
-tool-finish-order|Run a slow and a fast command'
+tool-finish-order|Run a slow and a fast command
+anthropic-default-model|Say hello with the default model
+anthropic-parallel|Read both files'
 runs=3
 
 usage() {
@@ -97,6 +99,20 @@ measure_peak_rss() {
         printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"id_token":"test-id-token","access_token":"test-access-token","refresh_token":"test-refresh-token","account_id":"test-account"}}' \
             > "$dir/codex/auth.json" || return 1
         chmod 600 "$dir/codex/auth.json"
+        path=/responses
+        set -- "$prompt"
+        case $scenario in
+            anthropic-*)
+                mkdir -p "$dir/.claude" || return 1
+                printf '%s\n' '{"tokens":{"access_token":"renewed","refresh_token":"test-refresh"}}' > "$dir/.claude/anthropic.json" || return 1
+                chmod 600 "$dir/.claude/anthropic.json"
+                if [ "$scenario" = anthropic-parallel ]; then
+                    printf 'cch=00000' > "$dir/project/fixture" || return 1
+                fi
+                path='/v1/messages?beta=true'
+                set -- --provider anthropic "$prompt"
+                ;;
+        esac
         # Linux caches a file in blocks as large as the writes that made it, and
         # maps whole blocks: the same executable can differ by 128 KiB between
         # the linker, cp and cat. So every run measures a copy that was written
@@ -120,8 +136,9 @@ measure_peak_rss() {
 
         (cd "$dir/project" &&
             HOME=$dir CODEX_HOME=$dir/codex SHELL=/bin/sh \
-                MICROCODEX_API_ENDPOINT=http://127.0.0.1:$(sed -n '1p' "$dir/port")/responses \
-                "$peak_rss" "$dir/peak" "$dir/microcodex" "$prompt") \
+                CLAUDE_CONFIG_DIR='' CLAUDE_CODE_DEVICE_ID='' CLAUDE_CODE_ACCOUNT_UUID='' \
+                MICROCODEX_API_ENDPOINT=http://127.0.0.1:$(sed -n '1p' "$dir/port")$path \
+                "$peak_rss" "$dir/peak" "$dir/microcodex" "$@") \
             </dev/null >"$dir/app.out" 2>"$dir/app.err"
         app_status=$?
         wait "$mock_pid"
@@ -240,6 +257,7 @@ while IFS='|' read -r scenario prompt; do
         # The base runs against its own mock server, which matches its requests.
         # A scenario it does not have yet is reported, not failed.
         if [ -f "$base_tree/tests/mock-server.rb" ] &&
+            grep -Fq -e "\"$scenario\"" -e "'$scenario'" "$base_tree/tests/mock-server.rb" &&
             base_value=$(measure_peak_rss "$base_binary" "$base_tree/tests/mock-server.rb" \
                 "$scenario" "$prompt" 2>/dev/null); then
             :

@@ -2,7 +2,7 @@
 
 A **turn** starts with one user message and ends when the model answers
 without calling a tool, or when something stops it. This page follows
-`CodexApi::sendUserMessage()` in `api.cpp` through a turn. The data the turn
+`Agent::sendUserMessage()` in `api.cpp` through a turn. The data the turn
 reads and writes is described in [conversation state](conversation-state.md).
 How tools run is in [tools](tools.md).
 
@@ -28,10 +28,10 @@ flowchart TD
     run --> c3["compact if needed"] --> req
     limit -->|yes| fail(["turn ends early:<br/>see Ending a turn"])
     req -->|interrupt or other error| fail
-    save --> done(["return CodexApiResponse"])
+    save --> done(["return AgentResponse"])
 ```
 
-The checks marked "compact if needed" call `CodexApi::compactContext()`. It
+The checks marked "compact if needed" call `Agent::compactContext()`. It
 returns at once unless the context is close to the model's limit; see
 [context compaction](context-compaction.md).
 
@@ -51,19 +51,25 @@ failed turn rolls back to it and gives its turn number back.
 
 ## One sampling round
 
-`CodexApi::request()` builds the request body from `context_.items` and calls
+`Agent::request()` builds the request body from `context_.items` and calls
 `performRequest()`, which posts it with `performHttpRequest()` and parses the
 response as it arrives.
 
 ### The request
 
-The body is built by `CodexApi::buildRequestBody()`:
+`Agent::buildRequestBody()` passes a view of the same history and settings
+to the active provider's encoder. Anthropic uses the Messages API: `system`
+blocks for subscription metadata and instructions, `messages` for the grouped
+history, `tools` with `input_schema`, `stream: true`, and a 16,384-token output
+limit. See [effort](../reference/cli.md) for the thinking settings.
+
+OpenAI uses the Responses API:
 
 | Field | Value |
 |---|---|
-| `model` | `CodexApiConfig::model`, for example `gpt-6.3-astra`. |
+| `model` | `AgentConfig::model`, for example `gpt-6.3-astra`. |
 | `instructions` | The system prompt plus the skills catalog. |
-| `input` | The [AGENTS.md](#agentsmd-files) message when there is one, then every item in `context_.items`, in order. |
+| `input` | The [AGENTS.md](#instruction-files) message when there is one, then every item in `context_.items`, in order. |
 | `tools`, `tool_choice`, `parallel_tool_calls` | The tool definitions, `"auto"` and `true`. |
 | `reasoning` | `{"effort": …}`. The value `persistent` is sent as `disabled`, and `ultra` as `max`. |
 | `store` | `false`: the server keeps nothing, so every request carries the full conversation. |
@@ -72,21 +78,25 @@ The body is built by `CodexApi::buildRequestBody()`:
 | `prompt_cache_key` | The session ID, which is the conversation ID. |
 | `client_metadata` | Installation, session, thread and window IDs. The window ID is `<session>:<compaction generation>`. |
 
-### AGENTS.md files
+### Instruction files
 
 At startup `makeCodingAgentConfig()` calls `loadInstructions()`
 (`skills.cpp`), which looks for instructions in these directories, in order:
 
-1. `$CODEX_HOME`, for every project.
+1. The provider home (`$CODEX_HOME` or `$CLAUDE_CONFIG_DIR`), for every project.
 2. Each directory from the root of the git repository, the nearest one that
    holds a `.git` entry, down to the working directory. Outside a repository,
    only the working directory.
 
-In each of them it reads `AGENTS.override.md`, or `AGENTS.md` when the
-override is missing, unreadable or blank. A file that cannot be read is
-skipped without a message. The trimmed texts are joined and stored in
-`CodexApiConfig::user_instructions`. Every request then starts its `input`
-with them as one user message:
+OpenAI reads `AGENTS.override.md`, or `AGENTS.md` when the override is
+missing, unreadable or blank. Anthropic reads only `CLAUDE.md`. This rule
+applies to the home and to every project directory. If no applicable file
+can be read, that directory contributes nothing.
+
+The trimmed texts are joined in `AgentConfig::user_instructions`. Every
+request starts with them as a user message (the first text block in
+Anthropic `messages`, headed `# CLAUDE.md instructions`). For OpenAI,
+the first `input` item looks like this:
 
 ```text
 # AGENTS.md instructions
@@ -100,7 +110,7 @@ Run make test before you finish.
 </INSTRUCTIONS>
 ```
 
-The message is built once, when `CodexApi` is created, and is never added to
+The message is built once, when `Agent` is created, and is never added to
 `context_.items`. As a result:
 
 - it is not saved in the conversation file, so `resume` and `show` never see
@@ -128,7 +138,7 @@ one byte per second for that many seconds. There is no total time limit.
 
 If a connection fails before the request produces text or a complete output
 item, MicroCodex retries transient errors (such as DNS failures, timeouts,
-connection drops, and HTTP 500, 502, 503 or 504). It waits 1, 2 and 4 seconds
+connection drops, and HTTP 500, 502, 503, 504 or Anthropic 529). It waits 1, 2 and 4 seconds
 before retrying, then reports the last error if all four attempts fail.
 
 A rate limit, which is HTTP 429 or a `response.failed` event with the code
@@ -148,13 +158,22 @@ terminal stream errors do not trigger this backoff.
 
 ### Streaming the reply
 
-`consumeSse()` splits the body into lines and collects `data:` fields until a
-blank line ends the event. `handleEvent()` then acts on the event type:
+`receiveResponseBody()` splits the body into lines and collects `data:` fields
+until a blank line ends the event. `handleEvent()` sends the event to the
+provider's decoder.
+
+Anthropic's `message_start` and `message_delta` carry cumulative usage.
+`content_block_start`, `content_block_delta` and `content_block_stop` assemble
+text, signed thinking, redacted blocks and tool calls. `message_stop` completes
+the round. No tools run before then. A `pause_turn` requests another round;
+`max_tokens` preserves partial text for continuation without unpaired calls.
+
+OpenAI events are handled as follows:
 
 | Event | Effect |
 |---|---|
 | `response.output_text.delta` | Appends the delta to the answer text and emits `TextDelta`. |
-| `response.output_item.done` | Stores the item's JSON exactly as received. A `function_call` item is also parsed into a `CodexToolCall`. |
+| `response.output_item.done` | Stores the item's JSON exactly as received. A `function_call` item is also parsed into a `ToolCall`. |
 | `response.completed` | Reads the token counts in `usage` and `end_turn`, and marks the stream complete. If no deltas arrived, the text of the final message items is emitted as one `TextDelta`. |
 | `response.failed`, `response.incomplete`, `error` | Ends the round with the error message from the event. |
 | anything else | Ignored. |
@@ -204,7 +223,7 @@ was cut off by the output token limit:
 {"type":"turn","number":1,"id":"d2295760-…","items":[
   {"type":"message","role":"user","content":[{"type":"input_text","text":"Start incomplete response test"}]},
   {"type":"message","role":"assistant","content":[{"type":"output_text","text":"Partial limited answer"}]},
-  {"type":"message","role":"user","content":[{"type":"input_text","text":"<turn_aborted>\nThe Codex response was incomplete: max_output_tokens\n</turn_aborted>"}]}]}
+  {"type":"message","role":"user","content":[{"type":"input_text","text":"<turn_aborted>\nThe response was incomplete: max_output_tokens\n</turn_aborted>"}]}]}
 ```
 
 If the stream stopped after text deltas but before the final message item,
@@ -223,7 +242,7 @@ on disk are not undone.
 
 ## Events
 
-A front end sees a turn as a sequence of `CodexEvent` values (`event-emitter.h`).
+A front end sees a turn as a sequence of `AgentEvent` values (`event-emitter.h`).
 A successful turn with one tool call emits:
 
 ```text
@@ -298,7 +317,7 @@ Esc does not lead to more work.
 
 ## Controlling a running turn
 
-These `CodexApi` methods are safe to call from another thread while a turn
+These `Agent` methods are safe to call from another thread while a turn
 runs:
 
 | Method | Effect |

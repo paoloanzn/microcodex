@@ -9,16 +9,18 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
+
+#include "model-catalog.h"
 
 namespace microcodex {
 
-struct CodexApiConfig;
+struct AgentConfig;
 
-// The complete token set returned by OpenAI. The access token and account
-// ID are the two values needed by CodexApi; the other tokens are retained
-// so a later session can refresh the access token without asking the user
-// to log in.
+// The provider travels with the credentials so storage and refresh cannot
+// silently select another account's file. Only OpenAI requires an ID token.
 struct OAuthCredentials {
+    Provider provider = Provider::OpenAI;
     std::string access_token;
     std::string account_id;
     std::string id_token;
@@ -26,6 +28,7 @@ struct OAuthCredentials {
 };
 
 struct OAuthOptions {
+    Provider provider = Provider::OpenAI;
     std::string issuer = "https://auth.openai.com";
     std::string client_id = "app_EMoamEEZ73f0CkXaXp7hrann";
     std::string originator = "codex_cli_rs";
@@ -87,26 +90,28 @@ private:
     std::unique_ptr<Impl> implementation_;
 };
 
-// The credentials are kept in CODEX_HOME/auth.json when CODEX_HOME is set,
-// otherwise in ~/.codex/auth.json. This is intentionally compatible with the
-// credential file used by Codex.
+OAuthOptions oauthOptions(Provider provider);
 
-// A missing file is a normal logged-out state and returns an empty optional.
-std::expected<std::optional<OAuthCredentials>, std::string> loadOAuthCredentials();
+// Optional Claude installation metadata, never written to the credential file.
+std::string claudeIdentity(std::string_view account_id);
 
-// Saves the Codex-compatible auth.json atomically with owner-only permissions.
+// auth.json under CODEX_HOME or anthropic.json under CLAUDE_CONFIG_DIR.
+// A missing file is a normal logged-out state.
+std::expected<std::optional<OAuthCredentials>, std::string> loadOAuthCredentials(Provider provider);
+
+// Saves the selected provider's credentials atomically with owner-only permissions.
 std::expected<void, std::string> saveOAuthCredentials(const OAuthCredentials& credentials);
 
-// Replaces an access token the server refused, in `config` and in auth.json.
-// Processes that share the file take turns, so only the first one asks OpenAI
+// Replaces an access token the server refused, in `config` and on disk.
+// Processes that share the file take turns, so only the first one asks the provider
 // for a new token and the others read it from the file.
-std::expected<void, std::string> renewAccessToken(CodexApiConfig& config);
+std::expected<void, std::string> renewAccessToken(AgentConfig& config);
 
 // Returns true when a credentials file was deleted and false when the user
 // was already logged out.
-std::expected<bool, std::string> logoutOAuth();
+std::expected<bool, std::string> logoutOAuth(Provider provider);
 
-// Copies the OAuth fields consumed by CodexApi into an existing config.
-void applyOAuthCredentials(CodexApiConfig& config, const OAuthCredentials& credentials);
+// Copies the OAuth fields consumed by Agent into an existing config.
+void applyOAuthCredentials(AgentConfig& config, const OAuthCredentials& credentials);
 
 }  // namespace microcodex

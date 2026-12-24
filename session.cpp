@@ -94,10 +94,10 @@ else "✓ checks passed" end)jq";
 
 }  // namespace
 
-Session::Session(CodexApiConfig config, const SlashCommandRegistry& commands, SessionView& view)
+Session::Session(AgentConfig config, const SlashCommandRegistry& commands, SessionView& view)
     : commands_(commands),
       view_(view),
-      events_([this](const CodexEvent& event) { handleTurnEvent(event); }),
+      events_([this](const AgentEvent& event) { handleTurnEvent(event); }),
       api_(std::move(config), events_) {
     connectAgentTool(api_);
 }
@@ -117,7 +117,7 @@ Session::Status Session::status() {
             .background_commands = backgroundCommands().size()};
 }
 
-void Session::show(const CodexEventType type, std::string text) { view_.show({.type = type, .text = std::move(text)}); }
+void Session::show(const AgentEventType type, std::string text) { view_.show({.type = type, .text = std::move(text)}); }
 
 // --- The conversation ----------------------------------------------------------
 
@@ -125,11 +125,11 @@ std::expected<void, std::string> Session::open() {
     watchEndRequests();
     TRY_VOID(api_.initializeConversation());
     questions_.clear();
-    show(CodexEventType::Conversation, api_.conversationId().value_or(""));
+    show(AgentEventType::Conversation, api_.conversationId().value_or(""));
     TRY(turns, api_.readHistoryBefore(api_.savedTurnCount(), maximum_history_bytes));
     for (const SavedTurn& turn : turns) {
         for (const std::string& item : turn.items) TRY_VOID(showSavedItem(turn.id, item));
-        view_.show({.type = CodexEventType::TurnCompleted, .turn_id = turn.id});
+        view_.show({.type = AgentEventType::TurnCompleted, .turn_id = turn.id});
     }
     return {};
 }
@@ -148,7 +148,7 @@ void Session::checkPullRequest(const std::stop_token& stop) {
     if (result && result->error_code == 0) text = result->output.substr(0, result->output.find('\n'));
     if (text != pull_request_) {
         pull_request_ = text;
-        view_.turnEvent({.type = CodexEventType::PullRequest, .text = std::move(text)});
+        view_.turnEvent({.type = AgentEventType::PullRequest, .text = std::move(text)});
     }
     checking_ = false;
 }
@@ -161,13 +161,13 @@ std::expected<void, std::string> Session::showSavedItem(const std::string& turn_
         if (message->role == "user") {
             view_.show(userMessageEvent(turn_id, message->text));
         } else if (message->role == "assistant") {
-            view_.show({.type = CodexEventType::TextDelta, .turn_id = turn_id, .text = std::move(message->text)});
+            view_.show({.type = AgentEventType::TextDelta, .turn_id = turn_id, .text = std::move(message->text)});
         }
         return {};
     }
     TRY(call, responseToolCall(item));
     if (call) {
-        view_.show({.type = CodexEventType::ToolStarted,
+        view_.show({.type = AgentEventType::ToolStarted,
                     .turn_id = turn_id,
                     .call_id = std::move(call->call_id),
                     .tool_name = std::move(call->name),
@@ -176,8 +176,8 @@ std::expected<void, std::string> Session::showSavedItem(const std::string& turn_
     }
     TRY(output, responseToolOutput(item));
     if (output) {
-        const bool succeeded = !output->output.starts_with("Error:");
-        view_.show({.type = CodexEventType::ToolFinished,
+        const bool succeeded = !output->failed && !output->output.starts_with("Error:");
+        view_.show({.type = AgentEventType::ToolFinished,
                     .turn_id = turn_id,
                     .call_id = std::move(output->call_id),
                     .text = std::move(output->output),
@@ -187,20 +187,20 @@ std::expected<void, std::string> Session::showSavedItem(const std::string& turn_
 }
 
 void Session::reopen() {
-    if (auto opened = open(); !opened) show(CodexEventType::Error, std::move(opened.error()));
+    if (auto opened = open(); !opened) show(AgentEventType::Error, std::move(opened.error()));
 }
 
 // --- The worker ----------------------------------------------------------------
 
-void Session::handleTurnEvent(const CodexEvent& event) {
+void Session::handleTurnEvent(const AgentEvent& event) {
     switch (event.type) {
-        case CodexEventType::TurnStarted:
-        case CodexEventType::TurnInterrupted:
-        case CodexEventType::Error: asked_.clear(); break;
-        case CodexEventType::ToolStarted:
+        case AgentEventType::TurnStarted:
+        case AgentEventType::TurnInterrupted:
+        case AgentEventType::Error: asked_.clear(); break;
+        case AgentEventType::ToolStarted:
             if (event.tool_name == "ask_user_question") question_call_ = event;
             break;
-        case CodexEventType::ToolFinished:
+        case AgentEventType::ToolFinished:
             used_tools_ = true;
             // A background command that has started has no exit code yet, and
             // one that the user interrupted did not fail.
@@ -216,8 +216,8 @@ void Session::handleTurnEvent(const CodexEvent& event) {
         default: break;
     }
     view_.turnEvent(event);
-    if (event.type == CodexEventType::TurnCompleted || event.type == CodexEventType::TurnInterrupted ||
-        event.type == CodexEventType::Error) {
+    if (event.type == AgentEventType::TurnCompleted || event.type == AgentEventType::TurnInterrupted ||
+        event.type == AgentEventType::Error) {
         showReceipt(event.turn_id);
     }
 }
@@ -239,7 +239,7 @@ void Session::showReceipt(const std::string& turn_id) {
     if (text.empty()) return;
     const std::size_t tokens = turn.new_tokens;
     if (tokens != 0) add(tokens < 1000 ? tokens : tokens / 1000, tokens < 1000 ? " new tokens" : "k new tokens");
-    view_.turnEvent({.type = CodexEventType::Notice, .turn_id = turn_id, .text = std::move(text)});
+    view_.turnEvent({.type = AgentEventType::Notice, .turn_id = turn_id, .text = std::move(text)});
 }
 
 // All work owns the same thread, so commands are refused the same way during a
@@ -280,7 +280,7 @@ std::expected<void, std::string> Session::run(const std::string& message) {
     if (work_ == Work::Compaction) return api_.compactConversation();
     if (work_ == Work::Listing) {
         // Here because it reads a file for each conversation.
-        TRY(recent, listConversations(true));
+        TRY(recent, listConversations(true, api_.provider()));
         conversations_ = std::move(recent);
         return {};
     }
@@ -298,9 +298,9 @@ void Session::finish() {
     next_check_ = {};  // the turn may have pushed
     view_.busyChanged();
     if (!result_) {
-        show(CodexEventType::Error, std::move(result_.error()));
+        show(AgentEventType::Error, std::move(result_.error()));
     } else if (work_ == Work::Compaction) {
-        show(CodexEventType::Notice, "Context compacted");
+        show(AgentEventType::Notice, "Context compacted");
     } else if (work_ == Work::Listing) {
         openConversationPicker();
     } else if (!asked_.empty()) {
@@ -376,7 +376,7 @@ bool Session::runCommand(const std::string_view line) {
 // Opens `picker`, or shows `empty` as an error when it has no options.
 void Session::openPicker(OpenPicker picker, const std::string_view empty) {
     if (picker.options.empty()) {
-        show(CodexEventType::Error, std::string(empty));
+        show(AgentEventType::Error, std::string(empty));
     } else {
         view_.openPicker(std::move(picker));
     }
@@ -389,7 +389,7 @@ void Session::openTurnPicker(const bool fork) {
     for (const SavedTurn& saved : turns.value_or(std::vector<SavedTurn>{})) {
         const auto message = responseMessage(saved.items.front()).value_or(std::nullopt);
         // A background command that ended started the turn, not the user.
-        if (!message || userMessageEvent({}, message->text).type != CodexEventType::UserMessage) continue;
+        if (!message || userMessageEvent({}, message->text).type != AgentEventType::UserMessage) continue;
         picker.options.push_back({.label = pickerLine(message->text),
                                   .description = "turn " + std::to_string(saved.number),
                                   .command = rewindCommand(fork, saved.number)});
@@ -431,11 +431,11 @@ bool Session::askToRestoreFiles(const std::uint64_t target, const bool fork) {
 
 void Session::apply(const ResetConversation& /*reset*/) {
     if (auto reset = api_.resetConversation(); !reset) {
-        show(CodexEventType::Error, std::move(reset.error()));
+        show(AgentEventType::Error, std::move(reset.error()));
         return;
     }
     reopen();
-    show(CodexEventType::Status, "Conversation reset");
+    show(AgentEventType::Status, "Conversation reset");
 }
 
 // Without a turn, opens a picker of recent user messages. With one whose
@@ -453,17 +453,17 @@ void Session::apply(const RewindConversation& rewind) {
     const std::optional<std::string> previous_id = api_.conversationId();
     auto text = api_.rewindConversation(target, restore_files, rewind.fork);
     if (!text) {
-        show(CodexEventType::Error, std::move(text.error()));
+        show(AgentEventType::Error, std::move(text.error()));
         return;
     }
     reopen();
     if (rewind.fork && previous_id) {
-        show(CodexEventType::Notice,
+        show(AgentEventType::Notice,
              concat({"Forked from conversation ", *previous_id, " at turn ", std::to_string(target),
-                     ". Resume the original with: microcodex resume ", *previous_id}));
+                     ". Resume the original with: ", resumeCommandPrefix(api_.provider()), *previous_id}));
     }
-    show(CodexEventType::Draft, std::move(*text));
-    show(CodexEventType::Status, concat({rewind.fork ? "Forked at turn " : "Rewound to turn ", std::to_string(target),
+    show(AgentEventType::Draft, std::move(*text));
+    show(AgentEventType::Status, concat({rewind.fork ? "Forked at turn " : "Rewound to turn ", std::to_string(target),
                                          restore_files ? ", files restored" : ""}));
 }
 
@@ -471,10 +471,10 @@ void Session::apply(const ResumeConversation& resume) {
     if (resume.id.empty()) {
         start(Work::Listing);
     } else if (auto resumed = api_.resumeConversation(resume.id); !resumed) {
-        show(CodexEventType::Error, std::move(resumed.error()));
+        show(AgentEventType::Error, std::move(resumed.error()));
     } else {
         reopen();
-        show(CodexEventType::Status, "Conversation resumed");
+        show(AgentEventType::Status, "Conversation resumed");
     }
 }
 
@@ -492,22 +492,22 @@ void Session::apply(const CopyAnswer& /*copy*/) {
     }
     const bool found = !answer.empty();
     if (!found) answer = "There is no answer to copy";
-    show(found ? CodexEventType::Copy : CodexEventType::Error, std::move(answer));
+    show(found ? AgentEventType::Copy : AgentEventType::Error, std::move(answer));
 }
 
 void Session::apply(const StopBackgroundCommand& stop) {
     if (stopBackgroundCommand(stop.pid)) return;
-    show(CodexEventType::Error, concat({"No background command ", std::to_string(stop.pid), " is running"}));
+    show(AgentEventType::Error, concat({"No background command ", std::to_string(stop.pid), " is running"}));
 }
 
 void Session::apply(UpdateApi& update) {
     // The worker thread owns the agent during a turn.
     if (busy_) {
-        show(CodexEventType::Error, "The agent cannot change while a turn is running");
+        show(AgentEventType::Error, "The agent cannot change while a turn is running");
         return;
     }
     auto result = update.apply(api_);
-    show(result ? CodexEventType::Notice : CodexEventType::Error, std::move(result ? *result : result.error()));
+    show(result ? AgentEventType::Notice : AgentEventType::Error, std::move(result ? *result : result.error()));
 }
 
 }  // namespace microcodex

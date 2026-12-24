@@ -43,12 +43,20 @@ private:
     std::string_view json_;
 };
 
+// Non-owning views into the tool's definition. The wire encoder decides how
+// to wrap the same JSON Schema for each provider.
+struct ToolDefinition {
+    std::string_view name;
+    std::string_view description;
+    std::string_view parameters;
+};
+
 class ToolBase {
 public:
     virtual ~ToolBase() = default;
 
     [[nodiscard]] virtual std::string_view name() const = 0;
-    [[nodiscard]] virtual std::string toJsonString() const = 0;
+    [[nodiscard]] virtual ToolDefinition definition() const = 0;
     [[nodiscard]] virtual std::expected<ToolResult, std::string> executeJson(std::string_view arguments,
                                                                              std::stop_token stop_token) const = 0;
 
@@ -65,16 +73,6 @@ protected:
     ToolBase& operator=(const ToolBase&) = default;
     ToolBase& operator=(ToolBase&&) = default;
 };
-
-namespace detail {
-struct ToolJsonFields {
-    std::string_view name;
-    std::string_view description;
-    std::string_view parameters;
-};
-
-std::string toolJsonString(const ToolJsonFields& fields);
-}  // namespace detail
 
 // Example for `std::expected<int, std::string> write(const std::string &, std::string_view)`.
 // ToolArguments provides the shared JSON decoding; the adapter only calls the tool.
@@ -117,9 +115,8 @@ public:
 
     [[nodiscard]] std::optional<std::chrono::seconds> timeout() const override { return timeout_; }
 
-    // Parameters must be a JSON Schema object accepted by the Responses API.
-    [[nodiscard]] std::string toJsonString() const override {
-        return detail::toolJsonString({.name = name_, .description = description_, .parameters = parameters_});
+    [[nodiscard]] ToolDefinition definition() const override {
+        return {.name = name_, .description = description_, .parameters = parameters_};
     }
 
     [[nodiscard]] std::expected<ToolResult, std::string> executeJson(const std::string_view arguments,

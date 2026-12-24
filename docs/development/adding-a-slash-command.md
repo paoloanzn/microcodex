@@ -190,7 +190,7 @@ another thread, so check it first. `/status` does:
 
 ```cpp
 if (!snapshot.agent) return ShowError{"The agent status is not available"};
-const CodexApiStatus& agent = *snapshot.agent;
+const AgentStatus& agent = *snapshot.agent;
 ```
 
 `snapshot.background` lists the running background commands and is always
@@ -200,12 +200,10 @@ filled in.
 
 Return `UpdateApi` with a function that makes the change. The UI calls it and
 shows the text it returns, as a notice or as an error. `/effort high` does
-this, after checking the value:
+this. The agent checks the value against its current model when it applies the change:
 
 ```cpp
-auto valid = validateReasoningEffort(arguments, "/effort");
-if (!valid) return ShowError{valid.error()};
-return UpdateApi{[level = std::string(arguments)](CodexApi& api) -> std::expected<std::string, std::string> {
+return UpdateApi{[level = std::string(arguments)](Agent& api) -> std::expected<std::string, std::string> {
     TRY_VOID(api.setReasoningEffort(level));
     return "Reasoning effort set to " + level;
 }};
@@ -233,22 +231,21 @@ Return `OpenPicker` when there are no arguments:
 
 ```cpp
 if (arguments.empty()) {
-    const std::string_view current = snapshot.agent ? snapshot.agent->reasoning_effort : std::string_view{};
+    if (!snapshot.agent) return ShowError{"The agent status is not available"};
+    const AgentStatus& agent = *snapshot.agent;
+    if (agent.effort_levels.mask == 0) return ShowNotice{"This model has no adjustable reasoning effort"};
     OpenPicker picker{.title = "Reasoning effort"};
-    for (const std::string_view level : reasoningEffortValues()) {
-        if (level == current) picker.selected = picker.options.size();
-        picker.options.push_back({
-            .label = std::string(level),
-            .description = level == current ? "current" : "",
-            .command = "/effort " + std::string(level),
-        });
+    for (const std::string_view level : EffortLevels::names) {
+        if (!agent.effort_levels.supports(level)) continue;
+        addChoice(picker, "/effort", level, level == agent.reasoning_effort);
     }
     return picker;
 }
 ```
 
-`.label` and `.description` are what the row shows. `.command` is the line
-that Enter runs, exactly as if the user had typed it. Choosing **high** runs
+`addChoice()` is shared with `/model`. It appends a row with the value as
+`.label` and marks the active row as `current` in `.description`. `.command`
+is the line that Enter runs, exactly as if the user had typed it. Choosing **high** runs
 `/effort high`, so the value is checked and applied in one place and the
 picker needs no code of its own. `.selected` is the row to start on.
 

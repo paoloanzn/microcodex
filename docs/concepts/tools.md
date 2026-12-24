@@ -2,7 +2,7 @@
 
 A **tool** is a C++ function the model can ask MicroCodex to run. This page
 follows one tool, `glob`, from the model's request to the function and back,
-then explains how `CodexApi` runs calls. The seven built-in tools are described
+then explains how `Agent` runs calls. The seven built-in tools are described
 in [built-in tools](../reference/built-in-tools.md). Writing a new one is
 walked through in [adding a tool](../development/adding-a-tool.md).
 
@@ -73,38 +73,38 @@ if the call was stopped, call the function, and wrap its result. Any step can
 fail with a message, and the model receives it as `Error: ` followed by the
 message, such as `Error: No files matched pattern`.
 
-## What `CodexApi` sees
+## What `Agent` sees
 
-`CodexApi` stores `std::shared_ptr<const ToolBase>`. `makeCodingTools()`
+`Agent` stores `std::shared_ptr<const ToolBase>`. `makeCodingTools()`
 wraps each enabled definition in the same `BuiltinTool` class. This avoids
 a separate virtual interface implementation and adapter wrapper for each
 function signature. The public `Tool<T, S...>` template remains available
 for custom tools.
 
 `ToolBase` describes a tool from the outside: something with a name, a
-definition, and a way to run a call given as JSON. `CodexApi` uses these four
+definition, and a way to run a call given as JSON. `Agent` uses these four
 members and nothing else:
 
-| `CodexApi` needs to | `ToolBase` member | Built-in answer |
+| `Agent` needs to | `ToolBase` member | Built-in answer |
 |---|---|---|
 | find the tool a call names | `name()` | the name |
-| tell the model about the tool | `toJsonString()` | the definition, as `{"type":"function","name":…,"description":…,"strict":false,"parameters":…}` |
+| tell the model about the tool | `definition()` | views of the name, description and JSON Schema; the provider writes the wire envelope |
 | run a call | `executeJson(arguments, stop_token)` | the adapter, given a `ToolArguments` view |
 | know how long a call may run | `timeout()` | an optional limit, the definition's `timeout` field (see [timeouts](#timeouts)) |
 
 The function and its parameters stay in the tool module.
-`CodexApi` never sees them, so adding a tool never changes `CodexApi`.
+`Agent` never sees them, so adding a tool never changes `Agent`.
 
 Put together, the `glob` call from the start of this page runs like this:
 
-1. `CodexApi` finds the tool whose `name()` is `glob`.
+1. `Agent` finds the tool whose `name()` is `glob`.
 2. It calls `executeJson()` with the string
    `{"pattern":"docs/development/*.md"}`, on a thread of its own.
 3. `BuiltinTool` passes the arguments and stop token to the adapter,
    `execute<glob, glob_parameters>`.
 4. The adapter reads `pattern` and calls
    `glob("docs/development/*.md")`.
-5. The two paths come back as a `ToolResult`, and `CodexApi` sends its
+5. The two paths come back as a `ToolResult`, and `Agent` sends its
    `output` to the model as the `function_call_output`.
 
 ## Details

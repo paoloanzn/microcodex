@@ -14,6 +14,6 @@ namespace microcodex {
 // Run one interactive terminal session. The function owns the terminal
 // until the user quits and restores it before returning. `commands` are the
 // slash commands the composer offers.
-std::expected<void, std::string> runInteractive(CodexApiConfig config, const SlashCommandRegistry& commands);
+std::expected<void, std::string> runInteractive(AgentConfig config, const SlashCommandRegistry& commands);
 
 }  // namespace microcodex

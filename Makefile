@@ -54,12 +54,13 @@ ifeq ($(WERROR),1)
 WARNINGS += -Werror
 endif
 
-# Optimized for size, since the executable must stay under 1 MiB: -Os,
-# link-time optimization across all sources, and unused functions and data
-# dropped at link time. The same flags apply to C++ and vendored C sources and
-# to the link, which runs the link-time optimizer.
-OPTIMIZATION := -Os -ffunction-sections -fdata-sections
+# -Oz shrinks both C++ and the vendored C libraries on macOS. On static
+# Linux it increases resident code for a one-shot prompt, so keep -Os
+# with the tuned C++ inlining threshold below.
+SIZE_OPT := -Os
+OPTIMIZATION := -ffunction-sections -fdata-sections
 ifeq ($(UNAME_S),Darwin)
+SIZE_OPT := -Oz
 OPTIMIZATION += -flto
 DEAD_STRIP := -Wl,-dead_strip
 else ifeq ($(STATIC),1)
@@ -78,16 +79,15 @@ endif
 
 # TLS comes from BearSSL, built from vendor/bearssl with the other sources, so
 # the executable links only the C and C++ runtime libraries.
-CXXFLAGS := -std=c++23 $(OPTIMIZATION) $(WARNINGS) -pthread $(PLATFORM_FLAGS) -isystem vendor/termbox2 \
+CXXFLAGS := -std=c++23 $(SIZE_OPT) $(OPTIMIZATION) $(WARNINGS) -pthread $(PLATFORM_FLAGS) -isystem vendor/termbox2 \
 	-isystem vendor/md4c/src -isystem vendor/bearssl/inc
-CFLAGS   := -std=c17 $(OPTIMIZATION) -Wall -Wextra $(PLATFORM_FLAGS) -Ivendor/bearssl/inc -Ivendor/bearssl/src
-LDFLAGS  := $(OPTIMIZATION) $(DEAD_STRIP) -pthread $(PLATFORM_FLAGS)
+CFLAGS   := -std=c17 $(SIZE_OPT) $(OPTIMIZATION) -Wall -Wextra $(PLATFORM_FLAGS) -Ivendor/bearssl/inc -Ivendor/bearssl/src
+LDFLAGS  := $(SIZE_OPT) $(OPTIMIZATION) $(DEAD_STRIP) -pthread $(PLATFORM_FLAGS)
 LDLIBS   :=
 ifeq ($(STATIC),1)
 # libc++ 19 still marks std::jthread and std::stop_token experimental.
 # MICROCODEX_STATIC_RUNTIME enables size work in main.cpp that only applies when
-# libc++abi is linked statically. A lower inlining threshold than -Os's 50
-# saves another 11 KiB.
+# libc++abi is linked statically.
 CXXFLAGS += -fexperimental-library -DMICROCODEX_STATIC_RUNTIME -mllvm -inline-threshold=25
 endif
 
@@ -179,12 +179,12 @@ build/termbox-widths.h: vendor/termbox2/termbox2.h
 	} < $< > $@.tmp
 	@mv $@.tmp $@
 
-$(BUILD_DIR)/%.cpp.o: %.cpp
+$(BUILD_DIR)/%.cpp.o: %.cpp Makefile
 	@mkdir -p $(dir $@)
 	@echo "Compiling $< -> $@"
 	@$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD_DIR)/%.c.o: %.c
+$(BUILD_DIR)/%.c.o: %.c Makefile
 	@mkdir -p $(dir $@)
 	@echo "Compiling $< -> $@"
 	@$(CC) $(CFLAGS) -MMD -MP -c $< -o $@

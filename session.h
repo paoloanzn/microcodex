@@ -34,9 +34,9 @@ public:
     // An event of the running turn, called on the thread that runs it, or a
     // PullRequest, which has a thread of its own. All other calls come from the
     // thread that owns the session.
-    virtual void turnEvent(const CodexEvent& event) = 0;
+    virtual void turnEvent(const AgentEvent& event) = 0;
 
-    virtual void show(const CodexEvent& event) = 0;
+    virtual void show(const AgentEvent& event) = 0;
     virtual void openPicker(OpenPicker picker) = 0;
     // The turn asked these before it ended. Session::answer() replies.
     virtual void askQuestions(const std::vector<UserQuestion>& questions) = 0;
@@ -55,7 +55,7 @@ public:
     enum class Work : std::uint8_t { Turn, Compaction, Listing };
 
     // `commands` and `view` must outlive the session.
-    Session(CodexApiConfig config, const SlashCommandRegistry& commands, SessionView& view);
+    Session(AgentConfig config, const SlashCommandRegistry& commands, SessionView& view);
     // Interrupts a running turn and waits for it.
     ~Session();
     Session(const Session&) = delete;
@@ -97,13 +97,13 @@ public:
     [[nodiscard]] Status status();
 
 private:
-    void show(CodexEventType type, std::string text);
+    void show(AgentEventType type, std::string text);
     std::expected<void, std::string> showSavedItem(const std::string& turn_id, const std::string& item);
     void reopen();
     void checkPullRequest(const std::stop_token& stop);
 
     // The worker thread.
-    void handleTurnEvent(const CodexEvent& event);
+    void handleTurnEvent(const AgentEvent& event);
     void showReceipt(const std::string& turn_id);
     void start(Work work, std::string message = {});
     void awaitStart() const;
@@ -116,9 +116,9 @@ private:
     bool askToRestoreFiles(std::uint64_t target, bool fork);
 
     // Carry out what a slash command decided, one function for each effect.
-    void apply(ShowNotice& notice) { show(CodexEventType::Notice, std::move(notice.text)); }
-    void apply(ShowError& error) { show(CodexEventType::Error, std::move(error.text)); }
-    void apply(SetComposerText& draft) { show(CodexEventType::Draft, std::move(draft.text)); }
+    void apply(ShowNotice& notice) { show(AgentEventType::Notice, std::move(notice.text)); }
+    void apply(ShowError& error) { show(AgentEventType::Error, std::move(error.text)); }
+    void apply(SetComposerText& draft) { show(AgentEventType::Draft, std::move(draft.text)); }
     void apply(const Quit& /*quit*/) { quit_ = true; }
     void apply(const ResetConversation& reset);
     void apply(const CompactConversation& /*compact*/) { start(Work::Compaction); }
@@ -131,14 +131,14 @@ private:
 
     const SlashCommandRegistry& commands_;
     SessionView& view_;
-    CodexEventEmitter events_;
-    CodexApi api_;
+    AgentEventEmitter events_;
+    Agent api_;
 
     // Written by the worker, and read once it has ended.
     std::expected<void, std::string> result_;
     ConversationList conversations_;
     // The turn's last ask_user_question call, and its questions once it succeeded.
-    CodexEvent question_call_{};
+    AgentEvent question_call_{};
     std::vector<UserQuestion> asked_;
     // For the turn's receipt.
     bool used_tools_ = false;

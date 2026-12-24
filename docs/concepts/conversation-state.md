@@ -1,6 +1,6 @@
 # Conversation state
 
-A conversation exists in two forms: the array `CodexApi` sends to the model,
+A conversation exists in two forms: the array `Agent` sends to the model,
 and the file on disk it can be rebuilt from. This page explains both and how
 they map to each other. The [turn lifecycle](turn-lifecycle.md) explains when
 the state changes. The exact file format is in
@@ -8,8 +8,9 @@ the state changes. The exact file format is in
 
 ## Response items
 
-The unit of conversation state is a **response item**: one JSON object in the
-Responses API's `input` array. MicroCodex works with three item types:
+The unit of conversation state is a **response item**: one JSON object held
+as a string. Both providers use `message` and `function_call_output` locally.
+OpenAI's Responses API takes these items directly in its `input` array:
 
 | Type | Written by | Example |
 |---|---|---|
@@ -21,22 +22,26 @@ The model can also return other item types, such as `reasoning`, which holds
 encrypted content. MicroCodex does not interpret those items, but keeps and
 replays them like the others.
 
-Every item is stored as a `std::string` holding its JSON text, exactly as it
-was received or built. Requests use `"store": false`, so the server keeps no
-history between requests. The client must replay every earlier item
-unchanged, including the ones it cannot read. Holding the original bytes and
-never re-encoding them makes that automatic.
+OpenAI requests use `"store": false`. Keeping the original JSON bytes in a
+`std::string` lets the client replay each item unchanged.
+
+Anthropic streams blocks instead of complete items. MicroCodex assembles
+`tool_use`, signed `thinking` and `redacted_thinking` blocks in order. It
+compacts streamed tool arguments before writing them to a single JSONL line.
+On replay it groups adjacent blocks by role, with each batch's `tool_result`
+blocks first in the following user message. A failed stream never leaves an
+unpaired `tool_use` in the saved history.
 
 When code needs to look inside an item, `response-item.h` provides typed
 views that parse on demand:
 
 ```cpp
-struct CodexToolCall   { std::string call_id; std::string name; std::string arguments; };
-struct CodexToolOutput { std::string call_id; std::string output; };
+struct ToolCall   { std::string call_id; std::string name; std::string arguments; };
+struct ToolOutput { std::string call_id; std::string output; bool failed = false; };
 struct ResponseMessage { std::string role; std::string text; };
 
 std::expected<std::optional<ResponseMessage>, std::string> responseMessage(std::string_view item);
-std::expected<std::optional<CodexToolCall>, std::string>   responseToolCall(std::string_view item);
+std::expected<std::optional<ToolCall>, std::string>   responseToolCall(std::string_view item);
 ```
 
 Each `response…()` function returns an empty optional when the item has a
@@ -46,7 +51,7 @@ items.
 
 ## The in-memory model
 
-`CodexApi` keeps the live conversation in one struct, `context_`. Its two
+`Agent` keeps the live conversation in one struct, `context_`. Its two
 vectors hold the conversation itself:
 
 ```cpp
@@ -59,9 +64,8 @@ struct TurnBoundary {
 };
 ```
 
-The only item a request sends that is not in `context_.items` is the
-[AGENTS.md](turn-lifecycle.md#agentsmd-files) message, which comes
-first and is never saved.
+The message built from [instruction files](turn-lifecycle.md#instruction-files)
+comes before `context_.items` in each request. It is never saved.
 
 `context_.items` is a flat list. The turn boundaries are kept next to it rather
 than inside it: a turn is a slice of `context_.items`, and its boundary records
@@ -124,7 +128,8 @@ for how the cut is chosen.
 ## The file on disk
 
 `ConversationFile` (`conversation.h`) is the only durable copy of a
-conversation. It is a JSONL file at `$CODEX_HOME/conversations/<id>.jsonl`:
+conversation. It is a JSONL file at `conversations/<id>.jsonl` under the
+provider's home (`$CODEX_HOME` or `$CLAUDE_CONFIG_DIR`):
 one JSON record per line, appended and never rewritten.
 
 ```mermaid
@@ -192,11 +197,11 @@ process had after its last saved turn. `/rewind` uses the same path: it
 appends a `rewind` record and runs `resume()` again, which brings back, word
 for word, turns that compaction had replaced with a summary. `/fork` does the
 same in a copy: `ConversationFile::fork()` writes a new file with every record
-of the original, and `CodexApi` appends the `rewind` record there instead.
+of the original, and `Agent` appends the `rewind` record there instead.
 
 ### Workspace snapshots
 
-Before a turn's first request, `CodexApi` calls `captureWorkspaceSnapshot()`
+Before a turn's first request, `Agent` calls `captureWorkspaceSnapshot()`
 (`workspace-snapshot.cpp`). When the working directory or a parent holds a
 `.git` entry, it asks git for the git directory, copies the index to a
 temporary file there, stages every file into that copy with `git add --all`, writes

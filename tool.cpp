@@ -63,15 +63,6 @@ std::expected<bool, std::string> ToolArguments::boolean(const std::string_view n
 
 }  // namespace microcodex
 
-namespace microcodex::detail {
-
-std::string toolJsonString(const ToolJsonFields& fields) {
-    return json::object(R"({"type":"function","name":$,"description":$,"strict":false,"parameters":$})", fields.name,
-                        fields.description, json::Raw{fields.parameters});
-}
-
-}  // namespace microcodex::detail
-
 namespace microcodex::builtin::detail {
 
 std::expected<std::vector<Argument>, std::string> readArguments(const ToolArguments& call,

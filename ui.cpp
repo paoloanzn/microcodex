@@ -257,12 +257,12 @@ struct TranscriptView {
 
 class PendingEvents {
 public:
-    void push(const CodexEvent& event) noexcept {
+    void push(const AgentEvent& event) noexcept {
         try {
             std::string text;
-            if (event.type != CodexEventType::TurnCompleted) {
+            if (event.type != AgentEventType::TurnCompleted) {
                 const bool is_tool_event =
-                    event.type == CodexEventType::ToolStarted || event.type == CodexEventType::ToolFinished;
+                    event.type == AgentEventType::ToolStarted || event.type == AgentEventType::ToolFinished;
                 const std::size_t length =
                     is_tool_event ? std::min(event.text.size(), maximum_tool_preview_bytes) : event.text.size();
                 text.assign(event.text, 0, length);
@@ -271,7 +271,7 @@ public:
                 }
             }
 
-            CodexEvent copy{
+            AgentEvent copy{
                 .type = event.type,
                 .turn_id = event.turn_id,
                 .call_id = event.call_id,
@@ -282,8 +282,8 @@ public:
             };
 
             const std::lock_guard lock(mutex_);
-            if (copy.type == CodexEventType::TextDelta && !events_.empty() &&
-                events_.back().type == CodexEventType::TextDelta && events_.back().turn_id == copy.turn_id) {
+            if (copy.type == AgentEventType::TextDelta && !events_.empty() &&
+                events_.back().type == AgentEventType::TextDelta && events_.back().turn_id == copy.turn_id) {
                 // Model streams often contain many tiny deltas. Combining
                 // adjacent ones avoids one allocation and redraw per token.
                 events_.back().text += copy.text;
@@ -298,8 +298,8 @@ public:
         }
     }
 
-    std::vector<CodexEvent> take() {
-        std::vector<CodexEvent> result;
+    std::vector<AgentEvent> take() {
+        std::vector<AgentEvent> result;
         const std::lock_guard lock(mutex_);
         result.swap(events_);
         return result;
@@ -309,7 +309,7 @@ public:
 
 private:
     std::mutex mutex_;
-    std::vector<CodexEvent> events_;
+    std::vector<AgentEvent> events_;
     std::atomic<bool> dropped_event_ = false;
 };
 
@@ -854,7 +854,7 @@ std::expected<void, std::string> configureTerminal() {
 // worker reaches it only through `pending_`.
 class TerminalUi final : public SessionView {
 public:
-    TerminalUi(CodexApiConfig config, const SlashCommandRegistry& commands)
+    TerminalUi(AgentConfig config, const SlashCommandRegistry& commands)
         : session_(std::move(config), commands, *this) {}
 
     // Runs the UI until the user quits.
@@ -864,8 +864,8 @@ private:
     std::expected<void, std::string> loop();
 
     // What the session shows. A turn's events wait in `pending_` for this thread.
-    void turnEvent(const CodexEvent& event) override { pending_.push(event); }
-    void show(const CodexEvent& event) override;
+    void turnEvent(const AgentEvent& event) override { pending_.push(event); }
+    void show(const AgentEvent& event) override;
     void openPicker(OpenPicker picker) override;
     void askQuestions(const std::vector<UserQuestion>& questions) override;
     void busyChanged() override;
@@ -952,7 +952,7 @@ void TerminalUi::addNoticeOnce(const EntryKind kind, const std::string_view text
     if (transcript_.entries().empty() || transcript_.entries().back().text != text) addMessage(kind, text);
 }
 
-void TerminalUi::show(const CodexEvent& event) {
+void TerminalUi::show(const AgentEvent& event) {
     const auto add_tool_call = [&](const std::string& arguments) {
         transcript_.add({.kind = EntryKind::Tool,
                          .turn_id = event.turn_id,
@@ -962,20 +962,20 @@ void TerminalUi::show(const CodexEvent& event) {
                          .finished = false});
     };
     switch (event.type) {
-        case CodexEventType::TurnStarted:
+        case AgentEventType::TurnStarted:
             status_ = "Thinking...";
             question_.reset();
             turn_started_at_ = std::chrono::steady_clock::now();
             break;
 
-        case CodexEventType::TextDelta: transcript_.appendAnswer(event.turn_id, event.text); break;
+        case AgentEventType::TextDelta: transcript_.appendAnswer(event.turn_id, event.text); break;
 
-        case CodexEventType::ToolStarted:
+        case AgentEventType::ToolStarted:
             add_tool_call(event.text);
             status_ = concat({"Running ", event.tool_name, "..."});
             break;
 
-        case CodexEventType::ToolFinished: {
+        case AgentEventType::ToolFinished: {
             if (transcript_.findTool(event.call_id) == nullptr) add_tool_call({});
             // Keep the arguments received in ToolStarted. Codex's transcript
             // shows what was called and the result as two distinct rows.
@@ -985,7 +985,7 @@ void TerminalUi::show(const CodexEvent& event) {
             break;
         }
 
-        case CodexEventType::TurnCompleted:
+        case AgentEventType::TurnCompleted:
             // api.cpp turns endpoints that only provide a final message into
             // one TextDelta before emitting TurnCompleted. The queue therefore
             // omits the completion event's duplicate copy of the full answer.
@@ -993,34 +993,34 @@ void TerminalUi::show(const CodexEvent& event) {
             status_ = "Ready";
             break;
 
-        case CodexEventType::TurnInterrupted:
+        case AgentEventType::TurnInterrupted:
             transcript_.finishAnswers(event.turn_id);
             addNoticeOnce(EntryKind::Notice, event.text);
             status_ = "Turn interrupted";
             break;
 
-        case CodexEventType::UserMessage:
+        case AgentEventType::UserMessage:
             steering_ = false;
             addMessage(EntryKind::User, event.text);
             break;
 
-        case CodexEventType::HookMessage:
-        case CodexEventType::Notice: addMessage(EntryKind::Notice, event.text); break;
+        case AgentEventType::HookMessage:
+        case AgentEventType::Notice: addMessage(EntryKind::Notice, event.text); break;
 
-        case CodexEventType::Conversation:
+        case AgentEventType::Conversation:
             transcript_.clear();
             scroll_ = 0;
             break;
 
-        case CodexEventType::Status: status_ = event.text; break;
-        case CodexEventType::Draft: composer_.setText(event.text); break;
-        case CodexEventType::Copy:
+        case AgentEventType::Status: status_ = event.text; break;
+        case AgentEventType::Draft: composer_.setText(event.text); break;
+        case AgentEventType::Copy:
             copyToClipboard(event.text);
             status_ = "Copied to clipboard";
             break;
-        case CodexEventType::PullRequest: pull_request_ = event.text; break;
+        case AgentEventType::PullRequest: pull_request_ = event.text; break;
 
-        case CodexEventType::Error:
+        case AgentEventType::Error:
             transcript_.finishAnswers(event.turn_id);
             addNoticeOnce(EntryKind::Error, event.text);
             status_ = "Turn failed";
@@ -1030,8 +1030,8 @@ void TerminalUi::show(const CodexEvent& event) {
 }
 
 void TerminalUi::applyPendingEvents() {
-    const std::vector<CodexEvent> events = pending_.take();
-    for (const CodexEvent& event : events) show(event);
+    const std::vector<AgentEvent> events = pending_.take();
+    for (const AgentEvent& event : events) show(event);
     if (!events.empty()) {
         refreshAgentStatus();
         dirty_ = true;
@@ -1101,8 +1101,8 @@ StyledLine TerminalUi::footerLine(const bool menu_open) const {
     const bool active = session_.busy();
     std::string text = "  ";
     if (!active && status_ != "Ready") text += status_ + "  ·  ";
-    text +=
-        concat({agent_.model, " ", agent_.effort, "  ·  ", std::to_string(agent_.context_percent), "% context  ·  "});
+    text += concat({agent_.model, agent_.effort.empty() ? "" : " ", agent_.effort, "  ·  ",
+                    std::to_string(agent_.context_percent), "% context  ·  "});
     if (agent_.background_commands != 0) text += std::to_string(agent_.background_commands) + " running /ps  ·  ";
 
     std::string keys = active ? "esc / ctrl + c interrupt   ctrl + q quit"
@@ -1302,7 +1302,7 @@ void TerminalUi::finishSelection(TextSelection& selection) {
         return;
     }
     if (std::string text = selectedText(selection); !text.empty()) {
-        show({.type = CodexEventType::Copy, .text = std::move(text)});
+        show({.type = AgentEventType::Copy, .text = std::move(text)});
     }
     dirty_ = true;
 }
@@ -1562,7 +1562,7 @@ std::expected<void, std::string> TerminalUi::run() {
 
 }  // namespace
 
-std::expected<void, std::string> runInteractive(CodexApiConfig config, const SlashCommandRegistry& commands) {
+std::expected<void, std::string> runInteractive(AgentConfig config, const SlashCommandRegistry& commands) {
     return TerminalUi(std::move(config), commands).run();
 }
 

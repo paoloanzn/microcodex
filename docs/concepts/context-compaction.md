@@ -9,7 +9,7 @@ picks the turns to summarize, and how it is saved.
 
 The work is split in two. `ContextCompactor` (`context-compaction.cpp`) is
 pure policy: given a view of the context it decides what to cut and builds
-the new item list, with no I/O. `CodexApi::compactContext()` (`api.cpp`)
+the new item list, with no I/O. `Agent::compactContext()` (`api.cpp`)
 does the rest: it requests the summary, saves the checkpoint and installs the
 new state.
 
@@ -24,8 +24,12 @@ new state.
 | `retained_context_tokens` | Budget for the recent turns kept word for word. | 20,480 |
 
 The built-in values are a fallback for a model with a 272,000-token window.
-Before an online run, `main.cpp` replaces the first two with values from the
-`/models` endpoint (`model-catalog.cpp`):
+At startup, `main.cpp` replaces the first two with values from the active
+provider's catalog (`model-catalog.cpp`). For Anthropic the Claude Code
+selector supplies each model's `runtime.max_input_tokens`. MicroCodex uses
+95% of that window and compacts at 90%. For example, a 1,000,000-token
+window gives 950,000 usable tokens and a 900,000-token compaction threshold.
+For OpenAI the values come from `/models`:
 
 - `context_limit_tokens` = `context_window` × `effective_context_window_percent`
   (95% when the model does not say);
@@ -36,8 +40,8 @@ Before an online run, `main.cpp` replaces the first two with values from the
 override the catalog values. Setting `MICROCODEX_COMPACT_AT_TOKENS=0` turns
 automatic compaction off.
 
-`main.cpp` keeps the whole catalog in `CodexApiConfig::models`.
-`CodexApi::setModel()`, called by `/model`, replaces the first two values with
+`main.cpp` keeps the whole catalog in `AgentConfig::models`.
+`Agent::setModel()`, called by `/model`, replaces the first two values with
 the new model's and keeps the `MICROCODEX_COMPACT_AT_TOKENS` override. A
 context that is larger than the new threshold is compacted by the usual check
 before the next request, so switching to a smaller model needs no extra
@@ -50,8 +54,8 @@ which is the smaller of `compact_at_tokens` and `context_limit_tokens`. The
 size is the larger of two numbers:
 
 - `usage.input_tokens` reported by the last completed request;
-- an estimate of the current items, plus the
-  [AGENTS.md](turn-lifecycle.md#agentsmd-files) message: their
+- an estimate of the current items and the message built from
+  [instruction files](turn-lifecycle.md#instruction-files): their
   total bytes divided by 3, rounded up (`estimateContextTokens()`). Code and JSON use more tokens per byte than
   prose, so this is deliberately cautious, and it needs no tokenizer.
 
@@ -117,24 +121,19 @@ and all completed turns are summarized.
 
 ## Requesting the summary
 
-`CodexApi::requestSummary()` sends a separate request to the same endpoint:
+`Agent::requestSummary()` sends a separate request to the same endpoint:
 
-- `input` is the same as in a normal request, up to the last item to
+- the history is the same as in a normal request, up to the last item to
   summarize, followed by one more user message;
 - that message is `ContextCompactor::summaryInstructions()`, which asks for
   the user's goal and constraints, decisions, files touched, commands and
   results, open errors, and remaining work;
-- `instructions` and `tools` are those of a normal request, but `tool_choice`
-  is `"none"`, so the model can only answer with text;
+- OpenAI keeps `instructions` and `tools` but sets `tool_choice` to `"none"`
+  to preserve the cached prefix. Anthropic omits tools from the request;
 - no events are emitted, so the UI does not show the summary as an answer.
 
-The request starts exactly like the one before it so that the server can
-reuse the prompt it has cached. The conversation is at its longest at this
-point, and other instructions or tools would make the server read all of it
-again.
-
-The answer text becomes the summary. An empty summary is an error. Like Codex,
-there is no size limit on the summary.
+The answer text becomes the summary. An empty summary is an error.
+The ordinary provider output limits apply.
 
 ## Installing the result
 

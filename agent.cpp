@@ -29,9 +29,9 @@
 #include "builtin-tool.h"
 #include "concat.h"
 #include "json.h"
+#include "model-catalog.h"
 #include "size-policy.h"
 #include "skills.h"
-#include "system-prompt.h"
 #include "tool.h"
 
 MICROCODEX_SIZE_BEGIN
@@ -47,8 +47,8 @@ constexpr std::size_t agent_error_tail_bytes = 4096;
 constexpr std::string_view conversation_line_prefix = "[conversation ";
 
 // The session whose model and effort new sub-agents start on. A process runs
-// one CodexApi, connected before its first turn starts any tool thread.
-const CodexApi* parent_session = nullptr;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+// one Agent, connected before its first turn starts any tool thread.
+const Agent* parent_session = nullptr;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
 // The running executable, so a sub-agent is the same build as its parent and
 // skips the installed launcher.
@@ -79,7 +79,8 @@ struct AgentRequest {
 std::expected<std::vector<std::string>, std::string> agentCommand(AgentRequest request) {
     auto& [task, agent_id, model, effort] = request;
     if (task.empty()) return std::unexpected("task must not be empty");
-    if (!effort.empty()) TRY_VOID(validateReasoningEffort(effort, "effort"));
+    const Provider provider = parent_session ? parent_session->provider() : Provider::OpenAI;
+    if (!effort.empty()) TRY_VOID(supportedEfforts(provider).validate(effort, "effort"));
     // A new sub-agent starts on the parent's model; a follow-up keeps its
     // own unless the call names one.
     if (parent_session != nullptr) {
@@ -89,6 +90,10 @@ std::expected<std::vector<std::string>, std::string> agentCommand(AgentRequest r
     TRY(executable, executablePath());
 
     std::vector<std::string> command{std::move(executable)};
+    if (parent_session != nullptr) {
+        command.emplace_back("--provider");
+        command.emplace_back(defaults(provider).name);
+    }
     for (auto [flag, value] :
          {std::pair{"--model", &model}, std::pair{"--effort", &effort}, std::pair{"resume", &agent_id}}) {
         if (value->empty()) continue;
@@ -190,9 +195,9 @@ public:
 
     [[nodiscard]] std::string_view name() const override { return entry_.name; }
     [[nodiscard]] std::optional<std::chrono::seconds> timeout() const override { return entry_.definition.timeout; }
-    [[nodiscard]] std::string toJsonString() const override {
-        return detail::toolJsonString(
-            {.name = name(), .description = entry_.definition.description, .parameters = entry_.definition.parameters});
+    [[nodiscard]] ToolDefinition definition() const override {
+        return {
+            .name = name(), .description = entry_.definition.description, .parameters = entry_.definition.parameters};
     }
 
     [[nodiscard]] builtin::Result executeJson(const std::string_view arguments,
@@ -219,19 +224,19 @@ std::vector<std::shared_ptr<const ToolBase>> makeCodingTools(const bool interact
     return tools;
 }
 
-void connectAgentTool(const CodexApi& api) { parent_session = &api; }
+void connectAgentTool(const Agent& api) { parent_session = &api; }
 
 bool isSubAgent() {
     const char* value = std::getenv(std::string(sub_agent_variable).c_str());
     return value != nullptr && *value != '\0' && std::string_view(value) != "0";
 }
 
-CodexApiConfig makeCodingAgentConfig(std::string model, const bool interactive) {
-    CodexApiConfig config;
+AgentConfig makeCodingAgentConfig(const Provider provider, std::string model, const bool interactive) {
+    AgentConfig config{.provider = provider};
     config.model = std::move(model);
-    config.instructions = std::string(codingAgentSystemPrompt());
-    config.instructions += availableSkillsInstructions();
-    config.user_instructions = loadInstructions();
+    config.skills = availableSkillsInstructions(provider);
+    config.interactive = interactive;
+    config.user_instructions = loadInstructions(provider);
     config.tools = makeCodingTools(interactive);
     return config;
 }

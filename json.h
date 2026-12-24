@@ -11,6 +11,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -34,6 +35,8 @@ std::expected<std::string, std::string> requiredJsonString(std::string_view obje
 std::expected<std::vector<std::string_view>, std::string> jsonArrayElements(std::string_view array);
 std::expected<std::string_view, std::string> scalarMember(std::string_view object, std::string_view name);
 std::expected<std::string, std::string> string(std::string_view value);
+// Validate one object and write it on one line with the usual string escaping.
+std::expected<std::string, std::string> compactObject(std::string_view value);
 
 // Follows member names down through nested objects. Nothing when a level is
 // missing or cannot be parsed, for callers that then use a fallback.
@@ -102,6 +105,8 @@ private:
 // --- Writing -----------------------------------------------------------------
 
 void appendJsonString(std::string& json, std::string_view value);
+// Quote complete UTF-8 fragments as one string without first joining them.
+void appendJsonString(std::string& json, std::span<const std::string_view> parts);
 
 // Text that already is JSON and is written as it is.
 struct Raw {

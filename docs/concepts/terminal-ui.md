@@ -18,18 +18,18 @@ pattern known as a state reducer (or event/reducer architecture).
 - **State**: one class, `TerminalUi` in `ui.cpp`, holds everything the screen
   shows: the transcript, the composer text and cursor, the status line, the
   scroll offset, and a `dirty_` flag that says the screen is out of date.
-- **Events**: there are two sources. The agent produces `CodexEvent`s (text
+- **Events**: there are two sources. The agent produces `AgentEvent`s (text
   arrived, a tool started, the turn ended). The terminal produces `tb_event`s
   (a key, a mouse wheel step or drag, a resize).
 - **Reducers**: each kind of event has one member function that takes a single
-  event and updates the state. `show(const CodexEvent&)` handles agent
+  event and updates the state. `show(const AgentEvent&)` handles agent
   events. `handleEvent(const tb_event&)` handles terminal events.
 - **View**: `render()` draws the whole screen from the state. It
   never looks at events.
 
 ```mermaid
 flowchart LR
-    agent["agent events<br/>CodexEvent"] --> apply["show()"]
+    agent["agent events<br/>AgentEvent"] --> apply["show()"]
     terminal["terminal events<br/>tb_event"] --> handle["handleEvent()"]
     apply --> state[("TerminalUi")]
     handle --> state
@@ -82,8 +82,8 @@ through a mutex-protected queue:
 ```mermaid
 flowchart LR
     subgraph worker["Turn worker thread"]
-        api["CodexApi::sendUserMessage()"]
-        emitter["CodexEventEmitter::emit()"]
+        api["Agent::sendUserMessage()"]
+        emitter["AgentEventEmitter::emit()"]
         api --> emitter
     end
     queue[("PendingEvents<br/>mutex + vector")]
@@ -111,7 +111,7 @@ keep the main thread's work small:
 `push()` must not throw into the agent. If copying fails (out of memory), it
 sets a flag instead, and the UI shows "A display update was dropped".
 
-Commands travel the other way: the UI calls `Session`, which calls `CodexApi`
+Commands travel the other way: the UI calls `Session`, which calls `Agent`
 directly. `steer()`, `interrupt()` and `contextPercent()` are designed to be
 called from another thread. `resetConversation()` and `readHistoryBefore()`
 are only called when no turn is running.
@@ -159,7 +159,7 @@ the conversation and its file are unchanged.
 
 Resuming a conversation fills the transcript from the file before the first
 frame: `Session::open()` reads the newest 512 KiB of saved turns with
-`CodexApi::readHistoryBefore()` and shows their items as the events the turns
+`Agent::readHistoryBefore()` and shows their items as the events the turns
 had. A `Conversation` event before them clears the transcript.
 
 ## From entries to rows
@@ -252,7 +252,7 @@ dragging (Option on macOS).
 A slash command never changes the UI or the agent itself. It returns a list
 of **effects**, plain values that describe what should happen, and `Session`
 carries each kind out in its own `Session::apply()`. This is the agent
-event path in reverse: `CodexEvent`s are data the agent hands to a front end,
+event path in reverse: `AgentEvent`s are data the agent hands to a front end,
 and effects are data a command hands to the session. Commands are therefore
 plain functions of their input, and the code that parses, lists and draws
 commands never names a specific one.
@@ -285,10 +285,10 @@ already registered.
 | `run(arguments, snapshot)` | required | Returns the effects. `arguments` is the text after the name, trimmed. |
 
 `run()` reads the agent only through its `CommandSnapshot`: whether a turn is
-running and, when none is, a `CodexApiStatus` with the model, effort, saved
+running and, when none is, an `AgentStatus` with the model, effort, saved
 turn count, context size and the models of the model catalog. During a turn the agent's state belongs to the
 worker thread, so the snapshot has no status then. The status is a copy, not
-a reference into `CodexApi`.
+a reference into `Agent`.
 
 ### Rules for commands
 
@@ -298,7 +298,7 @@ of this:
 
 - `run()` is `const`, and the registry holds `std::shared_ptr<const SlashCommand>`,
   so a registered command is never modified.
-- `run()` receives no `Session` and no `CodexApi`, only the arguments and the
+- `run()` receives no `Session` and no `Agent`, only the arguments and the
   snapshot, so it cannot reach either one.
 
 The rest is a convention that review has to check, because `const` does not
@@ -306,7 +306,7 @@ prevent `mutable` members, global variables or I/O:
 
 - **A command owns no state.** The built-in handlers are free functions.
   State a command needs across calls, such as a toggle, belongs in `Session`
-  or `CodexApi`: the command reads it through the snapshot and changes it by
+  or `Agent`: the command reads it through the snapshot and changes it by
   returning an effect.
 - **Every change is a returned effect.** A command describes what should
   happen and `Session` decides whether and when it happens, for example never
@@ -322,22 +322,23 @@ prevent `mutable` members, global variables or I/O:
 |---|---|
 | `ShowNotice{text}`, `ShowError{text}` | Shows a `Notice` or `Error` event. |
 | `SetComposerText{text}` | Shows a `Draft` event, which replaces the editable input without submitting. |
-| `ResetConversation` | Calls `CodexApi::resetConversation()` and shows the new, empty conversation. |
+| `ResetConversation` | Calls `Agent::resetConversation()` and shows the new, empty conversation. |
 | `CompactConversation` | Starts a summary request on the turn worker. The session stays responsive and shows a notice or error when the request finishes. |
-| `RewindConversation{turn, restore_files, fork}` | Without a turn, opens a picker of recent user messages. With one whose turn has a workspace snapshot and no `restore_files`, opens a picker that asks whether the files go back too. Otherwise calls `CodexApi::rewindConversation()`, with `fork` set for `/fork`, reloads the transcript and puts that turn's message in the composer. |
-| `ResumeConversation{id}` | Without an ID, has the turn worker list the directory's conversations, because that reads a file for each one, and then opens a picker of them. With one, calls `CodexApi::resumeConversation()`, which also brings back the conversation's model, and reloads the transcript. |
+| `RewindConversation{turn, restore_files, fork}` | Without a turn, opens a picker of recent user messages. With one whose turn has a workspace snapshot and no `restore_files`, opens a picker that asks whether the files go back too. Otherwise calls `Agent::rewindConversation()`, with `fork` set for `/fork`, reloads the transcript and puts that turn's message in the composer. |
+| `ResumeConversation{id}` | Without an ID, has the turn worker list the directory's conversations, because that reads a file for each one, and then opens a picker of them. With one, calls `Agent::resumeConversation()`, which also brings back the conversation's model, and reloads the transcript. |
 | `CopyAnswer` | Shows a `Copy` event with the last assistant message of the newest saved turn that has one, or an error when there is none. The terminal UI puts its text on the clipboard. |
 | `StopBackgroundCommand{pid}` | Calls `stopBackgroundCommand()`, and shows an error when no such command runs. The model hears of it like of any [ended command](turn-lifecycle.md#background-commands). |
 | `Quit` | Ends the session. |
 | `OpenPicker{title, options, selected}` | Opens a picker. Each option holds a full command line, such as `/effort high`. |
-| `UpdateApi{apply}` | Calls `apply(CodexApi&)` on the main thread, and shows the text it returns as a notice or an error. Refused while a turn is running. |
+| `UpdateApi{apply}` | Calls `apply(Agent&)` on the main thread, and shows the text it returns as a notice or an error. Refused while a turn is running. |
 
 A picker option runs its command line exactly as if the user had typed it, so
 a picker needs no callbacks and the command validates its argument in one
-place. `/effort` with no argument returns an `OpenPicker` whose options are
-`/effort none` to `/effort persistent`. Choosing one runs that command, which
-returns an `UpdateApi` that calls `CodexApi::setReasoningEffort()`. `/model`
-works the same way with the catalog's models and `CodexApi::setModel()`.
+place. `/effort` with no argument returns an `OpenPicker` listing the current
+model's supported levels, or a notice if the model has no adjustable effort.
+Choosing a level runs that command, which returns an `UpdateApi` that calls
+`Agent::setReasoningEffort()`. `/model`
+works the same way with the catalog's models and `Agent::setModel()`.
 
 `UpdateApi` is the one effect that carries code. The command only builds the
 function, and nothing runs until `Session` calls it:
@@ -345,7 +346,7 @@ function, and nothing runs until `Session` calls it:
 ```cpp
 // In effortCommand(): builds the function and returns it, without calling it.
 return microcodex::UpdateApi{
-    [level = std::string(arguments)](microcodex::CodexApi& api) -> std::expected<std::string, std::string> {
+    [level = std::string(arguments)](microcodex::Agent& api) -> std::expected<std::string, std::string> {
         TRY_VOID(api.setReasoningEffort(level));  // Returns the error, if any.
         return "Reasoning effort set to " + level;
     }};
@@ -358,7 +359,7 @@ pure, and the change to the agent happens later, in the session.
 
 The cost is that a `std::function` cannot be inspected. A test can check that
 `run("high", snapshot)` returned an `UpdateApi`, but not what it will do
-without calling it on a real `CodexApi`. When that matters, add a dedicated
+without calling it on a real `Agent`. When that matters, add a dedicated
 effect such as `SetReasoningEffort{level}`, which is plain data. That costs
 one more variant case and one more `Session::apply()`; without it `session.cpp`
 does not compile.
@@ -376,7 +377,7 @@ flowchart LR
     run --> effects["effects"]
     error --> effects
     effects --> apply["Session::apply()"] -->|"SessionView"| state[("TerminalUi")]
-    apply -. "UpdateApi, ResetConversation, CompactConversation, RewindConversation, ResumeConversation" .-> api["CodexApi"]
+    apply -. "UpdateApi, ResetConversation, CompactConversation, RewindConversation, ResumeConversation" .-> api["Agent"]
 ```
 
 `SlashCommandRegistry::dispatch()` reads the name up to the first whitespace.

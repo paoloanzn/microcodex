@@ -279,7 +279,7 @@ def validate_scenario!(scenario, request_number, payload)
     assert(input_text(payload) == "Say hello from two arguments",
            "CLI prompt arguments were not joined and sent")
     instructions = payload.fetch("instructions")
-    assert(instructions.include?("You are MicroCodex, an agent based on GPT-5"),
+    assert(instructions.include?("You are MicroCodex, a coding agent."),
            "upgraded coding-agent prompt was not sent")
     assert(!instructions.include?("### Formatting rules"),
            "trimmed formatting-rules section is still present")
@@ -339,6 +339,9 @@ def validate_scenario!(scenario, request_number, payload)
     assert(%r{\AOnly the first 32768 of 40000 bytes of /\S+/AGENTS\.override\.md were loaded\.</truncated>\z}
              .match?(note.to_s), "the cut AGENTS.override.md has no truncation note")
   when "agents-md-project"
+    guidance = payload.fetch("instructions")
+    assert(guidance.include?("AGENTS.override.md") && guidance.include?("$CODEX_HOME") &&
+           !guidance.include?("CLAUDE.md"), "wrong OpenAI repository guidance")
     text = input_text(payload).delete_prefix("# AGENTS.md instructions\n\n<INSTRUCTIONS>\n")
     root = text[/\nInstructions for (.+):\n\nRoot rule/, 1]
     assert(text == "Global rule.\n\nInstructions for #{root}:\n\nRoot rule.\n\n" \
@@ -776,7 +779,9 @@ def incomplete_response(text)
 end
 
 def text_response
-  message_response("Hello, world!")
+  # Split a delta over two data fields, mixed CRLF and LF, then end the
+  # stream without a final newline. The intervening comment isn't data.
+  message_response("Hello, world!").sub(',"delta":', ",\r\n: heartbeat\r\ndata:\"delta\":").strip
 end
 
 def tool_call_response
@@ -1166,11 +1171,13 @@ end
 # capitals: both are case-insensitive (RFC 9112 sections 7 and 7.1).
 def send_chunked_response(socket, status, reason, content_type, body)
   chunks = body.b.scan(/.{1,40}/m).map { |chunk| "#{chunk.bytesize.to_s(16).upcase}\r\n#{chunk}\r\n" }
+  # The framing header must still be recognized when it spans several reads.
+  padding = content_type == "application/json" ? " " * 8192 : ""
   socket.write(
     "HTTP/1.1 #{status} #{reason}\r\n" \
     "Content-Type: #{content_type}\r\n" \
     "Connection: close\r\n" \
-    "Transfer-Encoding: Chunked\r\n\r\n#{chunks.join}0\r\n\r\n"
+    "Transfer-Encoding: #{padding}Chunked\r\n\r\n#{chunks.join}0\r\n\r\n"
   )
 end
 
@@ -1227,18 +1234,22 @@ def serve_login(server, scenario)
   valid = scenario == "login-renewal" ? %w[second third] : %w[second]
   refresh_tokens = %w[test-refresh-token second-refresh]
   token = nil
-  answers_left = {"login-shared" => 2, "login-ended" => 0}.fetch(scenario, 1)
+  answers_left = scenario == "login-shared" ? 2 : 1
   renewals = 0
   loop do
     socket = server.accept
     request_line, headers, _body, payload = read_request(socket)
     if request_line == "POST /oauth/token HTTP/1.1"
-      if scenario == "login-ended"
-        send_response(socket, 400, "Bad Request", "application/json",
-                      JSON.generate(error: "invalid_grant", error_description: "Log in again"))
+      if scenario == "login-ended" || scenario == "login-oversized"
+        if scenario == "login-oversized"
+          send_response(socket, 200, "OK", "application/json", JSON.generate(access_token: "x" * (1024 * 1024)))
+        else
+          send_response(socket, 400, "Bad Request", "application/json",
+                        JSON.generate(error: "invalid_grant", error_description: "Log in again"))
+        end
         renewals += 1
         socket.close
-        break if renewals == 2 # One for the models request, one for the turn.
+        return if renewals == 2 # One for the models request, one for the turn.
 
         next
       end
@@ -1258,14 +1269,308 @@ def serve_login(server, scenario)
       answers_left -= 1
     end
     socket.close
-    break if answers_left.zero? && scenario != "login-ended"
+    break if answers_left.zero?
   end
-  assert(valid.empty? || scenario == "login-ended", "the login was not renewed")
+  assert(valid.empty?, "the login was not renewed")
 end
 
-if scenario.start_with?("login-")
+# Exercise the subscription wire protocol without using a real account. State
+# and PKCE challenge come from the authorization URL printed by the CLI.
+def anthropic_token(socket, scenario, payload, directory)
+  assert(payload.fetch("client_id") == "9d1c250a-e61b-44d9-88ed-5944d1962f5e", "wrong client")
+  if scenario == "anthropic-login"
+    require "digest"
+    grant = JSON.parse(File.read(File.join(directory, "grant")))
+    challenge = [Digest::SHA256.digest(payload.fetch("code_verifier"))].pack("m0").tr("+/", "-_").delete("=")
+    assert(payload["grant_type"] == "authorization_code" && payload["code"] == "test+code" &&
+           payload["state"] == grant["state"] && payload["redirect_uri"] == grant["redirect_uri"] &&
+           challenge == grant["code_challenge"], "invalid browser grant")
+    token = "expired"
+  else
+    expected = scenario == "anthropic-selector-renew" ? "renewed" : "expired"
+    assert(payload["grant_type"] == "refresh_token" && payload["refresh_token"] == "refresh-#{expected}", "wrong refresh grant")
+    token = scenario == "anthropic-selector-renew" ? "rotated" : "renewed"
+  end
+  send_response(socket, 200, "OK", "application/json",
+                JSON.generate(access_token: token, refresh_token: "refresh-#{token}", expires_in: 3600))
+end
+
+def anthropic_reply(text, reason = "end_turn")
+  sse({type: "message_start", message: {usage: {input_tokens: 11, cache_creation_input_tokens: 4, cache_read_input_tokens: 25}}},
+      {type: "content_block_start", index: 0, content_block: {type: "text", text: ""}},
+      {type: "content_block_delta", index: 0, delta: {type: "text_delta", text: text}},
+      {type: "content_block_stop", index: 0},
+      {type: "message_delta", delta: {stop_reason: reason}, usage: {output_tokens: 7}},
+      {type: "message_stop"})
+end
+
+def anthropic_tools
+  events = [{type: "message_start", message: {usage: {input_tokens: 12}}},
+            {type: "content_block_start", index: 0, content_block: {type: "thinking", thinking: ""}},
+            {type: "content_block_delta", index: 0, delta: {type: "thinking_delta", thinking: "private"}},
+            {type: "content_block_delta", index: 0, delta: {type: "signature_delta", signature: "signed"}},
+            {type: "content_block_stop", index: 0},
+            {type: "content_block_start", index: 1, content_block: {type: "redacted_thinking", data: "opaque"}},
+            {type: "content_block_stop", index: 1}]
+  [2, 3].each do |i|
+    events << {type: "content_block_start", index: i, content_block: {type: "tool_use", id: "tool#{i}", name: "Read", input: {}}}
+    ["{\n  \"pa", 'th": "fi\u0078ture",', "\n  \"offset\": 0, \"limit\": 32\n}\n"].each do |part|
+      events << {type: "content_block_delta", index: i, delta: {type: "input_json_delta", partial_json: part}}
+    end
+    events << {type: "content_block_stop", index: i}
+  end
+  sse(*events, {type: "message_delta", delta: {stop_reason: "tool_use"}, usage: {output_tokens: 3}}, {type: "message_stop"})
+end
+
+# Independent XXH64 check of the parsed, re-serialized request. Subscription
+# bodies (including Pi Black's test vector below) always exceed one stripe.
+def anthropic_checksum(payload)
+  bytes = JSON.generate(payload.merge("model" => "").reject { |k, _| k == "max_tokens" }).b
+  mask = (1 << 64) - 1
+  rot = ->(n, bits) { n &= mask; ((n << bits) | (n >> (64 - bits))) & mask }
+  p1, p2, p3, p4, p5 = [11400714785074694791, 14029467366897019727, 1609587929392839161,
+                         9650029242287828579, 2870177450012600261]
+  mix = ->(a, word) { rot.call(a + word * p2, 31) * p1 & mask }
+  lanes = [p1 + p2, p2, 0, -p1].map { |v| v + 0x4d659218e32a3268 }
+  words = bytes.unpack("Q<*")
+  stripes = words.length / 4 * 4
+  words.first(stripes).each_with_index { |w, i| lanes[i % 4] = mix.call(lanes[i % 4], w) }
+  h = lanes.zip([1, 7, 12, 18]).sum { |v, shift| rot.call(v, shift) }
+  lanes.each { |v| h = ((h ^ mix.call(0, v)) * p1 + p4) & mask }
+  h += bytes.bytesize
+  words.drop(stripes).each { |w| h = rot.call(h ^ mix.call(0, w), 27) * p1 + p4 }
+  tail = bytes.byteslice(words.length * 8..)
+  if tail.size >= 4
+    h = rot.call(h ^ (tail.unpack1("L<") * p1), 23) * p2 + p3
+    tail = tail.byteslice(4..)
+  end
+  tail.each_byte { |v| h = rot.call(h ^ (v * p5), 11) * p1 }
+  h &= mask
+  h = (h ^ (h >> 33)) * p2 & mask
+  h = (h ^ (h >> 29)) * p3 & mask
+  format("%05x", (h ^ (h >> 32)) & 0xfffff)
+end
+
+def anthropic_selector(server, scenario, token)
+  socket = server.accept
+  line, headers, body = read_request(socket)
+  assert(line == "GET /api/model_selector/cc HTTP/1.1" && body.empty?, "wrong selector request: #{line}")
+  assert(headers["authorization"] == "Bearer #{token}" && headers["accept"] == "application/json" &&
+         headers["anthropic-client-platform"] == "claude_code_cli" && headers["anthropic-version"] == "2023-06-01" &&
+         headers["anthropic-beta"] == "oauth-2025-04-20" && !headers.key?("chatgpt-account-id") &&
+         !headers.key?("originator"), "wrong selector headers")
+  if scenario == "anthropic-selector-renew" && token == "renewed"
+    send_response(socket, 401, "Unauthorized", "application/json", "{}")
+    return
+  end
+  if scenario == "anthropic-offline"
+    send_response(socket, 503, "Unavailable", "application/json", "{}")
+    return
+  end
+
+  runtime = {max_input_tokens: 1_000_000, effort_levels: %w[low medium high xhigh max]}
+  models = [{id: "claude-sonnet-5-6", runtime: runtime},
+            {id: "claude-opus-5-9", runtime: runtime},
+            {id: "claude-opus-7", runtime: runtime, disabled: true},
+            {id: "claude-opus-8", runtime: {max_input_tokens: 0}},
+            {id: "claude-opus-5-9", runtime: runtime},
+            {id: "claude-opus-5-10", runtime: runtime},
+            {id: "claude-opus-4-6", runtime: runtime.merge(effort_levels: ["low", "medium", {id: "high"}, "max"])},
+            {id: "claude-haiku-4-5-20251001", runtime: {max_input_tokens: 200_000, effort_levels: []}}]
+  # The saved conversation must keep its model when the catalog changes.
+  models << {id: "claude-opus-6", runtime: runtime} if scenario == "anthropic-resume"
+  models.reject! { |m| m[:id].start_with?("claude-opus-") } if scenario == "anthropic-sonnet"
+  surfaces = [{id: "chat", models: [{id: "claude-opus-8", runtime: runtime}]}, {id: "cc", models: models}]
+  surfaces.pop if scenario == "anthropic-missing"
+  send_response(socket, 200, "OK", "application/json", JSON.generate(model_selector_config: surfaces))
+ensure
+  socket&.close
+end
+
+def validate_anthropic!(line, headers, payload, ids, scenario)
+  assert(line == "POST /v1/messages?beta=true HTTP/1.1", "not a Messages request: #{line}")
+  assert(headers["anthropic-version"] == "2023-06-01" && headers["anthropic-beta"].include?("oauth-2025-04-20") &&
+         headers["x-app"] == "cli" && headers["user-agent"] == "claude-cli/2.1.332 (external, sdk-cli)", "subscription headers")
+  assert(!headers.key?("chatgpt-account-id") && !headers.key?("x-api-key"), "wrong authentication scheme")
+  request = headers.fetch("x-client-request-id")
+  assert(request.size == 36 && !ids.include?(request), "missing or reused request id")
+  ids << request
+  assert(headers.fetch("x-claude-code-session-id").size == 36, "missing session id")
+  model, effort = {"anthropic-offline" => %w[claude-opus-5-6 medium],
+                   "anthropic-missing" => %w[claude-opus-5-6 medium],
+                   "anthropic-picker" => ids.size == 1 ? %w[claude-opus-5-10 high] : ["claude-haiku-4-5-20251001", nil],
+                   "anthropic-explicit" => %w[claude-opus-4-6 high],
+                   "anthropic-sonnet" => %w[claude-sonnet-5-6 max]}.fetch(scenario, %w[claude-opus-5-10 medium])
+  assert(payload.fetch("stream") && payload.fetch("model") == model && payload.fetch("max_tokens").positive?, "model")
+  if effort
+    assert(payload.dig("thinking", "type") == "adaptive" && payload.dig("output_config", "effort") == effort, "thinking")
+  else
+    assert(!payload.key?("thinking") && !payload.key?("output_config"), "unsupported thinking")
+  end
+  assert(payload.dig("system", 1, "text") == "You are a Claude agent, built on Anthropic's Claude Agent SDK.", "system order")
+  guidance = payload.dig("system", 2, "text")
+  assert(guidance.include?("You are MicroCodex") && guidance.include?("CLAUDE.md") &&
+         guidance.include?("$CLAUDE_CONFIG_DIR") && !guidance.include?("$CODEX_HOME") &&
+         !guidance.include?("AGENTS."), "wrong Claude repository guidance")
+  assert(!payload.to_s.include?("OpenAI only"), "read global instructions from CODEX_HOME")
+  assert(!payload.key?("metadata"), "unexpected installation identity")
+  require "digest"
+  prompt = payload.dig("messages", 0, "content", 0, "text")
+  units = prompt.encode("UTF-16LE").unpack("v*")
+  selected = units.values_at(4, 7, 20).map { |u| u || 48 }.pack("v*").encode("UTF-8", "UTF-16LE", invalid: :replace)
+  suffix = Digest::SHA256.hexdigest("59cf53e54c78#{selected}2.1.332")[0, 3]
+  prefix = "x-anthropic-billing-header: cc_version=2.1.332.#{suffix}; cc_entrypoint=sdk-cli; cch="
+  billing = payload.dig("system", 0, "text")
+  system = payload.fetch("system").dup
+  system[0] = {"type" => "text", "text" => "#{prefix}00000;"}
+  checksum = anthropic_checksum(payload.merge("system" => system))
+  assert(billing == "#{prefix}#{checksum};", "wrong billing: #{billing}, expected #{prefix}#{checksum};")
+  return unless payload.key?("tools")
+  tool = payload.fetch("tools").find { |entry| entry["name"] == "Read" }
+  assert(tool.dig("input_schema", "type") == "object" && !tool.key?("parameters"), "tool schema")
+end
+
+def serve_anthropic(server, scenario, directory)
+  # Pi Black's normalized-body compatibility vector, independent of our encoder.
+  vector = {"model" => "claude-opus-5", "messages" => [{role: "user", content: "A"}], "max_tokens" => 64000,
+            "stream" => true, "system" => [{type: "text", text: "x-anthropic-billing-header: cc_version=2.1.224.000; cc_entrypoint=sdk-cli; cch=00000;"}]}
+  assert(anthropic_checksum(vector) == "7ba34", "incorrect checksum fixture")
+  token = "renewed"
+  if scenario == "anthropic-selector-renew"
+    anthropic_selector(server, scenario, token)
+    socket = server.accept
+    line, _headers, _body, payload = read_request(socket)
+    assert(line == "POST /oauth/token HTTP/1.1", "selector did not trigger a refresh")
+    anthropic_token(socket, scenario, payload, directory)
+    socket.close
+    token = "rotated"
+  end
+  anthropic_selector(server, scenario, scenario == "anthropic-tools" ? "expired" : token) unless scenario == "anthropic-login"
+  return if %w[anthropic-invalid-effort anthropic-hooks].include?(scenario) # Discovery only.
+  ids = []
+  count = {"anthropic-tools" => 5, "anthropic-compact" => 2, "anthropic-parallel" => 2,
+           "anthropic-usage" => 2, "anthropic-picker" => 2}.fetch(scenario, 1)
+  count.times do |index|
+    socket = server.accept
+    line, headers, _body, payload = read_request(socket)
+    if line == "POST /oauth/token HTTP/1.1"
+      anthropic_token(socket, scenario, payload, directory)
+      next
+    end
+    validate_anthropic!(line, headers, payload, ids, scenario)
+    if scenario == "anthropic-tools" && index.zero?
+      assert(headers["authorization"] == "Bearer expired", "wrong initial credentials")
+      send_response(socket, 401, "Unauthorized", "application/json", "{}")
+      next
+    end
+    assert(headers["authorization"] == "Bearer #{token}", "wrong access token")
+    messages = payload.fetch("messages")
+    case scenario
+    when "anthropic-default-model"
+      assert(messages.last.dig("content", 0, "text") == "Say hello with the default model", "wrong default prompt")
+      send_response(socket, 200, "OK", "text/event-stream", anthropic_reply("Hello from the default model!"))
+      next
+    when "anthropic-explicit"
+      content = messages.first.fetch("content")
+      text = content.first.fetch("text")
+      root = text[/\nInstructions for (.+):\n\nClaude root/, 1]
+      assert(text == "# CLAUDE.md instructions\n\n<INSTRUCTIONS>\nClaude global.\n\n" \
+                     "Instructions for #{root}:\n\nClaude root.\n\n" \
+                     "Instructions for #{root}/a:\n\nClaude nested.\n</INSTRUCTIONS>", "wrong Claude instructions")
+      assert(content.length == 2 && content.last.fetch("text") == "Test", "wrong prompt after Claude instructions")
+      send_response(socket, 200, "OK", "text/event-stream", anthropic_reply("Done"))
+      next
+    when "anthropic-offline", "anthropic-missing", "anthropic-picker", "anthropic-sonnet", "anthropic-selector-renew"
+      send_response(socket, 200, "OK", "text/event-stream", anthropic_reply("Done"))
+      next
+    when "anthropic-usage"
+      if index.zero?
+        # Missing command: a tool error. Nested names also verify that only
+        # the top-level model and max_tokens are normalized for the checksum.
+        stream = sse({type: "message_start", message: {usage: {input_tokens: 1, output_tokens: 1}}},
+                     {type: "content_block_start", index: 0, content_block: {type: "tool_use", id: "bad", name: "Bash",
+                       input: {model: "nested cch=00000", max_tokens: 7}}},
+                     {type: "content_block_stop", index: 0},
+                     {type: "message_delta", delta: {}, usage: {input_tokens: 12, output_tokens: 2}},
+                     {type: "message_delta", delta: {stop_reason: "tool_use"}, usage: {output_tokens: 3}},
+                     {type: "message_stop"})
+      else
+        result = messages.last.fetch("content").first
+        assert(result["tool_use_id"] == "bad" && result["is_error"], "failed tool not marked as an error")
+        stream = anthropic_reply("Done")
+      end
+      send_response(socket, 200, "OK", "text/event-stream", stream)
+      next
+    when "anthropic-limit"
+      stream = sse({type: "message_start", message: {usage: {input_tokens: 9}}},
+                   {type: "content_block_start", index: 0, content_block: {type: "text", text: "Partial answer\n"}},
+                   {type: "content_block_stop", index: 0},
+                   {type: "content_block_start", index: 1, content_block: {type: "tool_use", id: "cut", name: "Read", input: {}}},
+                   {type: "content_block_delta", index: 1, delta: {type: "input_json_delta", partial_json: '{"path":'}},
+                   {type: "content_block_stop", index: 1},
+                   {type: "message_delta", delta: {stop_reason: "max_tokens"}, usage: {output_tokens: 8}},
+                   {type: "message_stop"})
+      send_response(socket, 200, "OK", "text/event-stream", stream)
+      next
+    when "anthropic-recover"
+      assert(messages[-2] == {"role" => "assistant", "content" => [{"type" => "text", "text" => "Partial answer\n"}]},
+             "partial answer missing or included a truncated tool")
+      assert(messages.last.dig("content", 0, "text").include?("<turn_aborted>") &&
+             messages.last.dig("content", 1, "text") == "Finish", "missing interruption or continuation")
+      send_response(socket, 200, "OK", "text/event-stream", anthropic_reply("Finished"))
+      next
+    when "anthropic-parallel"
+      if index.zero?
+        send_chunked_response(socket, 200, "OK", "text/event-stream", anthropic_tools)
+        next
+      end
+    end
+    if scenario == "anthropic-tools" && index == 2
+      assert(payload.dig("system", 2, "text").include?("Anthropic skill"), "missing Claude skill")
+      assert(messages.dig(0, "content", 0, "text") == "Test🧩 漢 cch=00000", "placeholder in user input changed")
+      send_chunked_response(socket, 200, "OK", "text/event-stream", anthropic_tools)
+      next
+    end
+    if scenario == "anthropic-compact" && index == 1
+      assert(messages.first.to_s.include?("<conversation_summary>") && messages.last.to_s.include?("Compact now"), "summary replay")
+      reply = "Compacted"
+    else
+      blocks = messages.fetch(1).fetch("content")
+      assert(blocks.first == {"type" => "thinking", "thinking" => "private", "signature" => "signed"} &&
+             blocks[1]["data"] == "opaque" && blocks[2]["name"] == "Read", "signed thinking or call lost")
+      results = messages.fetch(2).fetch("content")
+      assert(results.map { |r| r["tool_use_id"] } == %w[tool2 tool3] &&
+             results.all? { |r| r["type"] == "tool_result" && r["content"] == "cch=00000" }, "tool results")
+      case scenario
+      when "anthropic-tools", "anthropic-parallel"
+        if index == 3
+          send_response(socket, 529, "Overloaded", "application/json", "{}")
+          next
+        end
+        reply = "Read both"
+      when "anthropic-resume"
+        assert(messages.last.to_s.include?("Continue now"), "missing followup")
+        reply = "Resumed"
+      when "anthropic-compact"
+        assert(!payload.key?("tools") && messages.last.to_s.include?("summary only"), "bad summary request")
+        reply = "Short summary"
+      end
+    end
+    send_response(socket, 200, "OK", "text/event-stream", anthropic_reply(reply))
+  ensure
+    socket&.close
+  end
+end
+
+if scenario.start_with?("login-", "anthropic-")
   begin
-    Timeout.timeout(REQUEST_TIMEOUT) { serve_login(server, scenario) }
+    Timeout.timeout(REQUEST_TIMEOUT) do
+      if scenario.start_with?("anthropic-")
+        serve_anthropic(server, scenario, request_directory)
+      else
+        serve_login(server, scenario)
+      end
+    end
   rescue StandardError => error
     abort "mock server: #{error.message}"
   end

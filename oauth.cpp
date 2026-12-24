@@ -41,6 +41,7 @@
 #include "http.h"
 #include "io.h"
 #include "json.h"
+#include "model-catalog.h"
 #include "size-policy.h"
 #include "skills.h"
 
@@ -96,13 +97,18 @@ std::string randomBase64Url(const std::size_t byte_count) {
     return base64Encode(bytes, base64_url);
 }
 
-// RFC 7636 defines an S256 challenge as BASE64URL(SHA256(verifier)).
-std::string sha256Base64Url(const std::string_view value) {
+std::array<char, br_sha256_SIZE> sha256(const std::string_view value) {
     std::array<char, br_sha256_SIZE> digest{};
     br_sha256_context context{};
     br_sha256_init(&context);
     br_sha256_update(&context, value.data(), value.size());
     br_sha256_out(&context, digest.data());
+    return digest;
+}
+
+// RFC 7636 defines an S256 challenge as BASE64URL(SHA256(verifier)).
+std::string sha256Base64Url(const std::string_view value) {
+    const auto digest = sha256(value);
     return base64Encode({digest.data(), digest.size()}, base64_url);
 }
 
@@ -394,31 +400,20 @@ struct Post {
 
 // Sends one request to the issuer. A response with any status is a success.
 std::expected<HttpResponse, std::string> send(const OAuthOptions& options, const Post& request) {
-    // Enforces the size cap with its own message; the transport keeps a
-    // bounded copy of the body for the caller.
-    const auto check_size = [](const std::string_view data, void* user_data) -> std::expected<void, std::string> {
-        auto& received = *static_cast<std::size_t*>(user_data);
-        received += data.size();
-        if (received > maximum_token_response_size) return std::unexpected("too large");
-        return {};
-    };
     const std::string url = concat({options.issuer, request.path});
     const std::array headers{std::string(request.content_type)};
-    std::size_t received = 0;
-    auto response = performHttpRequest(
-        {
-            .method = HttpMethod::Post,
-            .url = url,
-            .headers = headers,
-            .body = request.body,
-            .idle_timeout_seconds = options.token_request_timeout_seconds,
-            .total_timeout_seconds = options.token_request_timeout_seconds,
-            .maximum_response_bytes = maximum_token_response_size,
-            .stop_token = {},
-        },
-        check_size, nullptr, &received);
+    auto response = performHttpRequest({
+        .method = HttpMethod::Post,
+        .url = url,
+        .headers = headers,
+        .body = request.body,
+        .idle_timeout_seconds = options.token_request_timeout_seconds,
+        .total_timeout_seconds = options.token_request_timeout_seconds,
+        .maximum_response_bytes = maximum_token_response_size,
+        .stop_token = {},
+    });
     if (response) return std::move(*response);
-    if (received > maximum_token_response_size) return std::unexpected("OAuth token response is too large");
+    if (response.error().too_large) return std::unexpected("OAuth token response is too large");
     return std::unexpected("OAuth token request failed: " + response.error().message);
 }
 
@@ -443,24 +438,24 @@ std::expected<std::optional<std::string>, std::string> optionalStringOrNull(cons
     return std::move(*value);
 }
 
-// The three tokens of a new login or a credentials file, without the account
-// ID. Nothing when one of them is missing.
-std::optional<OAuthCredentials> readTokens(const std::string_view object) {
+// Only OpenAI issues an ID token. Both providers rotate refresh tokens.
+std::optional<OAuthCredentials> readTokens(const std::string_view object, const Provider provider) {
     json::Reader reader(object);
-    OAuthCredentials tokens{.access_token = reader.string("access_token"),
-                            .account_id = {},
-                            .id_token = reader.string("id_token"),
+    OAuthCredentials tokens{.provider = provider,
+                            .access_token = reader.string("access_token"),
                             .refresh_token = reader.string("refresh_token")};
+    if (provider == Provider::OpenAI) tokens.id_token = reader.string("id_token");
     if (reader.failed()) return std::nullopt;
     return tokens;
 }
 
 bool hasEveryToken(const OAuthCredentials& credentials) {
-    return !credentials.access_token.empty() && !credentials.id_token.empty() && !credentials.refresh_token.empty();
+    return !credentials.access_token.empty() && !credentials.refresh_token.empty() &&
+           (credentials.provider == Provider::Anthropic || !credentials.id_token.empty());
 }
 
 // The token endpoint authenticates the JWT; this routine only decodes its
-// payload to obtain routing metadata for CodexApi. OpenAI namespaces these
+// payload to obtain routing metadata for Agent. OpenAI namespaces these
 // claims under "https://api.openai.com/auth" rather than at the JWT root.
 std::expected<std::string, std::string> accountIdFromIdToken(const std::string_view id_token) {
     const std::size_t first_dot = id_token.find('.');
@@ -488,16 +483,28 @@ std::expected<std::string, std::string> accountIdFromIdToken(const std::string_v
 std::expected<OAuthCredentials, std::string> exchangeAuthorizationCode(const OAuthOptions& options,
                                                                        const std::string_view redirect_uri,
                                                                        const std::string_view code_verifier,
-                                                                       const std::string_view code) {
-    const std::string form = concat(
-        {"grant_type=authorization_code&code=", percentEncode(code), "&redirect_uri=", percentEncode(redirect_uri),
-         "&client_id=", percentEncode(options.client_id), "&code_verifier=", percentEncode(code_verifier)});
-    TRY(response, send(options, {.path = "/oauth/token", .content_type = form_content, .body = form}));
+                                                                       const std::string_view code,
+                                                                       const std::string_view state = {}) {
+    const bool anthropic = options.provider == Provider::Anthropic;
+    const std::string body =
+        anthropic
+            ? json::object(
+                  R"({"grant_type":"authorization_code","code":$,"redirect_uri":$,"client_id":$,"code_verifier":$,"state":$})",
+                  code, redirect_uri, options.client_id, code_verifier, state)
+            : concat({"grant_type=authorization_code&code=", percentEncode(code),
+                      "&redirect_uri=", percentEncode(redirect_uri), "&client_id=", percentEncode(options.client_id),
+                      "&code_verifier=", percentEncode(code_verifier)});
+    TRY(response,
+        send(options, {.path = "/oauth/token", .content_type = anthropic ? json_content : form_content, .body = body}));
     if (!response.succeeded()) return std::unexpected(tokenEndpointError(response));
 
-    std::optional<OAuthCredentials> credentials = readTokens(response.body);
-    if (!credentials) return std::unexpected("OAuth token endpoint returned an incomplete token set");
-    if (!hasEveryToken(*credentials)) return std::unexpected("OAuth token endpoint returned an empty token");
+    auto credentials = readTokens(response.body, options.provider);
+    if (!credentials || !hasEveryToken(*credentials))
+        return std::unexpected("OAuth token endpoint returned an incomplete token set");
+    if (anthropic) {
+        credentials->account_id = json::stringAt(response.body, {"account", "uuid"}).value_or("");
+        return std::move(*credentials);
+    }
     TRY(account_id, accountIdFromIdToken(credentials->id_token));
     credentials->account_id = std::move(account_id);
     return std::move(*credentials);
@@ -537,36 +544,25 @@ std::expected<std::chrono::seconds, std::string> parsePollingInterval(const std:
     return std::chrono::seconds(seconds);
 }
 
-// Keep these parameters in lockstep with the upstream Codex login flow. The
-// offline_access scope is what permits refreshes in later sessions.
+std::string_view callbackPath(const Provider provider) {
+    return provider == Provider::Anthropic ? "/callback" : "/auth/callback";
+}
+
 std::string buildAuthorizationUrl(const OAuthOptions& options, const std::string_view redirect_uri,
                                   const std::string_view code_challenge, const std::string_view state) {
-    const std::array<std::pair<std::string_view, std::string_view>, 10> parameters{{
-        {"response_type", "code"},
-        {"client_id", options.client_id},
-        {"redirect_uri", redirect_uri},
-        {"scope",
-         "openid profile email offline_access api.connectors.read "
-         "api.connectors.invoke"},
-        {"code_challenge", code_challenge},
-        {"code_challenge_method", "S256"},
-        {"id_token_add_organizations", "true"},
-        {"codex_cli_simplified_flow", "true"},
-        {"state", state},
-        {"originator", options.originator},
-    }};
-
-    std::string url = options.issuer + "/oauth/authorize?";
-    bool first = true;
-    for (const auto& [name, value] : parameters) {
-        if (!first) {
-            url += '&';
-        }
-        first = false;
-        url += name;
-        url += '=';
-        url += percentEncode(value);
-    }
+    const bool anthropic = options.provider == Provider::Anthropic;
+    const std::string_view scope =
+        anthropic ? "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers "
+                    "user:file_upload"
+                  : "openid profile email offline_access api.connectors.read api.connectors.invoke";
+    // Claude's authorization and token endpoints are on different hosts.
+    std::string url = anthropic ? "https://claude.ai/oauth/authorize?code=true&" : options.issuer + "/oauth/authorize?";
+    url += concat({"response_type=code&client_id=", percentEncode(options.client_id),
+                   "&redirect_uri=", percentEncode(redirect_uri), "&scope=", percentEncode(scope),
+                   "&code_challenge=", code_challenge, "&code_challenge_method=S256&state=", state});
+    if (!anthropic)
+        url += "&id_token_add_organizations=true&codex_cli_simplified_flow=true&originator=" +
+               percentEncode(options.originator);
     return url;
 }
 
@@ -575,12 +571,12 @@ std::expected<void, std::string> validateCredentials(const OAuthCredentials& cre
     return std::unexpected("OAuth access token, ID token, and refresh token cannot be empty");
 }
 
-// Match Codex's path resolution so both programs can consume the same
-// auth.json when the user opts into CODEX_HOME.
-std::expected<std::filesystem::path, std::string> credentialsPath() {
-    const std::filesystem::path home = codexHomeDirectory();
+// Share Codex's auth.json. In Claude Code's config directory keep our
+// subscription tokens separate from Claude Code's own credential store.
+std::expected<std::filesystem::path, std::string> credentialsPath(const Provider provider) {
+    const auto home = providerHome(provider);
     if (home.empty()) return std::unexpected("Cannot find OAuth credentials path: HOME is not set");
-    return home / "auth.json";
+    return home / (provider == Provider::Anthropic ? "anthropic.json" : "auth.json");
 }
 
 std::string utcTimestamp() {
@@ -668,6 +664,58 @@ std::expected<std::optional<std::string>, std::string> readSmallFile(const std::
 }
 
 }  // namespace
+
+std::string sha256Hex(const std::string_view text) {
+    std::string hex;
+    hex.reserve(std::size_t{2} * br_sha256_SIZE);
+    for (const char digit : sha256(text)) {
+        const auto byte = static_cast<unsigned char>(digit);
+        hex += hex_digits[byte >> 4U];
+        hex += hex_digits[byte & 15U];
+    }
+    return hex;
+}
+
+std::string claudeIdentity(const std::string_view account_id) {
+    const auto identity = [account_id](const std::string_view device, const std::string_view account) {
+        std::string prefix;
+        if (!account_id.empty() && account != account_id) return prefix;
+        if (device.size() != 64 || device.find_first_not_of(hex_digits) != std::string_view::npos ||
+            account.size() != 36)
+            return prefix;
+        for (std::size_t i = 0; i < account.size(); ++i) {
+            const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+            if (dash ? account[i] != '-' : hexDigit(account[i]) < 0) return prefix;
+        }
+        if (account[14] < '1' || account[14] > '5' || !std::string_view("89abAB").contains(account[19])) return prefix;
+        json::append(prefix, R"({"device_id":$,"account_uuid":$)", device, account);
+        return prefix;
+    };
+    auto value =
+        identity(io::environmentValue("CLAUDE_CODE_DEVICE_ID"), io::environmentValue("CLAUDE_CODE_ACCOUNT_UUID"));
+    if (!value.empty()) return value;
+    auto directory = io::environmentValue("CLAUDE_CONFIG_DIR");
+    if (directory.empty()) directory = io::environmentValue("HOME");
+    if (directory.empty()) return {};
+    const auto file = readSmallFile(std::filesystem::path(directory) / ".claude.json");
+    if (!file) return {};
+    const auto& contents = *file;
+    if (!contents) return {};
+    return identity(json::stringAt(*contents, {"userID"}).value_or(""),
+                    json::stringAt(*contents, {"oauthAccount", "accountUuid"}).value_or(""));
+}
+
+OAuthOptions oauthOptions(const Provider provider) {
+    OAuthOptions options{.provider = provider};
+    if (provider == Provider::Anthropic) {
+        options.issuer = "https://platform.claude.com/v1";
+        options.client_id = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+        options.callback_port = 53692;
+        options.fallback_callback_port = 0;
+    }
+    if (const auto issuer = io::environmentValue("MICROCODEX_OAUTH_ISSUER"); !issuer.empty()) options.issuer = issuer;
+    return options;
+}
 
 // Begin the remote-friendly login flow. The auth service returns a short
 // code for the user and an opaque ID for this process; no localhost listener
@@ -785,7 +833,8 @@ std::expected<OAuthLogin, std::string> OAuthLogin::start(OAuthOptions requested)
     implementation->options = std::move(options);
     implementation->listener = std::move(bound->socket);
     implementation->callback_port = bound->port;
-    implementation->redirect_uri = concat({"http://localhost:", std::to_string(bound->port), "/auth/callback"});
+    implementation->redirect_uri =
+        concat({"http://localhost:", std::to_string(bound->port), callbackPath(implementation->options.provider)});
     implementation->code_verifier = randomBase64Url(64);
     implementation->state = randomBase64Url(32);
     const std::string challenge = sha256Base64Url(implementation->code_verifier);
@@ -854,7 +903,7 @@ std::optional<std::expected<OAuthCredentials, std::string>> OAuthLogin::handleCa
         cancel();
         return Result(std::unexpected("OAuth login was cancelled"));
     }
-    if (path != "/auth/callback") {
+    if (path != callbackPath(implementation_->options.provider)) {
         sendHttpResponse(connection, http_not_found, "Not Found");
         return std::nullopt;
     }
@@ -885,7 +934,7 @@ std::optional<std::expected<OAuthCredentials, std::string>> OAuthLogin::handleCa
     // terminal callback.
     implementation_->listener = io::File();
     auto credentials = exchangeAuthorizationCode(implementation_->options, implementation_->redirect_uri,
-                                                 implementation_->code_verifier, code->second);
+                                                 implementation_->code_verifier, code->second, implementation_->state);
     if (!credentials) return fail(http_login_failed, std::move(credentials.error()));
     cancel();
     sendHttpResponse(connection, http_ok, "Login complete. You can close this browser window.");
@@ -899,8 +948,8 @@ void OAuthLogin::cancel() {
     implementation_->state.clear();
 }
 
-std::expected<std::optional<OAuthCredentials>, std::string> loadOAuthCredentials() {
-    TRY(path, credentialsPath());
+std::expected<std::optional<OAuthCredentials>, std::string> loadOAuthCredentials(const Provider provider) {
+    TRY(path, credentialsPath(provider));
     TRY(contents, readSmallFile(path));
     if (!contents) return std::nullopt;
 
@@ -911,7 +960,7 @@ std::expected<std::optional<OAuthCredentials>, std::string> loadOAuthCredentials
     const std::optional<std::string_view>& token_set = *tokens;
     if (!token_set) return std::unexpected("OAuth credentials file has no token set");
 
-    std::optional<OAuthCredentials> credentials = readTokens(*token_set);
+    std::optional<OAuthCredentials> credentials = readTokens(*token_set, provider);
     if (!credentials) return std::unexpected("OAuth credentials file has an incomplete token set");
     auto account = optionalStringOrNull(*token_set, "account_id");
     if (!account) return std::unexpected("Could not parse OAuth credentials account ID: " + account.error());
@@ -921,8 +970,14 @@ std::expected<std::optional<OAuthCredentials>, std::string> loadOAuthCredentials
 }
 
 std::expected<void, std::string> saveOAuthCredentials(const OAuthCredentials& credentials) {
-    TRY(path, credentialsPath());
+    TRY(path, credentialsPath(credentials.provider));
     TRY_VOID(validateCredentials(credentials));
+    if (credentials.provider == Provider::Anthropic) {
+        return writeFileAtomically(
+            path,
+            json::object(R"({"tokens":{"access_token":$,"refresh_token":$,"account_id":$},"last_refresh":$})",
+                         credentials.access_token, credentials.refresh_token, credentials.account_id, utcTimestamp()));
+    }
 
     // Preserve Codex's auth.json shape rather than inventing a second
     // credential format. account_id is nullable in the upstream schema.
@@ -944,26 +999,25 @@ std::expected<void, std::string> saveOAuthCredentials(const OAuthCredentials& cr
     return writeFileAtomically(path, contents);
 }
 
-std::expected<void, std::string> renewAccessToken(CodexApiConfig& config) {
-    TRY(path, credentialsPath());
-    // The lock file Codex uses for the same purpose. It is never deleted.
-    const io::File lock(path.string().replace(path.native().size() - 4, 4, "lock"), O_RDWR | O_CREAT, 0600);
-    if (!lock || ::flock(lock.get(), LOCK_EX) != 0) return std::unexpected(io::systemError("Could not lock auth.json"));
+std::expected<void, std::string> renewAccessToken(AgentConfig& config) {
+    TRY(path, credentialsPath(config.provider));
+    auto lock_path = path;
+    lock_path.replace_extension("lock");
+    const io::File lock(lock_path.native(), O_RDWR | O_CREAT, 0600);
+    if (!lock || ::flock(lock.get(), LOCK_EX) != 0)
+        return std::unexpected(io::systemError("Could not lock credentials"));
 
     // Edit the file's text, so that everything else in it stays as it is.
-    std::string contents = io::readAll(path.string()).value_or("");
-    // Never send this conversation to an account the user switched to.
+    TRY(file, readSmallFile(path));
+    if (!file) return std::unexpected("Logged out during refresh");
+    auto& contents = *file;
     const auto saved = [&contents](const std::string_view key) {
         return json::stringAt(contents, {"tokens", key}).value_or("");
     };
-    if (saved("account_id") != config.account_id) return std::unexpected("auth.json has another account");
+    if (saved("account_id") != config.account_id) return std::unexpected("Saved credentials have another account");
     if (saved("access_token") == config.access_token) {
-        OAuthOptions options;
-        // For the test suite, like MICROCODEX_API_ENDPOINT.
-        if (const auto issuer = io::environmentValue("MICROCODEX_OAUTH_ISSUER"); !issuer.empty()) {
-            options.issuer = issuer;
-        }
-        // Not interruptible: OpenAI may already have replaced the refresh
+        const auto options = oauthOptions(config.provider);
+        // Not interruptible: the issuer may already have replaced the refresh
         // token, and a lost answer would end the login.
         TRY(response,
             send(options, {.path = "/oauth/token",
@@ -983,24 +1037,28 @@ std::expected<void, std::string> renewAccessToken(CodexApiConfig& config) {
             replace(json::valueAt(contents, {"tokens", key}), json::valueAt(response.body, {key}).value_or(""));
         }
         replace(json::valueAt(contents, {"last_refresh"}), concat({"\"", utcTimestamp(), "\""}));
-        if (saved("access_token") == config.access_token) return std::unexpected("OpenAI sent no new access token");
+        const auto token = saved("access_token");
+        if (token.empty() || containsNewline(token) || token == config.access_token)
+            return std::unexpected("No valid new access token");
         TRY_VOID(writeFileAtomically(path, contents));
     }
-    config.access_token = saved("access_token");
+    auto token = saved("access_token");
+    if (token.empty() || containsNewline(token)) return std::unexpected("Invalid renewed access token");
+    config.access_token = std::move(token);
     return {};
 }
 
 // unlink() removes only a file or symlink; unlike filesystem::remove it will
 // never delete an empty directory accidentally passed as the auth path.
-std::expected<bool, std::string> logoutOAuth() {
-    TRY(path, credentialsPath());
+std::expected<bool, std::string> logoutOAuth(const Provider provider) {
+    TRY(path, credentialsPath(provider));
     if (::unlink(path.c_str()) == 0) return true;
     if (errno == ENOENT) return false;
     return std::unexpected(io::systemError("Could not delete OAuth credentials"));
 }
 
 // These are the only OAuth values consumed by api.cpp request headers.
-void applyOAuthCredentials(CodexApiConfig& config, const OAuthCredentials& credentials) {
+void applyOAuthCredentials(AgentConfig& config, const OAuthCredentials& credentials) {
     config.access_token = credentials.access_token;
     config.account_id = credentials.account_id;
 }

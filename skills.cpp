@@ -15,6 +15,7 @@
 
 #include "concat.h"
 #include "io.h"
+#include "model-catalog.h"
 #include "size-policy.h"
 
 MICROCODEX_SIZE_BEGIN
@@ -145,19 +146,17 @@ std::optional<SkillMetadata> readSkillMetadata(const std::filesystem::path& path
 
 }  // namespace
 
-std::filesystem::path codexHomeDirectory() {
-    if (const std::string_view codex_home = io::environmentValue("CODEX_HOME"); !codex_home.empty()) return codex_home;
+std::filesystem::path providerHome(const Provider provider) {
+    const auto& paths = defaults(provider);
+    if (const auto configured = io::environmentValue(paths.home_variable); !configured.empty()) return configured;
     const std::string_view home = io::environmentValue("HOME");
-    return home.empty() ? std::filesystem::path{} : std::filesystem::path(home) / ".codex";
+    return home.empty() ? std::filesystem::path{} : std::filesystem::path(home) / paths.home_folder;
 }
 
-std::filesystem::path codexSkillsDirectory() {
-    const std::filesystem::path home = codexHomeDirectory();
-    return home.empty() ? home : home / "skills";
-}
-
-std::vector<SkillMetadata> discoverCodexSkills() {
-    const std::filesystem::path root = codexSkillsDirectory();
+std::vector<SkillMetadata> discoverSkills(const Provider provider) {
+    const auto home = providerHome(provider);
+    if (home.empty()) return {};
+    const auto root = home / "skills";
     std::error_code error;
     if (root.empty() || !std::filesystem::is_directory(root, error) || error) return {};
 
@@ -192,8 +191,8 @@ std::vector<SkillMetadata> discoverCodexSkills() {
     return skills;
 }
 
-std::string availableSkillsInstructions() {
-    const std::vector<SkillMetadata> skills = discoverCodexSkills();
+std::string availableSkillsInstructions(const Provider provider) {
+    const std::vector<SkillMetadata> skills = discoverSkills(provider);
     if (skills.empty()) return {};
 
     std::string catalog =
@@ -210,45 +209,49 @@ std::string availableSkillsInstructions() {
 
 namespace {
 
+// Cut before a UTF-8 continuation byte so no character is split.
+bool truncateInstructions(std::string& text) {
+    if (text.size() <= maximum_instructions_bytes) return false;
+    std::size_t end = maximum_instructions_bytes;
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) --end;
+    text.resize(end);
+    return true;
+}
+
 // Adds the instructions in `directory` to `all`, after `heading` and the
 // directory's name when there is a heading.
-void addInstructions(std::string& all, const std::string& directory, const std::string_view heading) {
-    for (const char* name : {"AGENTS.override.md", "AGENTS.md"}) {
+void addInstructions(std::string& all, const std::string& directory, const std::string_view heading,
+                     const Provider provider) {
+    const auto& paths = defaults(provider);
+    for (const auto name : {paths.instruction_override, paths.instruction_file}) {
+        if (name.empty()) continue;
         const std::string path = concat({directory, "/", name});
         std::error_code error;
         if (!std::filesystem::is_regular_file(path, error)) continue;
 
         std::optional<std::string> read = io::readAt(path, 0, maximum_instructions_bytes + 1);
         if (!read) continue;
-        std::string text = std::move(*read);
-
-        const bool cut = text.size() > maximum_instructions_bytes;
-        if (cut) {
-            // Cut before a UTF-8 continuation byte so no character is split.
-            std::size_t end = maximum_instructions_bytes;
-            while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) --end;
-            text.resize(end);
-        }
-        std::string loaded(trim(text));
+        const bool cut = truncateInstructions(*read);
+        const auto loaded = trim(*read);
         if (loaded.empty()) continue;
+        if (!heading.empty()) all += concat({all.empty() ? "" : "\n\n", heading, directory, ":\n\n"});
+        all += loaded;
         if (cut) {
             // Tell the model what is missing and where to read the rest.
             const auto size = std::filesystem::file_size(path, error);
-            loaded += concat({"\n<truncated>Only the first ", std::to_string(text.size()), " of ",
-                              error ? "more" : std::to_string(size), " bytes of ", path, " were loaded.</truncated>"});
+            all += concat({"\n<truncated>Only the first ", std::to_string(read->size()), " of ",
+                           error ? "more" : std::to_string(size), " bytes of ", path, " were loaded.</truncated>"});
         }
-        if (!heading.empty()) all += concat({all.empty() ? "" : "\n\n", heading, directory, ":\n\n"});
-        all += loaded;
         return;
     }
 }
 
 }  // namespace
 
-std::string loadInstructions() {
+std::string loadInstructions(const Provider provider) {
     std::string all;
-    const std::string home = codexHomeDirectory().string();
-    if (!home.empty()) addInstructions(all, home, {});
+    const auto home = providerHome(provider).string();
+    if (!home.empty()) addInstructions(all, home, {}, provider);
 
     std::error_code error;
     const std::string working_directory = std::filesystem::current_path(error).string();
@@ -264,7 +267,7 @@ std::string loadInstructions() {
     // From the root of the repository down to the working directory.
     for (;; end = working_directory.find('/', end + 1)) {
         const std::string directory = working_directory.substr(0, end);
-        if (directory != home) addInstructions(all, directory, "Instructions for ");
+        if (directory != home) addInstructions(all, directory, "Instructions for ", provider);
         if (end >= working_directory.size()) return all;
     }
 }

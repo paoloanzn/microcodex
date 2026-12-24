@@ -10,17 +10,18 @@ variables are covered in [CI and releases](../development/ci-and-releases.md#ins
 ```text
 $ microcodex --help
 Usage:
-  microcodex login [--device-auth]
-  microcodex logout
-  microcodex list
-  microcodex show ID
-  microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
-  microcodex [--model MODEL] [--effort EFFORT]
-  microcodex [--model MODEL] [--effort EFFORT] PROMPT
+  microcodex login [openai|anthropic|--device-auth]
+  microcodex logout [openai|anthropic]
+  microcodex [--provider openai|anthropic] list
+  microcodex [--provider openai|anthropic] show ID
+  microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
+  microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] --continue [PROMPT]
+  microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] serve [resume ID]
+  microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT]
+  microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] PROMPT
 
-Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
+OpenAI effort: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
+Anthropic effort: low, medium, high, xhigh, max (varies by model)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
 ```
 
@@ -32,7 +33,7 @@ printed to stderr.
 ### Prompt and interactive session
 
 ```shell
-microcodex [--model MODEL] [--effort EFFORT] [PROMPT]
+microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] [PROMPT]
 ```
 
 With `PROMPT`, MicroCodex runs one turn, prints the answer to stdout and
@@ -52,10 +53,30 @@ The options must come before the prompt:
 
 | Option | Default | Notes |
 |---|---|---|
-| `--model MODEL` | `gpt-6.3-astra` | Any model the account can use. A value that starts with `--` is rejected. |
+| `--provider openai\|anthropic` | `openai` | Selects the home for credentials, instructions, skills, hooks and history. Inherited by sub-agents. Use `--provider anthropic` for Claude history, including `serve resume ID`. |
+| `--model MODEL` | `gpt-6.3-astra` or the newest enabled Opus | Does not select a provider. `/model` shows only the current provider's catalog. |
 | `--effort EFFORT` | `medium` | One of the values below. Overrides `MICROCODEX_EFFORT`. |
 
-The effort is sent as the request's `reasoning.effort`. In an interactive
+At startup MicroCodex requests the Claude Code selector once for an Anthropic
+session, retrying once after a successful login renewal on HTTP 401. It keeps
+the enabled models in picker order. Unless `--model` or a saved conversation
+sets the model, it chooses the highest Opus version, or the first enabled
+model if there is no Opus. If the lookup fails, it warns and uses a built-in
+catalog starting with `claude-opus-5-6`.
+
+For Anthropic, `/effort` lists only the model's supported levels from `low`,
+`medium`, `high`, `xhigh` and `max`. `--effort`, `MICROCODEX_EFFORT` and
+`/effort LEVEL` reject unsupported levels, including OpenAI-only values.
+The selected level is sent as `output_config.effort` with adaptive thinking.
+
+When `/model` or `/resume` changes models, MicroCodex keeps the current level
+if possible. Otherwise it selects the closest lower supported level, or the
+lowest available if there is no lower one. Switching back keeps the adjusted
+level. On a model without adjustable effort, `/effort` explains why there is
+no picker and requests omit thinking and effort. Switching from such a model
+starts again at `medium`, adjusted to the new model's supported levels.
+
+OpenAI sends the effort as the request's `reasoning.effort`. In an interactive
 session, `/effort` changes it for the following turns. Two values are renamed
 on the way:
 
@@ -70,19 +91,20 @@ and does not start sub-agents by itself. Sub-agents work at every effort, but
 only when the user asks for them (see the
 [`agent` tool](built-in-tools.md#agent)).
 
-An empty or unknown value is an error, reported before any network request:
+An empty or unknown value is an error, reported before discovery. Levels that
+only some Anthropic models support are checked after discovery, before sampling:
 
 ```text
 $ microcodex --effort bogus hi
 --effort: unsupported reasoning effort 'bogus' (expected one of: none, minimal, low, medium, high, xhigh, max, ultra, persistent)
 ```
 
-The usage text follows the error.
+For a `--effort` error detected before discovery, MicroCodex also prints the usage text.
 
 ### `resume`
 
 ```shell
-microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
+microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
 ```
 
 Continues a saved conversation. `ID` is the conversation ID printed by
@@ -100,17 +122,17 @@ new turn is saved. See
 ### `--continue`
 
 ```shell
-microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
+microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] --continue [PROMPT]
 ```
 
-Like `resume`, for the conversation last used in the current directory.
-Conversations without a message and those of sub-agents are passed over. When
+Like `resume`, for the selected provider's last conversation in the current
+directory. Conversations without a message and those of sub-agents are passed over. When
 none is left, it prints `There is no conversation to continue in this directory`.
 
 ### `serve`
 
 ```shell
-microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
+microcodex [--provider openai|anthropic] [--model MODEL] [--effort EFFORT] serve [resume ID]
 ```
 
 Serves an interactive session to another program, for example a graphical
@@ -151,7 +173,7 @@ Every event has its name under `event`. Empty fields are left out.
 |---|---|---|
 | `commands` | `commands`: `name`, `description`, `arguments`, `during_turn` | The slash commands, for a menu. Printed once, at the start. |
 | `conversation` | `id` | A conversation was opened: at the start, and after `/new`, `/resume`, `/rewind` and `/fork`. Clear the transcript; its history follows. |
-| `status` | `busy`, `model`, `effort`, `context_percent`, `background_commands` | What the terminal UI's footer shows. Printed when a value changes. `busy` is true while a turn, `/compact` or the search for conversations runs. |
+| `status` | `busy`, `model`, `effort`, `context_percent`, `background_commands` | What the terminal UI's footer shows. `effort` is an empty string when the model has no adjustable effort. Printed when a value changes. `busy` is true while a turn, `/compact` or the search for conversations runs. |
 | `user_message` | `turn`, `text` | A message was sent, or the running turn read a steering message. |
 | `turn_started` | `turn` | |
 | `text_delta` | `turn`, `text` | The next piece of the answer. |
@@ -180,7 +202,11 @@ status 0.
 
 ### `list`
 
-Prints one line per saved conversation, newest first, with four
+```shell
+microcodex [--provider openai|anthropic] list
+```
+
+Prints one line per conversation in the selected home, newest first, with four
 tab-separated fields: ID, creation time (UTC), the model it started with and
 working directory.
 It needs no login. Files whose first line cannot be read are skipped.
@@ -193,11 +219,12 @@ f96644a6-fb86-416f-8799-c8effe96549e	2026-11-19T13:35:23Z	test-model	/home/user/
 ### `show`
 
 ```shell
-microcodex show ID
+microcodex [--provider openai|anthropic] show ID
 ```
 
-Prints every saved turn of a conversation, including turns that compaction
-removed from the model's context. Each item becomes one line:
+Prints every saved turn of the specified conversation in the selected home,
+including turns that compaction removed from the model's context. Each item
+becomes one line:
 
 ```text
 $ microcodex show 2f1c…
@@ -212,10 +239,18 @@ prints `Conversation 'ID' was not found`.
 ### `login`
 
 ```shell
-microcodex login [--device-auth]
+microcodex login [openai|anthropic|--device-auth]
 ```
 
-Signs in with a ChatGPT account through OAuth and saves the tokens to
+`login anthropic` uses a browser and PKCE on `localhost:53692/callback`
+(or another free loopback port) and saves tokens in `anthropic.json`.
+Refreshes on 401 use `anthropic.lock`. Optional installation identity is read
+in memory from `CLAUDE_CODE_DEVICE_ID` and `CLAUDE_CODE_ACCOUNT_UUID`, or
+`.claude.json` in `CLAUDE_CONFIG_DIR` or the home directory. If available, it
+is sent in the request's `metadata.user_id`. Only point endpoint overrides at
+trusted servers: they receive the selected provider's credentials.
+
+`login` and `login openai` sign in with a ChatGPT account and save the tokens to
 `auth.json`.
 
 - **Browser login** (the default) prints an authorization URL and waits up to
@@ -226,35 +261,37 @@ Signs in with a ChatGPT account through OAuth and saves the tokens to
   enter there. It needs no local port, so it works over SSH. It polls for up
   to 15 minutes.
 
-The access token expires after some days. When the server refuses it with
-HTTP 401, MicroCodex gets a new one with the saved refresh token, updates
-`auth.json` and repeats the request. Processes that share `auth.json`, sub-agents
-and the Codex CLI included, take turns through `auth.lock`, so only the first
-one renews the login and the others use its token. If the login cannot be renewed, the
-error says why; run `microcodex login` again:
+For either provider, an HTTP 401 triggers one renewal using the saved refresh
+token. MicroCodex updates the provider's credential file and repeats the request.
+Processes sharing those credentials, including sub-agents, take turns through
+`auth.lock` (OpenAI) or `anthropic.lock` (Anthropic), so only the first one
+renews the login. If renewal fails, run `microcodex login` or
+`microcodex login anthropic` again. Example error:
 
 ```text
-Agent failed: Codex API returned HTTP 401: token expired. Could not renew the login: OAuth token endpoint returned HTTP 400: Log in again
+Agent failed: API returned HTTP 401: token expired. Could not renew the login: OAuth token endpoint returned HTTP 400: Log in again
 ```
 
 ### `logout`
 
-Deletes `auth.json`. It prints `Logged out.`, or `Already logged out.` when
-there was no file.
+`microcodex logout` and `microcodex logout openai` delete `auth.json`.
+`microcodex logout anthropic` deletes only `anthropic.json`. Both print
+`Logged out.`, or `Already logged out.` when there was no file.
 
 ## Environment variables
 
 | Variable | Default | Effect |
 |---|---|---|
-| `CODEX_HOME` | `~/.codex` | Directory for `auth.json`, `AGENTS.md`, `conversations/` and `skills/`. |
-| `HOME` | | Used for `~/.codex` when `CODEX_HOME` is unset. If neither is set, every command that needs `auth.json` fails with `Cannot find OAuth credentials path: HOME is not set`. |
+| `CODEX_HOME` | `~/.codex` | OpenAI home: `auth.json`, `AGENTS.md`, `conversations/`, `skills/` and hooks. |
+| `CLAUDE_CONFIG_DIR` | `~/.claude` | Anthropic home: `anthropic.json`, `CLAUDE.md`, `conversations/`, `skills/` and hooks. |
+| `HOME` | | Used to find the default directory when the selected provider's override is unset. |
 | `MICROCODEX_EFFORT` | `medium` | Reasoning effort when `--effort` is absent. Same values as `--effort`. It is checked after the credentials are loaded, and an error starts with `MICROCODEX_EFFORT:` and has no usage text. |
 | `MICROCODEX_TOOL_EXECUTION_TIMEOUT_SECONDS` | `120` | Time limit for each call of a tool that has no limit of its own (see [timeouts](../concepts/tools.md#timeouts)); of the built-in tools, only `agent` has one. `0` disables it. The maximum is 31536000 (one year). |
 | `MICROCODEX_COMPACT_AT_TOKENS` | from the model catalog | Context size that triggers compaction. `0` disables automatic compaction. It also applies after `/model`. |
 | `MICROCODEX_RETAINED_CONTEXT_TOKENS` | `20480` | Token budget for the recent turns kept word for word by compaction. |
 | `MICROCODEX_WORKSPACE_SNAPSHOTS` | on | `0` turns off the [workspace snapshot](#workspace-snapshots) taken before each turn. Any other value leaves them on. |
-| `MICROCODEX_API_ENDPOINT` | `https://chatgpt.com/backend-api/codex/responses` | Responses endpoint. The model catalog is read from the same base URL, with `/responses` replaced by `/models?client_version=0.177.0`. The backend lists only the models that version supports, which includes gpt-6.3-astra and the GPT-6.2 models; any other model prints `Warning: Models API did not return metadata for 'MODEL'. Using built-in context limits.` |
-| `MICROCODEX_OAUTH_ISSUER` | `https://auth.openai.com` | Server that renews the login. Like `MICROCODEX_API_ENDPOINT`, it exists for the test suite. `login` does not use it. |
+| `MICROCODEX_API_ENDPOINT` | `https://chatgpt.com/backend-api/codex/responses` or `https://api.anthropic.com/v1/messages?beta=true` | Complete endpoint override. OpenAI also fetches the catalog by replacing `/responses` with `/models?client_version=0.177.0`. Anthropic replaces `/v1/messages` with `/api/model_selector/cc`. Both drop the sampling URL's query string. |
+| `MICROCODEX_OAUTH_ISSUER` | `https://auth.openai.com` or `https://platform.claude.com/v1` | Issuer for browser grant exchange and token renewal. Anthropic browser authorization always starts at `claude.ai`. |
 | `https_proxy`, `HTTPS_PROXY`, `http_proxy`, `no_proxy`, `NO_PROXY` | unset | An `http://` proxy for HTTPS requests (through a `CONNECT` tunnel) and for plain HTTP requests, and the comma-separated hosts, with their subdomains, that bypass it (`*` for all). The lowercase name wins. Proxies over HTTPS and proxy credentials in the URL are not supported. |
 | `SSL_CERT_FILE` | the system CA bundle | PEM file of the certificate authorities trusted for HTTPS. When set, only this file is used, and a file that cannot be read or holds no certificates is an error that names it. Without it, the first bundle with certificates among `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`, `/etc/ssl/cert.pem` and `/etc/pki/tls/cacert.pem` is used. |
 | `MICROCODEX_SUB_AGENT` | unset | Set to `1` by the `agent` tool for the sub-agents it starts. When it is set to anything but `0`, the `agent` tool is left out, so sub-agents never nest, and a run with `PROMPT` ends its stderr with `[conversation ID]`. Not meant to be set by hand. |
@@ -276,15 +313,30 @@ server you do not trust while you are logged in.
 
 ## Files
 
-All paths are relative to `CODEX_HOME`. MicroCodex uses the same layout as
-the Codex CLI, so the two share credentials, global instructions and skills.
+Paths are relative to the selected provider's home. OpenAI uses `CODEX_HOME`
+(default `~/.codex`) and shares credentials with the Codex CLI. Anthropic uses
+`CLAUDE_CONFIG_DIR` (default `~/.claude`), with a separate MicroCodex login;
+it does not modify Claude Code's credentials. `list`, `show ID`, `resume ID`
+and `--continue` use only that home. They default to OpenAI, even when the
+ID exists only in Claude history. To access it, run
+`microcodex --provider anthropic list` or `microcodex --provider anthropic resume ID`.
+
+[Instruction files](../concepts/turn-lifecycle.md#instruction-files) follow the
+same rules in the home and each project directory. Neither provider reads the
+other's files. Up to 32 KiB of each file is sent with every request; a longer
+file ends with a `<truncated>` note to the model.
 
 | Path | Contents |
 |---|---|
 | `auth.json` | OAuth tokens, written atomically with mode `0600`: `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token","access_token","refresh_token","account_id"},"last_refresh"}`. |
-| `auth.lock` | Empty. Locked while the login is renewed. The Codex CLI uses the same file. |
-| `AGENTS.md` | Instructions for every project, read at startup and sent in the first message of every request, before those of [the project](../concepts/turn-lifecycle.md#agentsmd-files). At most 32 KiB is used; a longer file ends with a `<truncated>` note to the model. |
-| `AGENTS.override.md` | Used instead of `AGENTS.md` when it exists and is not blank. |
+| `auth.lock` | Empty. Locked while the OpenAI login is renewed. The Codex CLI uses the same file. |
+| `anthropic.json` | Anthropic access token, refresh token, optional account ID and refresh time. Written atomically with mode `0600`. |
+| `anthropic.lock` | Empty. Locked while the Anthropic login is renewed. |
+| `CLAUDE.md` | Anthropic instructions for every project. No fallback. |
+| `AGENTS.md` | OpenAI instructions for every project. |
+| `AGENTS.override.md` | OpenAI uses this instead of `AGENTS.md` when readable and nonblank. |
+| `hooks.json` | [Command hooks](#command-hooks) for every project. |
+| `microcodex-hook-trust` | Hook approvals and disabled commands for this provider. |
 | `conversations/` | One `<id>.jsonl` file per conversation, and `<id>.jsonl.turn` while [a turn runs](conversation-files.md#the-running-turn). The directory has mode `0700` and each file `0600`. Format: [conversation files](conversation-files.md). |
 | `skills/` | Skills, read at startup. Every `SKILL.md` up to 6 directory levels deep whose YAML front matter has a `name` (at most 128 characters) and a `description` (at most 1024) is listed in the model's instructions with its absolute path. Files over 1 MiB are skipped. |
 
@@ -331,7 +383,7 @@ command, so `/st` followed by Enter runs `/status`.
 |---|---|---|
 | `/model` | refused | Open a picker of the models in the model catalog, with the current one selected. |
 | `/model NAME` | refused | Use `NAME` for the following turns, with its context limits. The change is saved, so `resume` continues with it. |
-| `/effort` | refused | Open a picker of the effort values, with the current one selected. |
+| `/effort` | refused | Show the current model's supported levels with the active level selected, or a notice if effort is not adjustable. |
 | `/effort LEVEL` | refused | Set the effort for the following turns. `LEVEL` is one of the [effort values](#prompt-and-interactive-session). |
 | `/compact` | refused | Summarize all completed turns now, even when automatic compaction is off. The saved transcript is unchanged. |
 | `/rewind` | refused | Open a picker of recent user messages, with the newest one selected. |
@@ -364,8 +416,8 @@ or given unexpected arguments shows an error:
 ✗ /model: unsupported model 'turbo' (expected one of: gpt-6.3-astra, gpt-6.2-sol, gpt-6.2-astra)
 ```
 
-`/model` lists the models the model catalog returned at startup. When the
-catalog could not be read, it shows
+`/model` lists the models loaded at startup. If discovery failed, Anthropic
+uses its built-in list. For OpenAI, the command instead shows
 `✗ /model: the model list is not available, because the models catalog could not be read at startup`.
 When the conversation is already larger than the new model's compaction
 threshold, the notice says so, and the context is
@@ -478,11 +530,13 @@ holds them.
 
 ## Command hooks
 
-MicroCodex reads `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`),
-then each `.codex/hooks.json` from the nearest Git root down to the working
+MicroCodex reads `hooks.json` in the selected provider's home, then each
+`.codex/hooks.json` (OpenAI) or `.claude/hooks.json` (Anthropic) from the nearest Git root down to the working
 directory. Outside Git it checks just the working directory after the home
-file. This release covers five Codex command events. TOML, plugins, managed
-hooks, MCP handlers and other events are outside this subset.
+file. Both providers use the same MicroCodex `hooks.json` format. Approvals
+are stored in the selected home, not shared across providers. Claude Code's
+`settings.json` and `settings.local.json`, TOML, plugins, managed hooks, MCP
+handlers and other events are outside this subset.
 
 For example, to require a second look at shell commands that use sudo, put
 this in `.codex/hooks.json` in the project. This example uses `jq`.
@@ -514,7 +568,7 @@ and `serve` use the same saved decisions.
 prompts, tool inputs and outputs, and can change files. The Bash tool's
 denylist does not sandbox hooks. A home hook can run in any project, so use
 absolute paths to trusted scripts. Decisions live in
-`$CODEX_HOME/microcodex-hook-trust`, separately from Codex approvals. They
+`microcodex-hook-trust` in the provider's home, separately from Codex approvals. They
 cover the source path, position, event, matcher and command declaration.
 Editing a referenced script leaves the declaration unchanged.
 

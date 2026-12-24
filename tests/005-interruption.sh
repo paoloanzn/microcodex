@@ -100,7 +100,7 @@ STDOUT
 
 [tool agent] {"task":"Run a long command"}
 [tool agent failed] Error: Tool execution interrupted
-Agent failed: Codex turn was interrupted
+Agent failed: Turn was interrupted
 STDERR
 
 steer_home=$TEST_WORKDIR/steer-home

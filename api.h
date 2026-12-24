@@ -27,29 +27,25 @@
 
 namespace microcodex {
 
-// The user-facing reasoning effort values, in the order they are listed.
-std::span<const std::string_view> reasoningEffortValues() noexcept;
-// The same values, separated by ", ".
-std::string reasoningEffortList();
+std::string makeUuid();
 
-// Checks a user-facing effort value. `source` names where the value came from
-// ("--effort", "MICROCODEX_EFFORT" or "/effort") in the error message.
-std::expected<void, std::string> validateReasoningEffort(std::string_view effort, std::string_view source);
-
-struct CodexApiConfig {
+struct AgentConfig {
+    Provider provider = Provider::OpenAI;
     std::string access_token;
     std::string account_id;
     std::string model;
-    std::string instructions;
-    // The text of the AGENTS.md files. When set, every sampling request starts its
-    // input with it as a user message. It is never added to the history or
-    // saved, so a resumed conversation always uses the current files.
+    // The fixed system instructions stay in the executable. Only the skill
+    // catalog and session mode need to be retained per agent.
+    std::string skills;
+    bool interactive = false;
+    // Text from the instruction files. Agent wraps its private copy as the
+    // first user message for every request. It is never added to the history
+    // or saved, so a resumed conversation always uses the current files.
     std::string user_instructions;
-    // User-facing thinking effort, one of reasoningEffortValues(). It is
-    // sent as "reasoning": {"effort": ...}, except that "persistent" is sent
-    // as "disabled" and "ultra" as "max".
+    // Empty only when the model has no adjustable effort.
     std::string reasoning_effort = "medium";
-    std::string endpoint = "https://chatgpt.com/backend-api/codex/responses";
+    [[nodiscard]] EffortLevels effortLevels() const { return supportedEfforts(provider, model, models); }
+    std::string endpoint{defaults(provider).endpoint};
     long idle_timeout_seconds = 300;
     std::size_t maximum_tool_rounds = 128;
     std::size_t maximum_parallel_tool_calls = 32;
@@ -62,15 +58,16 @@ struct CodexApiConfig {
     // Applies only to tools whose ToolBase::timeout() returns nothing.
     std::size_t tool_execution_timeout_seconds = 120;
     // Offline fallback matching Codex's 272K unknown-model descriptor. The
-    // real values are queried from /models before an online run. Keeping an
-    // explicit fallback lets CodexApi initialize and load saved conversation
+    // provider catalog supplies limits for known models before an online run. Keeping an
+    // explicit fallback lets Agent initialize and load saved conversation
     // history without network access, even though it cannot sample a model.
-    CompactionConfig compaction{
+    static constexpr CompactionConfig fallback_compaction{
         .context_limit_tokens = 258'400,
         .compact_at_tokens = 244'800,
         .retained_context_tokens = std::size_t{20} * 1024,
     };
-    // The /models catalog read at startup. setModel() accepts only these
+    CompactionConfig compaction = fallback_compaction;
+    // The provider catalog loaded at startup. setModel() accepts only these
     // models and takes their context limits from it. Empty when the catalog
     // could not be read, which makes setModel() refuse every model.
     std::vector<ModelContextLimits> models;
@@ -88,10 +85,11 @@ struct CodexApiConfig {
     std::vector<std::shared_ptr<const ToolBase>> tools;
 };
 
-// Settings and context usage reported by CodexApi::status().
-struct CodexApiStatus {
+// Settings and context usage reported by Agent::status().
+struct AgentStatus {
     std::string model;
     std::string reasoning_effort;
+    EffortLevels effort_levels;
     std::size_t saved_turns = 0;
     // The larger of the last reported input token count and the byte-based
     // estimate, the same size compaction compares against its threshold.
@@ -106,10 +104,10 @@ struct CodexApiStatus {
     std::vector<std::string> models;
 };
 
-struct CodexApiResponse {
+struct AgentResponse {
     std::string text;
     // All tool calls executed across the sampling rounds of this turn.
-    std::vector<CodexToolCall> tool_calls;
+    std::vector<ToolCall> tool_calls;
     std::size_t input_tokens = 0;
     // The input that was not in the server's prompt cache, and the output.
     std::size_t new_tokens = 0;
@@ -123,24 +121,24 @@ struct TurnRecord {
     std::size_t new_tokens = 0;
 };
 
-// A synchronous, stateful Codex conversation. sendUserMessage() owns the
+// A synchronous, stateful conversation. sendUserMessage() owns the
 // complete model/tool loop and returns only when the turn completes, fails,
 // or is interrupted. A future UI should call it on one worker thread.
-class CodexApi {
+class Agent {
 public:
-    explicit CodexApi(CodexApiConfig config);
+    explicit Agent(AgentConfig config);
 
-    // The emitter must outlive this CodexApi. It is output-only: commands
+    // The emitter must outlive this Agent. It is output-only: commands
     // and cancellation always travel through explicit methods below.
-    CodexApi(CodexApiConfig config, CodexEventEmitter& events);
+    Agent(AgentConfig config, AgentEventEmitter& events);
 
-    ~CodexApi() = default;
-    CodexApi(const CodexApi&) = delete;
-    CodexApi& operator=(const CodexApi&) = delete;
-    CodexApi(CodexApi&&) = delete;
-    CodexApi& operator=(CodexApi&&) = delete;
+    ~Agent() = default;
+    Agent(const Agent&) = delete;
+    Agent& operator=(const Agent&) = delete;
+    Agent(Agent&&) = delete;
+    Agent& operator=(Agent&&) = delete;
 
-    std::expected<CodexApiResponse, std::string> sendUserMessage(std::string_view message);
+    std::expected<AgentResponse, std::string> sendUserMessage(std::string_view message);
 
     // Creates or resumes durable conversation state. sendUserMessage() also
     // calls this lazily, while interactive clients call it before rendering.
@@ -192,7 +190,7 @@ public:
 
     // These are rejected while a turn is running, because the worker thread
     // reads the configuration and the context during a turn.
-    std::expected<CodexApiStatus, std::string> status() const;
+    std::expected<AgentStatus, std::string> status() const;
     std::expected<void, std::string> setReasoningEffort(std::string effort);
     // Switches the following turns to a catalog model and applies its context
     // limits. The change is saved in the conversation file, so a resumed
@@ -200,7 +198,7 @@ public:
     std::expected<void, std::string> setModel(std::string_view model);
 
     // Prevents future turns and interrupts one that is currently active.
-    // CodexApi owns no worker thread, so the caller remains responsible for
+    // Agent owns no worker thread, so the caller remains responsible for
     // joining the thread that called sendUserMessage().
     void shutdown() noexcept;
 
@@ -215,14 +213,15 @@ public:
 
     // The model and reasoning effort of the next request. Unlike status(),
     // these can be read during a turn, for example by a tool.
+    [[nodiscard]] Provider provider() const { return config_.provider; }
     [[nodiscard]] std::string model() const;
     [[nodiscard]] std::string reasoningEffort() const;
 
 private:
-    static constexpr std::string_view interrupted_message = "Codex turn was interrupted";
+    static constexpr std::string_view interrupted_message = "Turn was interrupted";
 
     struct ModelResponse {
-        CodexApiResponse response;
+        AgentResponse response;
         std::vector<std::string> output_items;
         std::string turn_state;
     };
@@ -232,11 +231,12 @@ private:
     std::expected<void, std::string> openConversation(const std::filesystem::path& path, bool keep_model);
     // Applies a catalog model and its context limits. Returns false when the catalog lacks it.
     bool useModel(std::string_view model);
-    std::expected<CodexApiResponse, std::string> requestWithToolExecution(std::stop_token stop_token,
-                                                                          std::string_view turn_id,
-                                                                          std::size_t& turn_start,
-                                                                          std::string_view snapshot);
-    std::expected<CodexApiResponse, std::string> request(std::stop_token stop_token, std::string_view turn_id);
+    std::expected<AgentResponse, std::string> requestWithToolExecution(std::stop_token stop_token,
+                                                                       std::string_view turn_id,
+                                                                       std::size_t& turn_start,
+                                                                       std::string_view snapshot);
+    std::expected<AgentResponse, std::string> request(std::stop_token stop_token, std::string_view turn_id);
+    [[nodiscard]] std::vector<std::string> requestHeaders(bool emit_events) const;
     // `received` is what the model sent, also when the request fails after part of it.
     std::expected<void, std::string> performRequest(const std::string& request_body, std::stop_token stop_token,
                                                     std::string_view turn_id, bool emit_events,
@@ -257,13 +257,11 @@ private:
     HookTurn hookTurn(std::string_view id, const std::stop_token& token) const;
     // Adds a queued steering message to the turn unless a hook blocks it.
     void readSteer(const HookTurn& turn);
-    void emitEvent(CodexEventType type, std::string_view turn_id, std::string_view text) const;
+    void emitEvent(AgentEventType type, std::string_view turn_id, std::string_view text) const;
 
-    CodexApiConfig config_;
-    // config_.user_instructions as a user message item, or empty.
-    std::string user_instructions_item_;
+    AgentConfig config_;
     ContextCompactor compactor_;
-    CodexEventEmitter* events_ = nullptr;
+    AgentEventEmitter* events_ = nullptr;
     // What the model has seen of the conversation. Only the thread that runs
     // a turn changes it.
     struct Context {
@@ -279,9 +277,10 @@ private:
     TurnRecord turn_record_;
     std::optional<ConversationFile> conversation_file_;
     bool conversation_initialized_ = false;
-    Hooks hooks_;
+    Hooks hooks_{config_.provider};
     std::string_view session_source_ = "startup";
-    std::string installation_id_;
+    // OpenAI installation id or Anthropic's optional, in-memory user metadata.
+    std::string client_identity_;
     std::string session_id_;
     // For contextPercent(), which the UI thread calls during a turn.
     std::atomic<std::size_t> context_tokens_ = 0;

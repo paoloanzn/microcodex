@@ -44,7 +44,9 @@ require "pty"
 require "io/console"
 require "timeout"
 ENV["TERM"] = "xterm-256color"
-PTY.spawn("microcodex") do |reader, writer, pid|
+claude = ARGV[2] == "anthropic"
+options = claude ? %w[--provider anthropic] : []
+PTY.spawn("microcodex", *options) do |reader, writer, pid|
   writer.winsize = [55, 160]
   output = +""
   wait = lambda do |&ready|
@@ -67,7 +69,7 @@ PTY.spawn("microcodex") do |reader, writer, pid|
   rescue EOFError, Errno::EIO
     nil
   end
-  trust = File.join(ENV.fetch("CODEX_HOME"), "microcodex-hook-trust")
+  trust = File.join(ENV.fetch(claude ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"), "microcodex-hook-trust")
   ids.call.each do |id|
     writer.write("/hooks #{action} #{id}\r")
     prefix = action == "trust" ? "+" : "-"
@@ -299,3 +301,40 @@ expect_process "T13.21: an empty configuration leaves /hooks as prompt text" 0 \
 STDOUT
 STDERR
 [ ! -e "$TEST_HOME/microcodex-hook-trust" ] || exit 1
+
+# Both homes and both project layers have hooks. Review only the two Claude
+# commands, then restart in the nested directory to exercise saved trust.
+case_cwd=$TEST_PROJECT/a/b
+# shellcheck disable=SC2154 # run.sh sets an isolated CLAUDE_CONFIG_DIR.
+mkdir -p "$CLAUDE_CONFIG_DIR" "$TEST_PROJECT/.claude" || exit 1
+printf '%s\n' '{"tokens":{"access_token":"renewed","refresh_token":"test-refresh"}}' > "$CLAUDE_CONFIG_DIR/anthropic.json" || exit 1
+chmod 600 "$CLAUDE_CONFIG_DIR/anthropic.json" || exit 1
+cat > "$CLAUDE_CONFIG_DIR/hooks.json" <<'JSON'
+{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo '{\"systemMessage\":\"Claude home\"}'"}]}]}}
+JSON
+cat > "$TEST_PROJECT/.claude/hooks.json" <<'JSON'
+{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo '{\"systemMessage\":\"Claude project\"}'"}]}]}}
+JSON
+cp "$hook_home/microcodex-hook-trust" "$TEST_WORKDIR/codex-trust" || exit 1
+expect_process "T13.22: Claude reviews only its own home and project hook layers" 0 \
+    hook_run anthropic-hooks "$RUBY" -e "$review" trust 2 anthropic <<'STDOUT' 3<<'STDERR'
+STDOUT
+STDERR
+cmp "$hook_home/microcodex-hook-trust" "$TEST_WORKDIR/codex-trust" || exit 1
+
+expect_process "T13.23: Claude loads its own trust and skips trusted Codex hooks" 0 \
+    hook_run anthropic-default-model env CLAUDE_CODE_DEVICE_ID= CLAUDE_CODE_ACCOUNT_UUID= \
+        microcodex --provider anthropic Say hello with the default model <<'STDOUT' 3<<'STDERR'
+Hello from the default model!
+STDOUT
+[hook] Claude home
+[hook] Claude project
+STDERR
+
+expect_process "T13.24: Codex ignores trusted Claude hooks in both layers" 0 \
+    hook_run default-model microcodex Say hello with the default model <<'STDOUT' 3<<'STDERR'
+Hello from the default model!
+STDOUT
+[hook] first ready
+[hook] second ready
+STDERR

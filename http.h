@@ -39,13 +39,14 @@ struct HttpResponse {
 struct HttpError {
     std::string message;
     bool retryable = false;
+    bool too_large = false;
 };
 
 using HttpDataHandler = std::expected<void, std::string> (*)(std::string_view data, void* user_data);
 
-// Performs one synchronous request. Callers may consume body and header
-// chunks as they arrive; a bounded body copy is retained for errors and
-// non-streaming responses.
+// A body handler consumes successful responses as they arrive instead of
+// storing them. For HTTP errors the client returns a bounded prefix. Without
+// a handler, exceeding maximum_response_bytes fails the request.
 std::expected<HttpResponse, HttpError> performHttpRequest(const HttpRequest& request,
                                                           HttpDataHandler body_handler = nullptr,
                                                           HttpDataHandler header_handler = nullptr,

@@ -55,7 +55,7 @@ struct PreparedCompaction {
 };
 
 // ContextCompactor owns policy and deterministic context transformations.
-// Network requests, durable writes, and live-state installation remain in CodexApi.
+// Network requests, durable writes, and live-state installation remain in Agent.
 class ContextCompactor {
 public:
     explicit ContextCompactor(CompactionConfig config);

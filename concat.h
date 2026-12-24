@@ -43,6 +43,15 @@ inline std::string concat(const std::initializer_list<std::string_view> parts) {
     return result;
 }
 
+// Most responses consist of one message with one text part. Reuse its
+// storage when joining decoded parts, messages or sampling rounds.
+inline void appendText(std::string& text, std::string&& part) {
+    if (text.empty())
+        text = std::move(part);
+    else
+        text += part;
+}
+
 // What std::isspace accepts in the C locale.
 inline constexpr std::string_view all_whitespace = " \t\n\v\f\r";
 constexpr bool isSpace(const char c) { return all_whitespace.contains(c); }
@@ -64,6 +73,7 @@ constexpr std::string_view trimLine(const std::string_view line) { return trimSt
 // ASCII only, so the result does not depend on a locale.
 constexpr char lowercase(const char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 inline constexpr std::string_view hex_digits = "0123456789abcdef";
+std::string sha256Hex(std::string_view text);
 // The value of a hexadecimal digit, or -1.
 constexpr int hexDigit(const char character) {
     const char c = lowercase(character);

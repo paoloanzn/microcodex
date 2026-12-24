@@ -241,7 +241,7 @@ the user explicitly asks for sub-agents, delegation or parallel agents.
 | `effort` | string | the parent's current effort | One of the `--effort` values (see [command line](cli.md#prompt-and-interactive-session)). |
 
 "Current" includes changes made with `/model` and `/effort`: the tool reads
-them from the session's `CodexApi`, which `connectAgentTool()` gives it when
+them from the session's `Agent`, which `connectAgentTool()` gives it when
 the session starts.
 
 The output is a JSON object:
@@ -264,11 +264,12 @@ on Linux), not the installed launcher, so a sub-agent is always the same
 build and skips the update check:
 
 ```shell
-microcodex --model MODEL --effort EFFORT TASK
-microcodex [--model MODEL] --effort EFFORT resume AGENT_ID TASK
+microcodex --provider PROVIDER --model MODEL [--effort EFFORT] TASK
+microcodex --provider PROVIDER [--model MODEL] [--effort EFFORT] resume AGENT_ID TASK
 ```
 
-It runs with `MICROCODEX_SUB_AGENT=1` (see
+The provider always matches the parent. A follow-up searches only that
+provider's history. The child runs with `MICROCODEX_SUB_AGENT=1` (see
 [command line](cli.md#environment-variables)), so it has no `agent` tool, and
 it ends its stderr with `[conversation ID]`, which the tool removes and
 returns as `agent_id`. Its tool activity is not shown to the user. Each

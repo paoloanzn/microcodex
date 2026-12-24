@@ -10,6 +10,7 @@
 #include <expected>
 #include <initializer_list>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -77,9 +78,8 @@ void appendUtf8(std::string& output, const std::uint32_t code_point) {
 }
 
 // Decode the \uXXXX escape whose "\u" was just consumed, combining a surrogate
-// pair into one code point, and append it to result as UTF-8.
-std::expected<void, std::string> appendUnicodeEscape(const std::string_view json, std::size_t& position,
-                                                     std::string& result) {
+// pair into one code point.
+std::expected<std::uint32_t, std::string> parseUnicodeEscape(const std::string_view json, std::size_t& position) {
     auto first = parseHexCodePoint(json, position);
     if (!first) {
         return std::unexpected(first.error());
@@ -100,64 +100,53 @@ std::expected<void, std::string> appendUnicodeEscape(const std::string_view json
         return std::unexpected("Unexpected low surrogate in JSON string");
     }
 
-    appendUtf8(result, code_point);
-    return {};
+    return code_point;
 }
 
-// Append the character an escape sequence stands for. escaped is the byte after
-// the backslash; position points just past it.
-std::expected<void, std::string> appendEscape(const char escaped, const std::string_view json, std::size_t& position,
-                                              std::string& result) {
+// The backslash has already been consumed.
+std::expected<std::uint32_t, std::string> parseEscape(const std::string_view json, std::size_t& position) {
+    if (position == json.size()) return std::unexpected("Incomplete escape in JSON string");
+    const char escaped = json[position++];
     switch (escaped) {
-        case '"': result += '"'; return {};
-        case '\\': result += '\\'; return {};
-        case '/': result += '/'; return {};
-        case 'b': result += '\b'; return {};
-        case 'f': result += '\f'; return {};
-        case 'n': result += '\n'; return {};
-        case 'r': result += '\r'; return {};
-        case 't': result += '\t'; return {};
-        case 'u': return appendUnicodeEscape(json, position, result);
+        case '"':
+        case '\\':
+        case '/': return static_cast<unsigned char>(escaped);
+        case 'b': return '\b';
+        case 'f': return '\f';
+        case 'n': return '\n';
+        case 'r': return '\r';
+        case 't': return '\t';
+        case 'u': return parseUnicodeEscape(json, position);
         default: return std::unexpected("Invalid escape in JSON string");
     }
 }
 
-// Parse one quoted JSON string, unescaping characters and Unicode escapes.
-// Example: parsing "\"line\\n\"" returns a string containing line + '\n'.
-// On success position points immediately after the closing quote.
-std::expected<std::string, std::string> parseJsonString(const std::string_view json, std::size_t& position) {
+// Validate a quoted string even when skipping it. Only a caller that needs
+// the decoded bytes pays to store them. Escapes still go through the same
+// Unicode and surrogate checks in both cases.
+std::expected<void, std::string> scanString(const std::string_view json, std::size_t& position, std::string* output) {
     if (position == json.size() || json[position] != '"') {
         return std::unexpected("Expected a JSON string");
     }
 
-    ++position;
-    std::string result;
-
+    std::size_t start = ++position;
     while (position < json.size()) {
         const auto character = static_cast<unsigned char>(json[position++]);
-
-        if (character == '"') {
-            return result;
-        }
-        if (character < 0x20) {
-            return std::unexpected("Control character in JSON string");
-        }
-        if (character != '\\') {
-            result += static_cast<char>(character);
-            continue;
-        }
-        if (position == json.size()) {
-            return std::unexpected("Incomplete escape in JSON string");
-        }
-
-        const char escaped = json[position++];
-        auto appended = appendEscape(escaped, json, position, result);
-        if (!appended) {
-            return std::unexpected(std::move(appended.error()));
-        }
+        if (character < 0x20) return std::unexpected("Control character in JSON string");
+        if (character != '"' && character != '\\') continue;
+        if (output != nullptr) output->append(json.substr(start, position - start - 1));
+        if (character == '"') return {};
+        TRY(code_point, parseEscape(json, position));
+        if (output != nullptr) appendUtf8(*output, code_point);
+        start = position;
     }
-
     return std::unexpected("Unterminated JSON string");
+}
+
+std::expected<std::string, std::string> parseJsonString(const std::string_view json, std::size_t& position) {
+    std::string result;
+    TRY_VOID(scanString(json, position, &result));
+    return result;
 }
 
 // Advance past a run of decimal digits.
@@ -182,8 +171,8 @@ std::expected<void, std::string> walkObject(const std::string_view json, std::si
     if (take(json, position, '}')) return {};
 
     while (position < json.size()) {
-        auto key = parseJsonString(json, position);
-        if (!key) return std::unexpected(std::move(key.error()));
+        std::string key;
+        TRY_VOID(scanString(json, position, wanted != nullptr ? &key : nullptr));
         skipWhitespace(json, position);
         if (!take(json, position, ':')) return std::unexpected("Expected ':' in JSON object");
         skipWhitespace(json, position);
@@ -191,7 +180,7 @@ std::expected<void, std::string> walkObject(const std::string_view json, std::si
         const std::size_t start = position;
         auto value = skipJsonValue(json, position, depth);
         if (!value) return value;
-        if (wanted != nullptr && *key == wanted->key) {
+        if (wanted != nullptr && key == wanted->key) {
             wanted->value = json.substr(start, position - start);
             return {};
         }
@@ -285,13 +274,7 @@ std::expected<void, std::string> skipJsonValue(const std::string_view json, std:
         return std::unexpected("Expected a JSON value");
     }
 
-    if (json[position] == '"') {
-        auto string = parseJsonString(json, position);
-        if (!string) {
-            return std::unexpected(string.error());
-        }
-        return {};
-    }
+    if (json[position] == '"') return scanString(json, position, nullptr);
 
     if (take(json, position, '{')) return walkObject(json, position, depth + 1);
     if (take(json, position, '[')) return walkArray(json, position, depth + 1);
@@ -304,6 +287,29 @@ std::expected<void, std::string> skipJsonValue(const std::string_view json, std:
     }
 
     return skipJsonNumber(json, position);
+}
+
+std::expected<std::string, std::string> compactObject(const std::string_view value) {
+    // Validate before dropping whitespace: e.g. two adjacent numbers must
+    // never turn into one valid argument. Decode strings, including keys,
+    // so escaped characters have the same spelling as in a fresh request.
+    std::size_t end = 0;
+    TRY_VOID(skipJsonValue(value, end));
+    if (!trim(value).starts_with('{') || !trim(value.substr(end)).empty()) {
+        return std::unexpected("Expected a single JSON object");
+    }
+    std::string result;
+    result.reserve(end);
+    for (std::size_t pos = 0; pos < end;) {
+        if (value[pos] == '"') {
+            TRY(text, parseJsonString(value, pos));
+            appendJsonString(result, text);
+        } else {
+            const char byte = value[pos++];
+            if (!isSpace(byte)) result += byte;
+        }
+    }
+    return result;
 }
 
 // Locate a direct member of an object and return an unparsed view of its value.
@@ -446,14 +452,10 @@ std::size_t utf8CharacterLength(const std::string_view text) {
     return encoded == text.substr(0, length) && !surrogate && code_point <= 0x10ffff ? length : 0;
 }
 
-}  // namespace
-
-// Append a JSON-quoted string, escaping quotes, backslashes, and control bytes.
+// Append part of a JSON string, escaping quotes, backslashes, and control bytes.
 // A byte that is not part of valid UTF-8, such as one from a binary file,
 // becomes U+FFFD, because the API rejects a request that is not UTF-8.
-// Example: appending "a\nb" produces "\"a\\nb\"" in the JSON output.
-void appendJsonString(std::string& json, const std::string_view value) {
-    json += '"';
+void appendEscaped(std::string& json, const std::string_view value) {
     for (std::size_t position = 0; position < value.size(); ++position) {
         const auto character = static_cast<unsigned char>(value[position]);
         switch (character) {
@@ -479,8 +481,17 @@ void appendJsonString(std::string& json, const std::string_view value) {
                 }
         }
     }
+}
+
+}  // namespace
+
+void appendJsonString(std::string& json, const std::span<const std::string_view> parts) {
+    json += '"';
+    for (const auto part : parts) appendEscaped(json, part);
     json += '"';
 }
+
+void appendJsonString(std::string& json, const std::string_view value) { appendJsonString(json, std::span(&value, 1)); }
 
 // Return a required member as raw JSON text; use string() to decode it if needed.
 std::expected<std::string_view, std::string> scalarMember(const std::string_view object, const std::string_view name) {
