@@ -26,6 +26,7 @@ max_growth_percent=5     # with --base: largest growth over that commit, per num
 # `runs` times and its largest peak counts.
 scenarios='default-model|Say hello with the default model
 tool-finish-order|Run a slow and a fast command
+anthropic-default-model|Say hello with the default model
 anthropic-parallel|Read both files'
 runs=3
 
@@ -100,14 +101,18 @@ measure_peak_rss() {
         chmod 600 "$dir/codex/auth.json"
         path=/responses
         set -- "$prompt"
-        if [ "$scenario" = anthropic-parallel ]; then
-            mkdir -p "$dir/.claude" || return 1
-            printf '%s\n' '{"tokens":{"access_token":"renewed","refresh_token":"test-refresh"}}' > "$dir/.claude/anthropic.json" || return 1
-            chmod 600 "$dir/.claude/anthropic.json"
-            printf 'cch=00000' > "$dir/project/fixture" || return 1
-            path='/v1/messages?beta=true'
-            set -- --provider anthropic "$prompt"
-        fi
+        case $scenario in
+            anthropic-*)
+                mkdir -p "$dir/.claude" || return 1
+                printf '%s\n' '{"tokens":{"access_token":"renewed","refresh_token":"test-refresh"}}' > "$dir/.claude/anthropic.json" || return 1
+                chmod 600 "$dir/.claude/anthropic.json"
+                if [ "$scenario" = anthropic-parallel ]; then
+                    printf 'cch=00000' > "$dir/project/fixture" || return 1
+                fi
+                path='/v1/messages?beta=true'
+                set -- --provider anthropic "$prompt"
+                ;;
+        esac
         # Linux caches a file in blocks as large as the writes that made it, and
         # maps whole blocks: the same executable can differ by 128 KiB between
         # the linker, cp and cat. So every run measures a copy that was written
@@ -252,7 +257,7 @@ while IFS='|' read -r scenario prompt; do
         # The base runs against its own mock server, which matches its requests.
         # A scenario it does not have yet is reported, not failed.
         if [ -f "$base_tree/tests/mock-server.rb" ] &&
-            { [ "$scenario" != anthropic-parallel ] || grep -q 'anthropic-parallel' "$base_tree/tests/mock-server.rb"; } &&
+            grep -Fq -e "\"$scenario\"" -e "'$scenario'" "$base_tree/tests/mock-server.rb" &&
             base_value=$(measure_peak_rss "$base_binary" "$base_tree/tests/mock-server.rb" \
                 "$scenario" "$prompt" 2>/dev/null); then
             :
