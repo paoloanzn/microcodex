@@ -54,19 +54,19 @@ ifeq ($(WERROR),1)
 WARNINGS += -Werror
 endif
 
-# Both releases use clang. Favor size even in C++ library templates, where
-# the per-function size policy doesn't reach. Keep the vendored C code at
-# -Os, as well as the Linux development build for older GCC versions.
-CXX_SIZE := -Oz
+# -Oz shrinks the macOS executable, including C++ library templates. On
+# static Linux it increases the resident code for a one-shot prompt, so use
+# -Os with the tuned inlining threshold below. Keep vendored C at -Os.
+CXX_SIZE := -Os
 OPTIMIZATION := -ffunction-sections -fdata-sections
 ifeq ($(UNAME_S),Darwin)
+CXX_SIZE := -Oz
 OPTIMIZATION += -flto
 DEAD_STRIP := -Wl,-dead_strip
 else ifeq ($(STATIC),1)
 OPTIMIZATION += -flto
 DEAD_STRIP := -Wl,--gc-sections -static
 else
-CXX_SIZE := -Os
 OPTIMIZATION += -flto=auto
 DEAD_STRIP := -Wl,--gc-sections
 # Packed relative relocations (RELR) shrink the dynamic relocation table by
@@ -88,7 +88,7 @@ ifeq ($(STATIC),1)
 # libc++ 19 still marks std::jthread and std::stop_token experimental.
 # MICROCODEX_STATIC_RUNTIME enables size work in main.cpp that only applies when
 # libc++abi is linked statically.
-CXXFLAGS += -fexperimental-library -DMICROCODEX_STATIC_RUNTIME
+CXXFLAGS += -fexperimental-library -DMICROCODEX_STATIC_RUNTIME -mllvm -inline-threshold=25
 endif
 
 # The linked executable keeps its symbol table for debuggers and profilers.
@@ -119,11 +119,12 @@ $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(BEARSSL_SOURCES)): CFLAGS += -D_DEFAULT_SOUR
 # and runtime libraries. Drop only the probe input and output arguments.
 HOOK_OBJECT := $(BUILD_DIR)/hooks.cpp.o
 ifeq ($(STATIC),1)
+$(HOOK_OBJECT): CXXFLAGS += -Oz
 ZIG_LINK_DRIVER := $(CXX) $(LDFLAGS)
 zig_link_args = $(shell printf 'int main(){}\n' | $(ZIG_LINK_DRIVER) -v -x c++ - -o /dev/stdout 2>&1 >/dev/null | \
 	sed -n 's|^ld.lld \(.*\) -o /dev/stdout \(.*\) [^ ]*-stdin.o \(.*\)$$|\1 \2 \3|p')
 $(UNSTRIPPED_TARGET): private CXX := $(ZIG) ld.lld
-$(UNSTRIPPED_TARGET): private LDFLAGS := -mllvm -enable-merge-functions
+$(UNSTRIPPED_TARGET): private LDFLAGS := -mllvm -inline-threshold=25 -mllvm -enable-merge-functions
 $(UNSTRIPPED_TARGET): private LDLIBS = $(or $(zig_link_args),$(error Unable to determine Zig linker arguments))
 endif
 OBJECTS     := $(filter-out $(HOOK_OBJECT),$(CPP_OBJECTS)) $(C_OBJECTS) $(HOOK_OBJECT)
