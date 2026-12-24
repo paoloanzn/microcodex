@@ -45,11 +45,14 @@ log=$TEST_WORKDIR/serve-edit.log
 expect_process "T12.1: serve streams a tool turn as JSON lines and rejects bad commands" 0 \
     run_with_mock tool-edit env CODEX_HOME="$serve_home" SERVE_COMMANDS=1 PATH="$TEST_BIN_DIR:$PATH" \
         sh -c "$serve_session" serve-session "$log" \
-        '{not json' '{"op":"bogus","id":"a"}' '{"op":"send","text":"Edit the requested file"}' \
+        '{not json' '{"ignored":[{"key":"\uD800"}],"op":"send"}' '{"ignored":{"\q":0},"op":"send"}' \
+        '{"op":"bogus","id":"a"}' '{"ignored":"\uD83E\uDDE9","\u006fp":"send","text":"Edit the requested file"}' \
         "$log turn_completed" <<'STDOUT' 3<<'STDERR'
 {"event":"commands","commands":[{"name":"model","description":"Choose the model for the next turns","arguments":"[name]","during_turn":false},{"name":"effort","description":"Choose how hard the model thinks","arguments":"[level]","during_turn":false},{"name":"compact","description":"Summarize the conversation context now","during_turn":false},{"name":"rewind","description":"Go back to an earlier message and edit it","arguments":"[turn] [files|chat]","during_turn":false},{"name":"fork","description":"Start a new conversation from an earlier message","arguments":"[turn] [files|chat]","during_turn":false},{"name":"resume","description":"Continue an earlier conversation of this directory","arguments":"[id]","during_turn":false},{"name":"new","description":"Start a new conversation","during_turn":false},{"name":"copy","description":"Copy the last answer","during_turn":false},{"name":"status","description":"Show the model, effort and context usage","during_turn":false},{"name":"ps","description":"List background commands and stop one","arguments":"[stop pid]","during_turn":true},{"name":"quit","description":"Exit MicroCodex","during_turn":true}]}
 {"event":"conversation","id":"ID"}
 {"event":"error","message":"Invalid command: Expected a JSON string"}
+{"event":"error","message":"Invalid command: Missing low surrogate in JSON string"}
+{"event":"error","message":"Invalid command: Invalid escape in JSON string"}
 {"event":"error","id":"a","message":"Expected the op send with a text, command, answer or interrupt"}
 {"event":"user_message","text":"Edit the requested file"}
 {"event":"turn_started","turn":"ID"}

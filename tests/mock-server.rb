@@ -776,7 +776,9 @@ def incomplete_response(text)
 end
 
 def text_response
-  message_response("Hello, world!")
+  # Split a delta over two data fields, mixed CRLF and LF, then end the
+  # stream without a final newline. The intervening comment isn't data.
+  message_response("Hello, world!").sub(',"delta":', ",\r\n: heartbeat\r\ndata:\"delta\":").strip
 end
 
 def tool_call_response

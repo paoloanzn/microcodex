@@ -28,7 +28,7 @@ std::expected<std::string, std::string> joinedText(const std::string_view conten
     for (const std::string_view part : parts) {
         json::Reader reader(part);
         const std::string type = reader.string("type");
-        if (type == "input_text" || type == "output_text") text += reader.string("text");
+        if (type == "input_text" || type == "output_text") appendText(text, reader.string("text"));
         if (reader.failed()) return reader.error();
     }
     return text;

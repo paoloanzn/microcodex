@@ -13,7 +13,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -61,16 +60,15 @@ std::expected<void, std::string> validateToolCalls(const std::span<const ToolCal
         return std::unexpected("The model requested more than the configured maximum number of parallel tool calls");
     }
 
-    std::set<std::string_view> call_ids;
-    for (const ToolCall& call : calls) {
-        if (call.call_id.empty()) {
-            return std::unexpected("Tool call ID cannot be empty");
-        }
-        if (call.name.empty()) {
-            return std::unexpected("Tool name cannot be empty");
-        }
-        if (!call_ids.emplace(call.call_id).second) {
-            return std::unexpected(concat({"Duplicate tool call ID '", call.call_id, "'"}));
+    // The batch is bounded above (normally 32 calls). No index is needed.
+    for (std::size_t index = 0; index < calls.size(); ++index) {
+        const auto& call = calls[index];
+        if (call.call_id.empty()) return std::unexpected("Tool call ID cannot be empty");
+        if (call.name.empty()) return std::unexpected("Tool name cannot be empty");
+        for (const auto& previous : calls.first(index)) {
+            if (previous.call_id == call.call_id) {
+                return std::unexpected(concat({"Duplicate tool call ID '", call.call_id, "'"}));
+            }
         }
     }
     return {};

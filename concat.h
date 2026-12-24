@@ -43,6 +43,15 @@ inline std::string concat(const std::initializer_list<std::string_view> parts) {
     return result;
 }
 
+// Most responses consist of one message with one text part. Reuse its
+// storage when joining decoded parts, messages or sampling rounds.
+inline void appendText(std::string& text, std::string&& part) {
+    if (text.empty())
+        text = std::move(part);
+    else
+        text += part;
+}
+
 // What std::isspace accepts in the C locale.
 inline constexpr std::string_view all_whitespace = " \t\n\v\f\r";
 constexpr bool isSpace(const char c) { return all_whitespace.contains(c); }

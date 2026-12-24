@@ -54,11 +54,11 @@ ifeq ($(WERROR),1)
 WARNINGS += -Werror
 endif
 
-# Optimized for size, since the executable must stay under 1 MiB: -Os,
-# link-time optimization across all sources, and unused functions and data
-# dropped at link time. The same flags apply to C++ and vendored C sources and
-# to the link, which runs the link-time optimizer.
-OPTIMIZATION := -Os -ffunction-sections -fdata-sections
+# Both releases use clang. Favor size even in C++ library templates, where
+# the per-function size policy doesn't reach. Keep the vendored C code at
+# -Os, as well as the Linux development build for older GCC versions.
+CXX_SIZE := -Oz
+OPTIMIZATION := -ffunction-sections -fdata-sections
 ifeq ($(UNAME_S),Darwin)
 OPTIMIZATION += -flto
 DEAD_STRIP := -Wl,-dead_strip
@@ -66,6 +66,7 @@ else ifeq ($(STATIC),1)
 OPTIMIZATION += -flto
 DEAD_STRIP := -Wl,--gc-sections -static
 else
+CXX_SIZE := -Os
 OPTIMIZATION += -flto=auto
 DEAD_STRIP := -Wl,--gc-sections
 # Packed relative relocations (RELR) shrink the dynamic relocation table by
@@ -78,17 +79,16 @@ endif
 
 # TLS comes from BearSSL, built from vendor/bearssl with the other sources, so
 # the executable links only the C and C++ runtime libraries.
-CXXFLAGS := -std=c++23 $(OPTIMIZATION) $(WARNINGS) -pthread $(PLATFORM_FLAGS) -isystem vendor/termbox2 \
+CXXFLAGS := -std=c++23 $(CXX_SIZE) $(OPTIMIZATION) $(WARNINGS) -pthread $(PLATFORM_FLAGS) -isystem vendor/termbox2 \
 	-isystem vendor/md4c/src -isystem vendor/bearssl/inc
-CFLAGS   := -std=c17 $(OPTIMIZATION) -Wall -Wextra $(PLATFORM_FLAGS) -Ivendor/bearssl/inc -Ivendor/bearssl/src
-LDFLAGS  := $(OPTIMIZATION) $(DEAD_STRIP) -pthread $(PLATFORM_FLAGS)
+CFLAGS   := -std=c17 -Os $(OPTIMIZATION) -Wall -Wextra $(PLATFORM_FLAGS) -Ivendor/bearssl/inc -Ivendor/bearssl/src
+LDFLAGS  := $(CXX_SIZE) $(OPTIMIZATION) $(DEAD_STRIP) -pthread $(PLATFORM_FLAGS)
 LDLIBS   :=
 ifeq ($(STATIC),1)
 # libc++ 19 still marks std::jthread and std::stop_token experimental.
 # MICROCODEX_STATIC_RUNTIME enables size work in main.cpp that only applies when
-# libc++abi is linked statically. A lower inlining threshold than -Os's 50
-# saves another 11 KiB.
-CXXFLAGS += -fexperimental-library -DMICROCODEX_STATIC_RUNTIME -mllvm -inline-threshold=25
+# libc++abi is linked statically.
+CXXFLAGS += -fexperimental-library -DMICROCODEX_STATIC_RUNTIME
 endif
 
 # The linked executable keeps its symbol table for debuggers and profilers.
@@ -119,12 +119,11 @@ $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(BEARSSL_SOURCES)): CFLAGS += -D_DEFAULT_SOUR
 # and runtime libraries. Drop only the probe input and output arguments.
 HOOK_OBJECT := $(BUILD_DIR)/hooks.cpp.o
 ifeq ($(STATIC),1)
-$(HOOK_OBJECT): CXXFLAGS += -Oz
 ZIG_LINK_DRIVER := $(CXX) $(LDFLAGS)
 zig_link_args = $(shell printf 'int main(){}\n' | $(ZIG_LINK_DRIVER) -v -x c++ - -o /dev/stdout 2>&1 >/dev/null | \
 	sed -n 's|^ld.lld \(.*\) -o /dev/stdout \(.*\) [^ ]*-stdin.o \(.*\)$$|\1 \2 \3|p')
 $(UNSTRIPPED_TARGET): private CXX := $(ZIG) ld.lld
-$(UNSTRIPPED_TARGET): private LDFLAGS := -mllvm -inline-threshold=25 -mllvm -enable-merge-functions
+$(UNSTRIPPED_TARGET): private LDFLAGS := -mllvm -enable-merge-functions
 $(UNSTRIPPED_TARGET): private LDLIBS = $(or $(zig_link_args),$(error Unable to determine Zig linker arguments))
 endif
 OBJECTS     := $(filter-out $(HOOK_OBJECT),$(CPP_OBJECTS)) $(C_OBJECTS) $(HOOK_OBJECT)
@@ -179,7 +178,7 @@ build/termbox-widths.h: vendor/termbox2/termbox2.h
 	} < $< > $@.tmp
 	@mv $@.tmp $@
 
-$(BUILD_DIR)/%.cpp.o: %.cpp
+$(BUILD_DIR)/%.cpp.o: %.cpp Makefile
 	@mkdir -p $(dir $@)
 	@echo "Compiling $< -> $@"
 	@$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@

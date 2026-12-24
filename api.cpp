@@ -18,7 +18,6 @@
 #include <mutex>
 #include <optional>
 #include <random>
-#include <set>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -181,16 +180,14 @@ std::expected<void, std::string> validateRequestConfig(const AgentConfig& config
 }
 
 std::expected<void, std::string> validateRequestTools(const std::span<const std::shared_ptr<const ToolBase>> tools) {
-    std::set<std::string_view> tool_names;
-    for (const auto& tool : tools) {
-        if (tool == nullptr) {
-            return std::unexpected("Tools cannot contain null entries");
-        }
-        if (tool->name().empty()) {
-            return std::unexpected("Tool names cannot be empty");
-        }
-        if (!tool_names.emplace(tool->name()).second) {
-            return std::unexpected(concat({"Duplicate tool name '", tool->name(), "'"}));
+    // A handful of built-ins: check the validated prefix without allocating
+    // a tree of names on every sampling round.
+    for (std::size_t index = 0; index < tools.size(); ++index) {
+        if (!tools[index]) return std::unexpected("Tools cannot contain null entries");
+        const auto name = tools[index]->name();
+        if (name.empty()) return std::unexpected("Tool names cannot be empty");
+        for (const auto& previous : tools.first(index)) {
+            if (previous->name() == name) return std::unexpected(concat({"Duplicate tool name '", name, "'"}));
         }
     }
     return {};
@@ -699,12 +696,27 @@ struct SamplingRequest {
     std::string_view leading;
     std::span<const std::string> items;
     std::string_view final_item;
+
+    // Replay dominates long requests. Allow for the prompt, schemas and
+    // envelope up front, so adding the last item needn't copy the history.
+    [[nodiscard]] std::size_t estimatedBytes() const {
+        std::size_t size = config.instructions.size() + leading.size() + final_item.size() + 1024;
+        for (const auto& item : items) size += item.size() + 1;
+        if (final_item.empty() || config.provider == Provider::OpenAI) {
+            for (const auto& tool : config.tools) {
+                const auto [name, description, parameters] = tool->definition();
+                size += name.size() + description.size() + parameters.size() + 96;
+            }
+        }
+        return size;
+    }
 };
 
 namespace openai {
 std::string encode(const SamplingRequest& request) {
     const auto& config = request.config;
     std::string body;
+    body.reserve(request.estimatedBytes());
     json::append(body, R"({"model":$,"instructions":$,"input":[)", config.model, config.instructions);
     appendInputItems(body, request.leading, request.items, request.final_item);
     body += ']';
@@ -797,10 +809,17 @@ std::string fingerprint(const std::string_view prompt) {
 std::expected<std::string, std::string> encode(const SamplingRequest& request) {
     const auto& config = request.config;
     const auto first = request.leading.empty() ? std::string_view(request.items.front()) : request.leading;
-    TRY(prompt, responseMessage(first));
-    if (!prompt || prompt->role != "user") return std::unexpected("Messages input must start with a user message");
-    std::string body = concat({R"({"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=)",
-                               protocol_version, ".", fingerprint(prompt->text), "; cc_entrypoint=sdk-cli; cch="});
+    std::string body;
+    body.reserve(request.estimatedBytes());
+    {
+        TRY(prompt, responseMessage(first));
+        if (!prompt || prompt->role != "user") return std::unexpected("Messages input must start with a user message");
+        body += R"({"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=)";
+        body += protocol_version;
+        body += '.';
+        body += fingerprint(prompt->text);
+        body += "; cc_entrypoint=sdk-cli; cch=";
+    }
     const auto checksum_offset = body.size();
     body += R"(00000;"},{"type":"text","text":"You are a Claude agent, built on Anthropic's Claude Agent SDK."},)";
     json::append(body, R"({"type":"text","text":$,"cache_control":{"type":"ephemeral"}}],"stream":true)",
@@ -926,12 +945,15 @@ std::expected<AgentResponse, std::string> Agent::requestWithToolExecution(const 
         }
         if (!response) return std::unexpected(response.error());
 
-        complete_response.text += response->text;
         complete_response.input_tokens = response->input_tokens;
+        // A final answer wins a concurrent interrupt unless a Stop hook still has work to do.
+        if (response->tool_calls.empty() && !response->unfinished && !hooks_.configured()) {
+            appendText(complete_response.text, std::move(response->text));
+            return complete_response;
+        }
+        complete_response.text += response->text;
         complete_response.tool_calls.insert(complete_response.tool_calls.end(), response->tool_calls.begin(),
                                             response->tool_calls.end());
-        // A final answer wins a concurrent interrupt unless a Stop hook still has work to do.
-        if (response->tool_calls.empty() && !response->unfinished && !hooks_.configured()) return complete_response;
         TRY(more, rounds.advance(config_, hooks_, turn, *response, context_.items));
         if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
         if (!more) return complete_response;

@@ -79,8 +79,9 @@ struct StreamState {
     AgentResponse response;
     std::vector<std::string> output_items;
     std::string fallback_text;
-    std::string line_buffer;
+    // Completed data fields followed by the current, possibly partial line.
     std::string event_data;
+    std::size_t line_start = 0;
     std::string turn_state;
     std::string turn_id;
     AgentEventEmitter* events = nullptr;
@@ -123,7 +124,7 @@ std::expected<void, std::string> handleOutputItemDone(const std::string_view dat
     TRY(call, responseToolCall(*item));
     if (call) state.response.tool_calls.push_back(std::move(*call));
     TRY(message, responseMessage(*item));
-    if (message) state.fallback_text += message->text;
+    if (message && state.response.text.empty()) appendText(state.fallback_text, std::move(message->text));
     return {};
 }
 
@@ -134,8 +135,8 @@ std::expected<void, std::string> handleResponseCompleted(const std::string_view 
     // Some compatible endpoints omit output_text.delta and provide
     // only the final message item. Emit that fallback exactly once.
     if (state.response.text.empty() && !state.fallback_text.empty()) {
-        state.response.text = state.fallback_text;
-        emitTextDelta(state, state.fallback_text);
+        state.response.text = std::move(state.fallback_text);
+        emitTextDelta(state, state.response.text);
     }
     const auto tokens = [&response](const std::initializer_list<std::string_view> path) {
         return json::unsignedInteger<std::size_t>(json::valueAt(*response, path).value_or("")).value_or(0);
@@ -304,28 +305,28 @@ std::expected<void, std::string> finishEvent(StreamState& state) {
     if (state.event_data.empty()) {
         return {};
     }
-    const std::string data = std::move(state.event_data);
+    // Decoders consume the view synchronously. Keep the allocation across
+    // consecutive deltas instead of handing it off and freeing it each time.
+    auto result = handleEvent(state.event_data, state);
     state.event_data.clear();
-    return handleEvent(data, state);
+    state.line_start = 0;
+    return result;
 }
 
-std::expected<void, std::string> handleSseLine(std::string_view line, StreamState& state) {
-    if (!line.empty() && line.back() == '\r') {
-        line.remove_suffix(1);
-    }
-    if (line.empty()) {
-        return finishEvent(state);
-    }
+// Fold each data line into the same buffer as it arrives, even when the
+// network splits the field name. Comments and other fields are discarded.
+std::expected<void, std::string> finishSseLine(StreamState& state) {
+    auto& data = state.event_data;
+    const auto start = state.line_start;
+    if (data.size() > start && data.back() == '\r') data.pop_back();
+    const auto line = std::string_view(data).substr(start);
+    if (line.empty()) return finishEvent(state);
     if (line.starts_with("data:")) {
-        line.remove_prefix(5);
-        if (!line.empty() && line.front() == ' ') {
-            line.remove_prefix(1);
-        }
-        if (!state.event_data.empty()) {
-            state.event_data += '\n';
-        }
-        state.event_data += line;
+        data.replace(start, line.starts_with("data: ") ? 6U : 5U, start == 0 ? "" : "\n");
+    } else {
+        data.resize(start);
     }
+    state.line_start = data.size();
     return {};
 }
 
@@ -333,22 +334,16 @@ std::expected<void, std::string> receiveResponseBody(std::string_view bytes, voi
     auto& state = *static_cast<StreamState*>(user_data);
     while (!bytes.empty()) {
         const std::size_t newline = bytes.find('\n');
-        state.line_buffer += bytes.substr(0, newline);
+        state.event_data += bytes.substr(0, newline);
         if (newline == std::string_view::npos) break;
-        const auto handled = handleSseLine(state.line_buffer, state);
-        state.line_buffer.clear();
-        TRY_VOID(handled);
+        TRY_VOID(finishSseLine(state));
         bytes.remove_prefix(newline + 1);
     }
     return {};
 }
 
 std::expected<void, std::string> finishSse(StreamState& state) {
-    if (!state.line_buffer.empty()) {
-        const auto handled = handleSseLine(state.line_buffer, state);
-        state.line_buffer.clear();
-        TRY_VOID(handled);
-    }
+    if (state.event_data.size() != state.line_start) TRY_VOID(finishSseLine(state));
     return finishEvent(state);
 }
 
