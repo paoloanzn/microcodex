@@ -93,6 +93,14 @@ only comments when the pull request's head is still the commit CI measured.
 Because the release workflow publishes assets only when every CI job passes,
 a release cannot ship a binary over budget.
 
+### Nightly fuzzing
+
+`fuzz.yml` runs the [session fuzzer](fuzzing.md) on the default branch every
+night for 25 minutes, and can be started by hand with a seed and a duration. It
+is not part of CI, so it never blocks a pull request or a release. When a
+session fails, the run fails and uploads the saved failures as the
+`fuzz-failures` artifact.
+
 ### Build artifacts
 
 Each verify job packages its binary and uploads it as the artifact

@@ -42,6 +42,7 @@ For changing MicroCodex. The build, lint and pull request rules are in
 |---|---|
 | [Adding a tool](development/adding-a-tool.md) | A step-by-step walkthrough: implement a tool, register it, and test it against the mock server. Then optional arguments, long-running work, structured output and session state. |
 | [Adding a slash command](development/adding-a-slash-command.md) | A step-by-step walkthrough: choose an effect, write a command, register it, and test it in the real UI. Then reading and changing the agent, pickers, commands during a turn, and new effects and dialogs. |
+| [Fuzzing](development/fuzzing.md) | Random sessions against a fake model: how to run them, repeat a failure, and add actions, replies and checks. |
 | [CI and releases](development/ci-and-releases.md) | What each CI job checks, how a release is cut and published, and how the installer and launcher use the release assets. |
 
 ## Conventions used in these pages

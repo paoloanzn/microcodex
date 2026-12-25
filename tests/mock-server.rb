@@ -380,7 +380,7 @@ def validate_scenario!(scenario, request_number, payload)
            "edited paste label left a partial marker in the prompt")
   when "keybindings"
     validate_coding_tools!(payload)
-    expected = ["alpha t1op\nmiddle2D\nbottom3", "draft", "alpha t1op?\nmiddle2D\nbottom3!"].fetch(request_number)
+    expected = ["alpha t1op\nmiddle2D\nbottom3", "draft", "alpha t1op?日\nmiddle2D\nbottom3!"].fetch(request_number)
     assert(last_user_text(payload) == expected,
            "composer keybindings sent #{last_user_text(payload).inspect}, not #{expected.inspect}")
   when "slash-commands"
@@ -946,7 +946,8 @@ def response_for(scenario, request_number)
     [200, "OK", "text/event-stream", message_response("Invisible paste received")]
   when "invisible-paste-edited"
     [200, "OK", "text/event-stream", message_response("Edited paste received")]
-  when "keybindings" then [200, "OK", "text/event-stream", message_response("Keys received")]
+  when "keybindings" # The last reply fills a large window.
+    [200, "OK", "text/event-stream", message_response("Keys received " * (request_number == 2 ? 10_000 : 1))]
   when "slash-commands"
     case request_number
     when 7 then [200, "OK", "text/event-stream", question_call_response("call_ask", QUESTIONS)]
@@ -1182,6 +1183,9 @@ def send_response(socket, status, reason, content_type, body, headers = "")
     "Content-Length: #{body.bytesize}\r\n\r\n#{body}"
   )
 end
+
+# tests/fuzz.rb loads this file for the helpers above and plays its own replies.
+return unless $PROGRAM_NAME == __FILE__
 
 abort "usage: mock-server.rb SCENARIO PORT_FILE REQUEST_DIR" unless ARGV.length == 3
 

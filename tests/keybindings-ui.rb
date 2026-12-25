@@ -5,7 +5,9 @@
 # The mock server verifies the final prompt, which makes cursor movement
 # observable without depending on rendered screen escape sequences. Then a
 # mouse drag over the transcript must copy its text through OSC 52. Last, Up
-# and Down recall the messages; the server verifies the two sent that way.
+# and Down recall the messages; the server verifies the two sent that way. One
+# of them holds a character that arrives in two parts. At the end, the window is
+# resized while a frame is being written, which the UI must survive.
 
 require "base64"
 require "io/console"
@@ -79,8 +81,25 @@ PTY.spawn(ARGV.fetch(0)) do |reader, writer, pid|
   writer.write("\x1b[B\x1b[B") # Down returns to "draft", then to nothing.
   writer.write("\x1b[A\x1b[A!") # Edit the older message.
   writer.write("\x1b[A\x1b[A\x1b[A\x05?") # Edited, so Up only moves to its first line.
+  writer.flush
+  sleep 0.5
+  writer.write("\xe6")         # Alone, so that the UI reads only this byte.
+  writer.flush
+  sleep 0.5                    # Longer than the UI waits for input.
+  writer.write("\x97\xa5")     # The rest of "日".
   writer.write("\r")
   writer.flush
+  sleep 0.5
+
+  # The last reply is long. Without a reader, a frame with all of it fills the
+  # terminal's buffer, so the UI waits in the middle of its write. The next
+  # resize interrupts that.
+  mutex.synchronize do
+    reader.winsize = [400, 400]
+    sleep 0.5
+    reader.winsize = [24, 80]
+    sleep 0.2
+  end
   sleep 0.5
 
   writer.write("\x11")

@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -73,10 +74,27 @@ int wcwidth(const std::uint32_t ch) {
 
 int iswprint(const std::uint32_t ch) { return ch != 0 && wcwidth(ch) >= 0 ? 1 : 0; }
 
+// Termbox takes a write that stops early for an error. A window resize sends a
+// signal, which stops a write to the terminal part-way, so write the rest.
+// Termbox's signal handler calls this too: use only async-signal-safe calls.
+ssize_t write(const int fd, const void* data, const std::size_t size) {
+    std::span rest(static_cast<const char*>(data), size);
+    while (!rest.empty()) {
+        const ssize_t result = ::write(fd, rest.data(), rest.size());
+        if (result >= 0) {
+            rest = rest.subspan(static_cast<std::size_t>(result));
+        } else if (errno != EINTR) {
+            return -1;
+        }
+    }
+    return static_cast<ssize_t>(size);
+}
+
 }  // namespace
 
-// Keep the C API, but resolve termbox's unqualified wide-character
-// calls here instead of using the host's locale and Unicode version.
+// Keep the C API, but resolve termbox's unqualified wide-character calls here
+// instead of using the host's locale and Unicode version, and its writes to
+// the terminal, so that they are complete.
 extern "C" {
 #define TB_IMPL
 #include <termbox2.h>
@@ -176,8 +194,10 @@ void disableBracketedPaste() { tb_send("\x1b[?2004l", 8); }
 int peekEvent(tb_event* event, const int timeout_ms) {
     constexpr int escape_sequence_wait_us = 25'000;
     const int result = tb_peek_event(event, timeout_ms);
-    // A sequence split mid-way needs its next chunk, not an error.
-    if (result == TB_ERR_NEED_MORE) return TB_ERR_NO_EVENT;
+    // A sequence split mid-way needs its next chunk, not an error. For a split
+    // UTF-8 character, termbox reports a plain error and keeps its first bytes.
+    // At the end of the input it reports the same error, but keeps nothing.
+    if (result == TB_ERR_NEED_MORE || (result == TB_ERR && global.in.len != 0)) return TB_ERR_NO_EVENT;
     const bool lone_escape = result == TB_OK && event->type == TB_EVENT_KEY && event->key == TB_KEY_ESC &&
                              event->mod == 0 && global.in.len == 0;
     if (!lone_escape) return result;
