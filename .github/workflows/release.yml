@@ -70,11 +70,15 @@ jobs:
 
           release_commit="$(git rev-parse HEAD)"
           release_name="${RELEASE_NAME:-${RELEASE_TAG}}"
+          # The notes start at the last stable release. Without a start tag,
+          # GitHub could pick the nightly tag and leave most changes out.
+          previous_tag="$(gh release view --repo "${GITHUB_REPOSITORY}" --json tagName --jq .tagName)"
           gh release create "${RELEASE_TAG}" \
             --repo "${GITHUB_REPOSITORY}" \
             --target "${release_commit}" \
             --title "${release_name}" \
             --generate-notes \
+            --notes-start-tag "${previous_tag}" \
             --latest
 
           echo "commit=${release_commit}" >> "${GITHUB_OUTPUT}"

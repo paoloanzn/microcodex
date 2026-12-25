@@ -8,9 +8,9 @@ installer and launcher use the release assets. The workflows are in
 ## CI
 
 `ci.yml` runs on every push and pull request, and can be started by hand. The
-release workflow also calls it for the commit being released. A new push
-cancels the older run for the same branch or pull request, except when the
-release workflow started the run.
+release and nightly workflows also call it for the commit being released. A
+new push cancels the older run for the same branch or pull request, except when
+the release workflow started the run.
 
 All jobs run independently:
 
@@ -141,6 +141,28 @@ A release has these assets:
 | `install.sh`, `install.sh.sha256` | The install command in the README, and launcher updates. |
 | `launcher.sh`, `launcher.sh.sha256` | The installer. |
 
+## Nightly releases
+
+The **Nightly** workflow (`nightly.yml`) publishes the newest commit of the
+default branch as the pre-release `nightly`. It runs every night at 02:17 UTC
+and does nothing when that commit is already the published nightly. Started by
+hand from the default branch, it always builds. It runs three jobs in order:
+
+1. **check** compares the default branch's newest commit with the target commit
+   of the published nightly.
+2. **ci** runs the full CI workflow on that commit.
+3. **publish** runs only if every CI job passed. It uploads the same assets as
+   a stable release to a draft named `nightly-next`, moves the `nightly` tag,
+   deletes the old nightly and publishes the draft in its place.
+
+So when a build, a test or an upload fails, the last good nightly stays up. If
+the job stops between deleting the old nightly and publishing the new one,
+there is no nightly until the next run: start the workflow by hand.
+
+There is only one nightly at a time, so older ones cannot be installed. As a
+pre-release it is never the "latest" release, which stable installs follow.
+Stable release notes start at the previous stable release, not at the nightly.
+
 ## Installer and launcher
 
 `install.sh` installs two files into `~/.local/bin`:
@@ -163,13 +185,18 @@ SHA-256 of the installed binary. If they differ, it asks whether to update.
 On yes, it downloads the latest `install.sh`, verifies it against
 `install.sh.sha256`, and runs it.
 
+"Latest" is the latest stable release, except for a nightly install. When the
+installer runs with the release `nightly`, it sets `RELEASE_CHANNEL="nightly"`
+in the launcher it installs, and that launcher takes its updates from the
+nightly release. Installing any other release puts the default back.
+
 A check that fails before the question, for example without network access,
 is silent. A failed update prints a warning. Either way the installed version
 then starts. Without a terminal there is no check at all.
 
 | Variable | Used by | Effect |
 |---|---|---|
-| `MICROCODEX_RELEASE` | installer | Release tag to install, such as `v0.1.0`. Default `latest`. Same as `--release TAG`. |
+| `MICROCODEX_RELEASE` | installer | Release tag to install, such as `v0.1.0`, or `nightly`. Default `latest`. Same as `--release TAG`. |
 | `MICROCODEX_INSTALL_DIR` | installer | Install directory. Default `~/.local/bin`. |
 | `MICROCODEX_NO_UPDATE_CHECK` | launcher | `1`, `true` or `yes` skips the update check. |
 | `MICROCODEX_RELEASES_URL` | both | Base URL for release assets, instead of GitHub. Used by the tests. |

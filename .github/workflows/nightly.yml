@@ -1,0 +1,140 @@
+# Publishes the newest commit of the default branch as the pre-release
+# "nightly", replacing the previous one. Unlike the release workflow, it builds
+# and tests first and publishes last, so a failed night keeps the last good
+# nightly.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Look for new commits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.check.outputs.commit }}
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - name: Compare the default branch with the published nightly
+        id: check
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "${GITHUB_REF}" != "refs/heads/${DEFAULT_BRANCH}" ]]; then
+            echo "Run this workflow from the default branch (${DEFAULT_BRANCH})." >&2
+            exit 1
+          fi
+
+          commit="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${DEFAULT_BRANCH}" --jq .sha)"
+          # Listing the releases, instead of asking for this one, keeps a
+          # missing nightly apart from a failed request.
+          published="$(gh release list --repo "${GITHUB_REPOSITORY}" --exclude-drafts --limit 1000 \
+            --json tagName --jq '.[] | select(.tagName == "nightly") | .tagName')"
+          if [[ -n "${published}" ]]; then
+            published="$(gh release view nightly --repo "${GITHUB_REPOSITORY}" \
+              --json targetCommitish --jq .targetCommitish)"
+          fi
+
+          build=true
+          if [[ "${GITHUB_EVENT_NAME}" == "schedule" && "${published}" == "${commit}" ]]; then
+            build=false
+            echo "Nothing to do: ${commit} is already the published nightly." >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+          echo "build=${build}" >> "${GITHUB_OUTPUT}"
+
+  ci:
+    name: Verify and build nightly artifacts
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.check.outputs.commit }}
+
+  publish:
+    name: Replace the nightly release
+    needs: [check, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the nightly commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+
+      - name: Download verified build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Add installer and launcher to release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp install.sh launcher.sh dist/
+          cd dist
+          sha256sum install.sh > install.sh.sha256
+          sha256sum launcher.sh > launcher.sh.sha256
+
+      # The new assets go to a draft first, so the old nightly is only missing
+      # for the moment between the last two commands.
+      - name: Publish the nightly
+        env:
+          COMMIT: ${{ needs.check.outputs.commit }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          stable_tag="$(gh release view --json tagName --jq .tagName)"
+          repository_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          notes="Automatic build of [\`${COMMIT:0:7}\`](${repository_url}/commit/${COMMIT}). It passed CI, but it is not a stable release.
+
+          [Changes since ${stable_tag}](${repository_url}/compare/${stable_tag}...${COMMIT})"
+
+          # A run that failed during the upload leaves its draft behind.
+          releases="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
+          if grep -qx nightly-next <<< "${releases}"; then
+            gh release delete nightly-next --yes
+          fi
+          gh release create nightly-next dist/* \
+            --draft \
+            --prerelease \
+            --target "${COMMIT}" \
+            --title "Nightly $(date -u +%Y-%m-%d) (${COMMIT:0:7})" \
+            --notes "${notes}"
+
+          tags="$(gh api "repos/${GH_REPO}/git/matching-refs/tags/nightly" --jq '.[].ref')"
+          if grep -qx refs/tags/nightly <<< "${tags}"; then
+            gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="${COMMIT}" -F force=true --silent
+          else
+            gh api -X POST "repos/${GH_REPO}/git/refs" -f ref=refs/tags/nightly -f sha="${COMMIT}" --silent
+          fi
+
+          if grep -qx nightly <<< "${releases}"; then
+            gh release delete nightly --yes
+          fi
+          gh release edit nightly-next --tag nightly --draft=false
