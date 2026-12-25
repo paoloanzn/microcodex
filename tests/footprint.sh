@@ -67,7 +67,7 @@ for required in "$binary" "$peak_rss"; do
 done
 
 # Settings from the caller's environment would change what is measured.
-unset MICROCODEX_EFFORT MICROCODEX_COMPACT_AT_TOKENS MICROCODEX_RETAINED_CONTEXT_TOKENS \
+unset MICROCODEX_EFFORT MICROCODEX_CONTEXT_WINDOW_TOKENS MICROCODEX_COMPACT_AT_TOKENS MICROCODEX_RETAINED_CONTEXT_TOKENS \
     MICROCODEX_TOOL_EXECUTION_TIMEOUT_SECONDS MICROCODEX_API_ENDPOINT
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/microcodex-footprint.XXXXXX") || exit 1

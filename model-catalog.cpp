@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <expected>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -74,10 +75,7 @@ std::expected<ModelContextLimits, std::string> parseModelEntry(const std::string
     if (maximum_window < window || usable_percent == 0 || usable_percent > 100) {
         return std::unexpected(concat({"Model '", name, "' has invalid context limits"}));
     }
-    const std::size_t default_compact_at = percentage(window, default_auto_compact_percent);
-    const std::size_t resolved_compact_at =
-        std::min<std::size_t>(compact_at.value_or(default_compact_at), default_compact_at);
-    if (resolved_compact_at == 0) {
+    if (percentage(window, default_auto_compact_percent) == 0 || compact_at == 0) {
         return std::unexpected(concat({"Model '", name, "' has an invalid compaction limit"}));
     }
 
@@ -86,8 +84,7 @@ std::expected<ModelContextLimits, std::string> parseModelEntry(const std::string
         .context_window_tokens = window,
         .maximum_context_window_tokens = maximum_window,
         .effective_context_window_percent = usable_percent,
-        .effective_context_window_tokens = percentage(window, usable_percent),
-        .compact_at_tokens = resolved_compact_at,
+        .compact_at_tokens = compact_at.value_or(std::numeric_limits<std::size_t>::max()),
     };
 }
 
@@ -140,12 +137,12 @@ const ModelContextLimits* findModelContextLimits(const std::span<const ModelCont
     return model == models.end() ? nullptr : &*model;
 }
 
-CompactionConfig compactionConfigForModel(const ModelContextLimits& model, const std::size_t retained_context_tokens) {
-    return {
-        .context_limit_tokens = model.effective_context_window_tokens,
-        .compact_at_tokens = model.compact_at_tokens,
-        .retained_context_tokens = retained_context_tokens,
-    };
+void applyContextWindow(CompactionConfig& config, const ModelContextLimits& model, const std::size_t requested) {
+    const std::size_t window = model.window(requested);
+    config.context_limit_tokens = percentage(window, model.effective_context_window_percent);
+    // Never zero, which would turn compaction off.
+    config.compact_at_tokens =
+        std::max<std::size_t>(std::min(model.compact_at_tokens, percentage(window, default_auto_compact_percent)), 1);
 }
 
 }  // namespace microcodex

@@ -315,6 +315,8 @@ std::expected<void, std::string> applyEnvironment(CodexApiConfig& config) {
         // model's catalog threshold.
         config.compact_at_tokens_override = compact_at;
     }
+    TRY(window, sizeSetting("MICROCODEX_CONTEXT_WINDOW_TOKENS"));
+    config.context_window_tokens = window.value_or(0);
     TRY(retained, sizeSetting("MICROCODEX_RETAINED_CONTEXT_TOKENS"));
     config.compaction.retained_context_tokens = retained.value_or(config.compaction.retained_context_tokens);
     // A sub-agent works on its parent's files, which the parent's turn
@@ -336,7 +338,7 @@ std::expected<void, std::string> applyEnvironment(CodexApiConfig& config) {
     return {};
 }
 
-std::expected<void, std::string> applyModelContextLimits(CodexApiConfig& config) {
+std::expected<void, std::string> loadModelCatalog(CodexApiConfig& config) {
     for (bool renewed = false;; renewed = true) {
         auto models = fetchModelContextLimits(config.endpoint, config.access_token, config.account_id);
         if (models) {
@@ -348,10 +350,8 @@ std::expected<void, std::string> applyModelContextLimits(CodexApiConfig& config)
         const bool expired = !renewed && models.error().contains("HTTP 401");
         if (!expired || !renewAccessToken(config)) return std::unexpected(std::move(models.error()));
     }
-    const ModelContextLimits* model = findModelContextLimits(config.models, config.model);
-    if (model == nullptr)
+    if (findModelContextLimits(config.models, config.model) == nullptr)
         return std::unexpected(concat({"Models API did not return metadata for '", config.model, "'"}));
-    config.compaction = compactionConfigForModel(*model, config.compaction.retained_context_tokens);
     return {};
 }
 
@@ -407,10 +407,11 @@ std::expected<CodexApiConfig, std::string> configureAgent(AgentRequest& request,
     if (const std::string_view endpoint = io::environmentValue("MICROCODEX_API_ENDPOINT"); !endpoint.empty()) {
         config.endpoint = endpoint;
     }
-    if (const auto applied = applyModelContextLimits(config); !applied) {
-        io::err() << "Warning: " << applied.error() << ". Using built-in context limits.\n";
+    if (const auto loaded = loadModelCatalog(config); !loaded) {
+        io::err() << "Warning: " << loaded.error() << ". Using built-in context limits.\n";
     }
     TRY_VOID(applyEnvironment(config));
+    selectModel(config, config.model);
     return config;
 }
 

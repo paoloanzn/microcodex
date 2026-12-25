@@ -250,6 +250,7 @@ there was no file.
 | `HOME` | | Used for `~/.codex` when `CODEX_HOME` is unset. If neither is set, every command that needs `auth.json` fails with `Cannot find OAuth credentials path: HOME is not set`. |
 | `MICROCODEX_EFFORT` | `medium` | Reasoning effort when `--effort` is absent. Same values as `--effort`. It is checked after the credentials are loaded, and an error starts with `MICROCODEX_EFFORT:` and has no usage text. |
 | `MICROCODEX_TOOL_EXECUTION_TIMEOUT_SECONDS` | `120` | Time limit for each call of a tool that has no limit of its own (see [timeouts](../concepts/tools.md#timeouts)); of the built-in tools, only `agent` has one. `0` disables it. The maximum is 31536000 (one year). |
+| `MICROCODEX_CONTEXT_WINDOW_TOKENS` | from the model catalog | [Context window](../concepts/context-compaction.md#limits) of every model, up to the model's maximum: a larger number uses the maximum. `0` uses each model's default. It has no effect on a model the catalog does not list. [`/context`](#slash-commands) changes it for the session. |
 | `MICROCODEX_COMPACT_AT_TOKENS` | from the model catalog | Context size that triggers compaction. It starts [in the background](../concepts/context-compaction.md#in-the-background) at 13/18 of this. `0` disables automatic compaction. It also applies after `/model`. |
 | `MICROCODEX_RETAINED_CONTEXT_TOKENS` | `64000` | Token budget for the user's messages that compaction keeps word for word. |
 | `MICROCODEX_WORKSPACE_SNAPSHOTS` | on | `0` turns off the [workspace snapshot](#workspace-snapshots) taken before each turn. Any other value leaves them on. |
@@ -333,6 +334,8 @@ command, so `/st` followed by Enter runs `/status`.
 | `/model NAME` | refused | Use `NAME` for the following turns, with its context limits. The change is saved, so `resume` continues with it. |
 | `/effort` | refused | Open a picker of the effort values, with the current one selected. |
 | `/effort LEVEL` | refused | Set the effort for the following turns. `LEVEL` is one of the [effort values](#prompt-and-interactive-session). |
+| `/context` | refused | Open a picker with the model's default context window, its maximum, and 500,000 tokens when that is between them. The title shows the current size. |
+| `/context TOKENS` | refused | Use a context window of `TOKENS`, up to the model's maximum, for the rest of the session, also after `/model` and for new sub-agents. `/context default` goes back to each model's default. |
 | `/compact` | refused | Compact all completed turns now, even when automatic compaction is off. The saved transcript is unchanged. |
 | `/rewind` | refused | Open a picker of recent user messages, with the newest one selected. |
 | `/rewind TURN` | refused | Drop turn `TURN` and every later turn, and put that turn's message in the composer to edit and send again. When the turn has a [workspace snapshot](#workspace-snapshots), first ask whether the files go back too. |
@@ -374,6 +377,20 @@ threshold, the notice says so, and the context is
 ```text
 • Model set to gpt-6.2-astra
   The context (250,112 tokens) is over this model's compaction limit, so it is compacted before the next request
+```
+
+`/context` shows the size in use, which is the model's maximum when a larger one
+was asked for. It is not saved, so a resumed conversation starts with
+`MICROCODEX_CONTEXT_WINDOW_TOKENS` or the model's default:
+
+```text
+• Context window set to 872,000 tokens, compacts at 784,800
+```
+
+It cannot be used when the catalog has no limits for the model:
+
+```text
+✗ /context: the models catalog has no context window for gpt-x
 ```
 
 `/compact` takes no arguments and does not add a turn. Esc or Ctrl-C can

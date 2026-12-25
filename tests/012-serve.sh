@@ -47,7 +47,7 @@ expect_process "T12.1: serve streams a tool turn as JSON lines and rejects bad c
         sh -c "$serve_session" serve-session "$log" \
         '{not json' '{"op":"bogus","id":"a"}' '{"op":"send","text":"Edit the requested file"}' \
         "$log turn_completed" <<'STDOUT' 3<<'STDERR'
-{"event":"commands","commands":[{"name":"model","description":"Choose the model for the next turns","arguments":"[name]","during_turn":false},{"name":"effort","description":"Choose how hard the model thinks","arguments":"[level]","during_turn":false},{"name":"compact","description":"Summarize the conversation context now","during_turn":false},{"name":"rewind","description":"Go back to an earlier message and edit it","arguments":"[turn] [files|chat]","during_turn":false},{"name":"fork","description":"Start a new conversation from an earlier message","arguments":"[turn] [files|chat]","during_turn":false},{"name":"resume","description":"Continue an earlier conversation of this directory","arguments":"[id]","during_turn":false},{"name":"new","description":"Start a new conversation","during_turn":false},{"name":"copy","description":"Copy the last answer","during_turn":false},{"name":"status","description":"Show the model, effort and context usage","during_turn":false},{"name":"ps","description":"List background commands and stop one","arguments":"[stop pid]","during_turn":true},{"name":"quit","description":"Exit MicroCodex","during_turn":true}]}
+{"event":"commands","commands":[{"name":"model","description":"Choose the model for the next turns","arguments":"[name]","during_turn":false},{"name":"effort","description":"Choose how hard the model thinks","arguments":"[level]","during_turn":false},{"name":"context","description":"Choose the size of the context window","arguments":"[tokens|default]","during_turn":false},{"name":"compact","description":"Summarize the conversation context now","during_turn":false},{"name":"rewind","description":"Go back to an earlier message and edit it","arguments":"[turn] [files|chat]","during_turn":false},{"name":"fork","description":"Start a new conversation from an earlier message","arguments":"[turn] [files|chat]","during_turn":false},{"name":"resume","description":"Continue an earlier conversation of this directory","arguments":"[id]","during_turn":false},{"name":"new","description":"Start a new conversation","during_turn":false},{"name":"copy","description":"Copy the last answer","during_turn":false},{"name":"status","description":"Show the model, effort and context usage","during_turn":false},{"name":"ps","description":"List background commands and stop one","arguments":"[stop pid]","during_turn":true},{"name":"quit","description":"Exit MicroCodex","during_turn":true}]}
 {"event":"conversation","id":"ID"}
 {"event":"error","message":"Invalid command: Expected a JSON string"}
 {"event":"error","id":"a","message":"Expected the op send with a text, command, answer or interrupt"}
@@ -394,4 +394,38 @@ expect_process "T12.11: the context is compacted in the background after a turn,
 {"event":"error","turn":"ID","message":"Codex API returned HTTP 400: refused again"}
 {"event":"text_delta","turn":"ID","text":"Four"}
 STDOUT
+STDERR
+
+# 900000 is above every model's maximum in the catalog.
+log=$TEST_WORKDIR/serve-context.log
+expect_process "T12.12: the context window is set by its variable and /context, up to the model's maximum, also for sub-agents" 0 \
+    run_with_mock context-window env CODEX_HOME="$serve_home" PATH="$TEST_BIN_DIR:$PATH" \
+        MICROCODEX_CONTEXT_WINDOW_TOKENS=900000 \
+        sh -c "($serve_session) | grep -E \"picker|notice|error\"" serve-session "$log" \
+        '{"op":"command","text":"/status"}' '{"op":"command","text":"/context"}' \
+        '{"op":"command","text":"/context 600000"}' '{"op":"send","text":"Ask a sub-agent"}' "$log false.*percent.:21" \
+        '{"op":"command","text":"/context 100000"}' \
+        '{"op":"command","text":"/context 600000"}' '{"op":"command","text":"/model gpt-5.6-sol"}' \
+        '{"op":"command","text":"/context"}' '{"op":"command","text":"/model gpt-6.2-sol"}' \
+        '{"op":"command","text":"/context default"}' '{"op":"command","text":"/context 500k"}' <<'STDOUT' 3<<'STDERR'
+{"event":"notice","message":"Model: gpt-6.3-astra\nReasoning effort: medium\nSaved turns: 0\nContext: 0 of 828,400 tokens (0.0%), compacts at 784,800"}
+{"event":"picker","title":"Context window: 872,000 tokens","selected":2,"options":[{"label":"272,000","description":"default","command":"/context default"},{"label":"500,000","command":"/context 500000"},{"label":"872,000","description":"maximum","command":"/context 872000"}]}
+{"event":"notice","message":"Context window set to 600,000 tokens, compacts at 540,000"}
+{"event":"notice","message":"Context window set to 100,000 tokens, compacts at 90,000\nThe context (120,000 tokens) is over this model's compaction limit, so it is compacted before the next request"}
+{"event":"notice","message":"Context window set to 600,000 tokens, compacts at 540,000"}
+{"event":"notice","message":"Model set to gpt-5.6-sol"}
+{"event":"picker","title":"Context window: 272,000 tokens","selected":0,"options":[{"label":"272,000","description":"default","command":"/context default"}]}
+{"event":"notice","message":"Model set to gpt-6.2-sol"}
+{"event":"notice","message":"Context window set to 500,000 tokens, compacts at 450,000"}
+{"event":"error","message":"Usage: /context [tokens|default]"}
+STDOUT
+STDERR
+
+expect_process "T12.13: /context needs the model's limits from the catalog" 0 \
+    run_with_mock hooks-models-only env CODEX_HOME="$serve_home" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -c 'echo "{\"op\":\"command\",\"text\":\"/context\"}" | microcodex --model other serve | grep error' \
+        <<'STDOUT' 3<<'STDERR'
+{"event":"error","message":"/context: the models catalog has no context window for other"}
+STDOUT
+Warning: Models API did not return metadata for 'other'. Using built-in context limits.
 STDERR

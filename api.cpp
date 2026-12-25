@@ -243,6 +243,15 @@ std::string reasoningEffortList() {
     return list;
 }
 
+bool selectModel(CodexApiConfig& config, const std::string_view model) {
+    const ModelContextLimits* limits = findModelContextLimits(config.models, model);
+    if (limits == nullptr) return false;
+    applyContextWindow(config.compaction, *limits, config.context_window_tokens);
+    if (config.compact_at_tokens_override) config.compaction.compact_at_tokens = *config.compact_at_tokens_override;
+    config.model = model;
+    return true;
+}
+
 std::expected<void, std::string> validateReasoningEffort(const std::string_view effort, const std::string_view source) {
     if (std::ranges::find(reasoning_effort_values, effort) != reasoning_effort_values.end()) return {};
     const bool missing = effort.empty();
@@ -576,7 +585,7 @@ std::expected<CodexApiStatus, std::string> CodexApi::status() const {
     std::vector<std::string> models;
     models.reserve(config_.models.size());
     for (const ModelContextLimits& model : config_.models) models.push_back(model.name);
-    return CodexApiStatus{
+    CodexApiStatus status{
         .model = config_.model,
         .reasoning_effort = config_.reasoning_effort,
         .saved_turns = conversation_file_ ? conversation_file_->turnCount() : 0,
@@ -586,6 +595,12 @@ std::expected<CodexApiStatus, std::string> CodexApi::status() const {
         .compaction_pending = config_.compaction.needed(tokens),
         .models = std::move(models),
     };
+    if (const ModelContextLimits* limits = findModelContextLimits(config_.models, config_.model); limits != nullptr) {
+        status.context_window_tokens = limits->window(config_.context_window_tokens);
+        status.default_context_window_tokens = limits->context_window_tokens;
+        status.maximum_context_window_tokens = limits->maximum_context_window_tokens;
+    }
+    return status;
 }
 
 std::expected<void, std::string> CodexApi::setReasoningEffort(std::string effort) {
@@ -612,13 +627,16 @@ std::expected<void, std::string> CodexApi::setModel(const std::string_view model
     return {};
 }
 
+std::expected<void, std::string> CodexApi::setContextWindow(const std::size_t tokens) {
+    const std::lock_guard lock(turn_mutex_);
+    TRY_VOID(requireIdle("change the context window"));
+    config_.context_window_tokens = tokens;
+    useModel(config_.model);
+    return {};
+}
+
 bool CodexApi::useModel(const std::string_view model) {
-    const ModelContextLimits* limits = findModelContextLimits(config_.models, model);
-    if (limits == nullptr) return false;
-    CompactionConfig compaction = compactionConfigForModel(*limits, config_.compaction.retained_context_tokens);
-    if (config_.compact_at_tokens_override) compaction.compact_at_tokens = *config_.compact_at_tokens_override;
-    config_.compaction = compaction;
-    config_.model = model;
+    if (!selectModel(config_, model)) return false;
     background_.reset();
     server_compaction_ = true;
     return true;
@@ -643,6 +661,11 @@ std::string CodexApi::model() const {
 std::string CodexApi::reasoningEffort() const {
     const std::lock_guard lock(turn_mutex_);
     return config_.reasoning_effort;
+}
+
+std::size_t CodexApi::requestedContextWindow() const {
+    const std::lock_guard lock(turn_mutex_);
+    return config_.context_window_tokens;
 }
 
 std::expected<std::vector<SavedTurn>, std::string> CodexApi::readHistoryBefore(const std::size_t cursor,

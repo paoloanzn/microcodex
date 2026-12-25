@@ -337,7 +337,8 @@ a picker needs no callbacks and the command validates its argument in one
 place. `/effort` with no argument returns an `OpenPicker` whose options are
 `/effort none` to `/effort persistent`. Choosing one runs that command, which
 returns an `UpdateApi` that calls `CodexApi::setReasoningEffort()`. `/model`
-works the same way with the catalog's models and `CodexApi::setModel()`.
+works the same way with the catalog's models and `CodexApi::setModel()`, and
+`/context` with `CodexApi::setContextWindow()`.
 
 `UpdateApi` is the one effect that carries code. The command only builds the
 function, and nothing runs until `Session` calls it:

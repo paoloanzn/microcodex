@@ -606,14 +606,17 @@ bool restrictedVariable(const std::string_view variable) {
     return std::ranges::find(restricted, key) != restricted.end();
 }
 
-// The environment of a program: `variable`, unless it is null, and then ours.
-std::vector<char*> programEnvironment(char* variable, const bool restricted) {
+// The environment of a program: ours, with `variables` replacing those of the
+// same name. A program may use either of two entries with one name.
+std::vector<char*> programEnvironment(const std::span<std::string> variables, const bool restricted) {
     std::vector<char*> environment;
-    // getenv() returns the first match, so the variable goes first.
-    if (variable != nullptr) environment.push_back(variable);
+    for (std::string& variable : variables) environment.push_back(variable.data());
     // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): environ is a null-terminated C array.
     for (char** entry = environ; *entry != nullptr; ++entry) {
-        if (!restricted || !restrictedVariable(*entry)) environment.push_back(*entry);
+        const std::string_view inherited = *entry;
+        const std::string_view name = inherited.substr(0, inherited.find('=') + 1);
+        if (std::ranges::any_of(variables, [name](const std::string& set) { return set.starts_with(name); })) continue;
+        if (!restricted || !restrictedVariable(inherited)) environment.push_back(*entry);
     }
     environment.push_back(nullptr);
     return environment;
@@ -625,7 +628,7 @@ std::expected<BashCommandResult, std::string> runHookCommand(const std::string& 
                                                              const std::size_t timeout_seconds,
                                                              const std::stop_token stop_token) {
     const std::string_view shell = io::environmentValue("SHELL");
-    std::vector<char*> environment = programEnvironment(nullptr, true);
+    std::vector<char*> environment = programEnvironment({}, true);
     return runProcess({std::string(shell.empty() ? "/bin/sh" : shell), "-lc", command}, stop_token,
                       {.deadline = Clock::now() + std::chrono::seconds(timeout_seconds),
                        .environment = environment.data(),
@@ -633,9 +636,10 @@ std::expected<BashCommandResult, std::string> runHookCommand(const std::string& 
 }
 
 std::expected<BashCommandResult, std::string> runProgram(const std::vector<std::string>& arguments,
-                                                         std::string variable, const std::stop_token stop_token,
+                                                         const std::stop_token stop_token,
+                                                         const std::span<std::string> variables,
                                                          const std::size_t timeout_seconds) {
-    std::vector<char*> environment = programEnvironment(variable.data(), false);
+    std::vector<char*> environment = programEnvironment(variables, false);
     ProcessOptions options{.environment = environment.data()};
     if (timeout_seconds != 0) options.deadline = Clock::now() + std::chrono::seconds(timeout_seconds);
     return runToEnd(arguments, stop_token, options);

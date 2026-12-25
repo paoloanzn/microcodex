@@ -33,16 +33,25 @@ Before an online run, `main.cpp` replaces the first two with values from the
 - `compact_at_tokens` = the model's `auto_compact_token_limit`, but never more
   than 90% of `context_window`.
 
+`MICROCODEX_CONTEXT_WINDOW_TOKENS` and `/context` replace `context_window` in
+both, for every model, but never go above the model's `max_context_window`
+(`ModelContextLimits::window()`). `CodexApiConfig::context_window_tokens` holds
+the number that was asked for, so it applies again after `/model`, and the
+`agent` tool passes it on to sub-agents. It is not saved with the conversation.
+A larger window means fewer compactions, but every request sends more context,
+which uses a plan's allowance faster.
+
 `MICROCODEX_COMPACT_AT_TOKENS` and `MICROCODEX_RETAINED_CONTEXT_TOKENS`
 override the catalog values. Setting `MICROCODEX_COMPACT_AT_TOKENS=0` turns
 automatic compaction off, also in the background.
 
 `main.cpp` keeps the whole catalog in `CodexApiConfig::models`.
 `CodexApi::setModel()`, called by `/model`, replaces the first two values with
-the new model's and keeps the `MICROCODEX_COMPACT_AT_TOKENS` override. A
-context that is larger than the new threshold is compacted by the usual check
-before the next request, so switching to a smaller model needs no extra
-step.
+the new model's and keeps the `MICROCODEX_COMPACT_AT_TOKENS` override. Both it
+and `CodexApi::setContextWindow()`, called by `/context`, do so with
+`selectModel()`. A context that is larger than the new threshold is compacted
+by the usual check before the next request, so switching to a smaller model or
+window needs no extra step.
 
 ## When compaction runs
 
