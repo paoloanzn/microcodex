@@ -279,7 +279,7 @@ def validate_scenario!(scenario, request_number, payload)
     assert(input_text(payload) == "Say hello from two arguments",
            "CLI prompt arguments were not joined and sent")
     instructions = payload.fetch("instructions")
-    assert(instructions.include?("You are MicroCodex, an agent based on GPT-5"),
+    assert(instructions.include?("You are Microcodex, an agent based on GPT-6"),
            "upgraded coding-agent prompt was not sent")
     assert(!instructions.include?("### Formatting rules"),
            "trimmed formatting-rules section is still present")
