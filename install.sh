@@ -24,7 +24,8 @@ Usage: install.sh [--release TAG]
 Install the latest MicroCodex release for this computer.
 
 Options:
-  --release TAG  Install a specific release tag, such as v0.1.0.
+  --release TAG  Install a specific release tag, such as v0.1.0, or nightly
+                 for the newest nightly build and its updates.
   -h, --help     Show this help.
 
 Environment:
@@ -155,9 +156,9 @@ cleanup() {
 
 parse_args "$@"
 
-if [ "$RELEASE" != "latest" ] &&
+if [ "$RELEASE" != "latest" ] && [ "$RELEASE" != "nightly" ] &&
   ! printf '%s\n' "$RELEASE" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
-  echo "Invalid release tag: $RELEASE. Expected latest or a tag such as v1.2.3." >&2
+  echo "Invalid release tag: $RELEASE. Expected latest, nightly or a tag such as v1.2.3." >&2
   exit 1
 fi
 
@@ -271,6 +272,13 @@ actual_binary_digest="$(file_sha256 "$tmp_dir/$binary")"
 if [ -z "$expected_binary_digest" ] || [ "$actual_binary_digest" != "$expected_binary_digest" ]; then
   echo "Extracted MicroCodex binary checksum did not match." >&2
   exit 1
+fi
+
+# A nightly's launcher must look for updates in the nightly release. The
+# latest stable release would otherwise show up as an update.
+if [ "$RELEASE" = "nightly" ]; then
+  sed 's/^RELEASE_CHANNEL=.*/RELEASE_CHANNEL="nightly"/' "$launcher_path" > "$launcher_path.nightly"
+  launcher_path="$launcher_path.nightly"
 fi
 
 step "Installing launcher to $BIN_PATH"
