@@ -389,6 +389,7 @@ std::expected<CodexApiConfig, std::string> configureAgent(AgentRequest& request,
     // A one-shot prompt has no user to answer ask_user_question.
     const bool interactive = !request.prompt;
     auto config = makeCodingAgentConfig(std::move(request.model).value_or(std::string(default_model)), interactive);
+    config.interactive = interactive;
     config.resume_conversation = std::move(resume_path);
     applyOAuthCredentials(config, credentials);
     // Validate the effort before any network attempt so a bad value fails

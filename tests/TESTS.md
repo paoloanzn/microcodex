@@ -66,7 +66,8 @@ prove that both partial assistant output and interrupted function calls are
 replayed when the user sends `continue`.
 Conversation scenarios also cover durable JSONL turns, listing and walking
 saved history, exact replay after resume, which conversation `--continue`
-picks, a turn whose process is killed, compaction checkpoints, and the
+picks, a turn whose process is killed, compaction checkpoints, compaction by the
+server during a turn, in the background and with a summary as fallback, and the
 invariant that compaction never removes the durable transcript.
 Workspace snapshot scenarios drive `/rewind` and `/fork` through the real UI
 in a scratch git repository: a rewind that restores a file the edit tool

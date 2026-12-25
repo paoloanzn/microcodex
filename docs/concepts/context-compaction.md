@@ -2,16 +2,17 @@
 
 Every request carries the whole conversation (see
 [conversation state](conversation-state.md)), so a long session eventually
-gets close to the model's context window. **Compaction** then asks the model
-to summarize the older turns and replaces them with that summary. The newest
-turns normally stay word for word. This page explains when compaction runs, how it
-picks the turns to summarize, and how it is saved.
+gets close to the model's context window. **Compaction** then replaces the
+conversation so far with a short form of it. This page explains when that
+happens, what the model still sees, and how it is saved.
 
-The work is split in two. `ContextCompactor` (`context-compaction.cpp`) is
-pure policy: given a view of the context it decides what to cut and builds
-the new item list, with no I/O. `CodexApi::compactContext()` (`api.cpp`)
-does the rest: it requests the summary, saves the checkpoint and installs the
-new state.
+It works as in Codex: the server compacts the conversation, usually in the
+background while the turn goes on, and the user's own messages stay word for
+word. When the server cannot do it, the model writes a text summary instead.
+
+`context-compaction.cpp` holds the parts without I/O: the thresholds, the
+choice of the messages to keep and the summary prompt. `CodexApi` (`api.cpp`)
+does the rest.
 
 ## Limits
 
@@ -21,7 +22,7 @@ new state.
 |---|---|---|
 | `context_limit_tokens` | The usable context window. | 258,400 |
 | `compact_at_tokens` | Compact when the context reaches this size. | 244,800 |
-| `retained_context_tokens` | Budget for the recent turns kept word for word. | 20,480 |
+| `retained_context_tokens` | Budget for the user's messages kept word for word. | 64,000 |
 
 The built-in values are a fallback for a model with a 272,000-token window.
 Before an online run, `main.cpp` replaces the first two with values from the
@@ -34,7 +35,7 @@ Before an online run, `main.cpp` replaces the first two with values from the
 
 `MICROCODEX_COMPACT_AT_TOKENS` and `MICROCODEX_RETAINED_CONTEXT_TOKENS`
 override the catalog values. Setting `MICROCODEX_COMPACT_AT_TOKENS=0` turns
-automatic compaction off.
+automatic compaction off, also in the background.
 
 `main.cpp` keeps the whole catalog in `CodexApiConfig::models`.
 `CodexApi::setModel()`, called by `/model`, replaces the first two values with
@@ -45,7 +46,7 @@ step.
 
 ## When compaction runs
 
-`ContextCompactor::needed()` compares the context size with the threshold,
+`CompactionConfig::needed()` compares the context size with the threshold,
 which is the smaller of `compact_at_tokens` and `context_limit_tokens`. The
 size is the larger of two numbers:
 
@@ -58,99 +59,110 @@ size is the larger of two numbers:
 The estimate matters because the reported count is one request old. A large
 tool output appended since then is only seen by the estimate.
 
-`compactContext()` checks at four points in a turn:
+`compactContext()` checks at three points in a turn:
 
-1. Before the user message is appended, so a full context is reduced before
-   the new turn begins.
-2. After the user message is appended.
-3. After every batch of tool outputs.
-4. When a request fails with a context window error. This check is
-   **forced**: it skips `needed()`, keeps no recent turns, and happens at most
-   once per turn. The request is then retried.
+1. After the user message is appended. Only what came before the message is
+   compacted.
+2. After every batch of tool outputs. The running turn is compacted too.
+3. When a request fails with a context window error. This happens at most once
+   per turn, whatever the size. The newest tool outputs are left out of the
+   compaction request until it is a quarter smaller, and then the turn's
+   request is sent again.
 
-Between turns, the interactive [`/compact` command](../reference/cli.md#slash-commands)
-uses the same forced check. It summarizes all completed turns, even below the
-threshold or with automatic compaction off. It writes a checkpoint without
-adding a turn. If there are no turns since the last summary, it reports that
-there are no completed turns to compact and makes no request.
+Between turns, the [`/compact` command](../reference/cli.md#slash-commands)
+compacts the whole context, even below the threshold or with automatic
+compaction off. It writes a checkpoint without adding a turn. If nothing was
+added since the last compaction, it reports that there are no completed turns
+to compact and makes no request.
 
-## Choosing the cut
+## In the background
 
-The items of the turn that is running are **protected**: they are never
-summarized, because the model is in the middle of using them. Everything
-before them is made of completed turns, plus the previous summary if there is
-one.
+`compactInBackground()` sends the compaction request early, on a thread of its
+own, so that the turn does not have to wait for it. It starts when the context
+reaches 13/18 of `compact_at_tokens`, which is 65% of the window when
+`compact_at_tokens` is 90% of it. It is called after a batch of tool outputs
+and after a completed turn, except at the end of a one-shot run, which has no
+next turn.
 
-`ContextCompactor::plan()` walks the completed turns from newest to oldest
-and keeps adding whole turns while they fit in `retained_context_tokens`.
-Everything older is summarized, including an earlier summary. Because the cut
-always falls on a turn boundary, a function call is never separated from its
-output.
+The request covers every item that exists at that moment. The next
+`compactContext()` after the answer has arrived installs it, and the items
+added meanwhile stay behind it, word for word. If the context reaches the
+threshold first, `compactContext()` waits for the answer instead of sending a
+second request.
+
+A background request is not retried, and its failure is not reported. The
+context is then compacted at the threshold as usual. There is one background
+request per compaction, and it is dropped when the conversation or the model
+changes.
+
+## What the model sees afterwards
+
+A compacted context starts with a **head**, which stands for everything that
+was compacted:
+
+1. The user's messages, from the newest back, as long as they fit in
+   `retained_context_tokens` and in a third of `compact_at_tokens`. The oldest
+   one that is kept may be shortened. Messages that MicroCodex wrote in the
+   user's name, such as `<turn_aborted>`, are not kept.
+2. The server's compaction item, or the text summary.
 
 ```mermaid
 flowchart LR
     subgraph before["context_.items before"]
         direction LR
-        b0["summary<br/>(generation 1)"] --- b1["turn 4"] --- b2["turn 5"] --- b3["turn 6"] --- b4["turn 7"] --- b5["active turn"]
+        b0["head<br/>(generation 1)"] --- b1["turn 4"] --- b2["running turn,<br/>when the request<br/>was sent"] --- b3["running turn,<br/>added since"]
     end
     subgraph after["context_.items after"]
         direction LR
-        a0["new summary<br/>(generation 2)"] --- a1["turn 6"] --- a2["turn 7"] --- a3["active turn"]
+        a0["user's messages"] --- a1["compaction item<br/>(generation 2)"] --- a2["running turn,<br/>added since"]
     end
-    before -->|"summarize: summary, turns 4–5<br/>keep: turns 6–7 (fit the budget)"| after
+    before -->|"compact: head, turn 4, start of the running turn"| after
 ```
 
-The plan is a `CompactionPlan`. Its key values are `retained_start` (the first
-kept item), `through_turn` (the last completed turn) and `keep_from_turn` (the
-first kept turn). Planning fails, and nothing is compacted, when:
+A cut never separates a function call from its output, because it is always
+made after a whole batch of outputs, or before a turn.
 
-- there is no completed turn before the active one;
-- every completed turn fits the budget, so nothing older than the kept turns
-  is left to summarize (an existing summary is not summarized on its own);
-- the boundaries do not match the items, which would be a bug.
+## The request
 
-An automatic check treats a failed plan as "nothing to do" and lets the
-request go ahead. A forced check reports it as an error, which fails the turn.
+`requestCompaction()` sends a normal request with one more item at the end:
 
-If even the newest completed turn is larger than the budget, no turn is kept
-and all completed turns are summarized.
+```json
+{"type":"compaction_trigger"}
+```
 
-## Requesting the summary
+The server answers with one item, `{"type":"compaction","encrypted_content":"…"}`.
+Only the server can read it. MicroCodex saves it and sends it back unchanged,
+like a reasoning item.
 
-`CodexApi::requestSummary()` sends a separate request to the same endpoint:
+The rest of the request, with its headers, is the same as that of the request
+before it, so the server can reuse the prompt it has cached. The conversation
+is at its longest at this point, and other instructions or tools would make the
+server read all of it again.
 
-- `input` is the same as in a normal request, up to the last item to
-  summarize, followed by one more user message;
-- that message is `ContextCompactor::summaryInstructions()`, which asks for
-  the user's goal and constraints, decisions, files touched, commands and
-  results, open errors, and remaining work;
-- `instructions` and `tools` are those of a normal request, but `tool_choice`
-  is `"none"`, so the model can only answer with text;
-- no events are emitted, so the UI does not show the summary as an answer.
+### The text summary
 
-The request starts exactly like the one before it so that the server can
-reuse the prompt it has cached. The conversation is at its longest at this
-point, and other instructions or tools would make the server read all of it
-again.
+If the request fails, or the answer has no compaction item, `requestCompaction()`
+sends `summaryRequestItem()` in place of the trigger, with `tool_choice` set to
+`"none"`, and emits a `Notice`. The answer's text becomes the summary, in
+`<conversation_summary>` tags. After an HTTP 4xx answer, or one without a
+compaction item, only summaries are requested until the model changes.
 
-The answer text becomes the summary. An empty summary is an error. Like Codex,
-there is no size limit on the summary.
+No summary is requested when it would fail the same way: after an interrupt, a
+lost connection, a rate limit or a context window error.
 
 ## Installing the result
 
-`ContextCompactor::prepare()` builds the new state from the plan and the
-summary: one summary item, followed by every item from `retained_start` on,
-with the turn boundaries shifted to match. It also builds the
-`CompactionCheckpoint` record.
-
-`compactContext()` then:
+`installCompaction()`:
 
 1. Appends the checkpoint to the conversation file. If this fails, the
    in-memory state is left untouched and the error is returned.
-2. Replaces `context_.items` and `context_.completed_turns`, and moves the protected
-   start index by the same amount.
-3. Sets `context_.has_summary`, increases `context_.compaction_generation`, resets the
-   reported token count and clears the turn state.
+2. Replaces `context_.items`, moves the turn boundaries by the same amount,
+   increases `context_.compaction_generation` and resets the reported token
+   count.
+3. When the running turn itself was compacted, moves its items to
+   `compacted_turn_items_`, so that the turn is still saved whole, and keeps
+   the context from before the turn in `context_before_turn_`, in case the turn
+   fails.
 
 Writing the checkpoint first means that a crash at any point leaves a file
 that resumes either to the old state or to the new one.
@@ -162,12 +174,14 @@ and the checkpoint only says where the model's view starts:
 
 ```json
 {"type":"turn","number":1,"id":"71e514b5-…","items":[…]}
-{"type":"checkpoint","generation":1,"through_turn":1,"keep_from_turn":2,"summary":"The seed established compactable state."}
+{"type":"checkpoint","generation":1,"through_turn":1,"keep_from_turn":2,"skip_items":0,"items":[…]}
 {"type":"turn","number":2,"id":"26fb5212-…","items":[…]}
 ```
 
-On resume, the last checkpoint supplies the summary item, and only turns from
-`keep_from_turn` on are loaded into `context_.items`. `microcodex show` and the
-interactive history still read every turn, so the user can see the whole
-conversation even though the model only sees the summary. The record format is
-in [conversation files](../reference/conversation-files.md#checkpoint).
+On resume, the last checkpoint supplies the head, and only turns from
+`keep_from_turn` on are loaded into `context_.items`, without the first
+`skip_items` items of that turn. A checkpoint made during a turn is saved after
+that turn. `microcodex show` and the interactive history still read every turn,
+so the user can see the whole conversation even though the model does not. The
+record format is in
+[conversation files](../reference/conversation-files.md#checkpoint).
