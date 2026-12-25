@@ -411,7 +411,7 @@ std::expected<CodexApiConfig, std::string> configureAgent(AgentRequest& request,
         io::err() << "Warning: " << loaded.error() << ". Using built-in context limits.\n";
     }
     TRY_VOID(applyEnvironment(config));
-    selectModel(config, std::string(config.model));
+    selectModel(config, config.model);
     return config;
 }
 

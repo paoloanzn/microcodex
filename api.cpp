@@ -631,7 +631,7 @@ std::expected<void, std::string> CodexApi::setContextWindow(const std::size_t to
     const std::lock_guard lock(turn_mutex_);
     TRY_VOID(requireIdle("change the context window"));
     config_.context_window_tokens = tokens;
-    useModel(std::string(config_.model));
+    useModel(config_.model);
     return {};
 }
 
