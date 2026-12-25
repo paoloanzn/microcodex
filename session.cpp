@@ -139,10 +139,11 @@ std::expected<void, std::string> Session::open() {
 // or hangs, nothing is shown rather than an old state.
 void Session::checkPullRequest(const std::stop_token& stop) {
     if (!gitRootDepth()) return;
+    std::string variable = "GH_PROMPT_DISABLED=1";
     const auto result =
         runProgram({"gh", "pr", "view", "--json", "number,state,isDraft,reviewDecision,statusCheckRollup", "--jq",
                     std::string(pull_request_filter)},
-                   "GH_PROMPT_DISABLED=1", stop, 30);
+                   stop, {&variable, 1}, 30);
     if (stop.stop_requested() || (result && result->error_code == 127)) return;
     std::string text;
     if (result && result->error_code == 0) text = result->output.substr(0, result->output.find('\n'));

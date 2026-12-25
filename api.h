@@ -75,6 +75,9 @@ struct CodexApiConfig {
     // models and takes their context limits from it. Empty when the catalog
     // could not be read, which makes setModel() refuse every model.
     std::vector<ModelContextLimits> models;
+    // The context window asked for with MICROCODEX_CONTEXT_WINDOW_TOKENS or
+    // /context, for every model. Zero uses each model's default.
+    std::size_t context_window_tokens = 0;
     // MICROCODEX_COMPACT_AT_TOKENS. When set, it replaces the catalog's
     // compaction threshold for every model, including after setModel().
     std::optional<std::size_t> compact_at_tokens_override;
@@ -92,6 +95,10 @@ struct CodexApiConfig {
     std::vector<std::shared_ptr<const ToolBase>> tools;
 };
 
+// Sets the model and the context limits it gets with the window and threshold
+// overrides. Returns false, changing nothing, when the catalog lacks the model.
+bool selectModel(CodexApiConfig& config, std::string_view model);
+
 // Settings and context usage reported by CodexApi::status().
 struct CodexApiStatus {
     std::string model;
@@ -108,6 +115,11 @@ struct CodexApiStatus {
     bool compaction_pending = false;
     // The models setModel() accepts, in catalog order.
     std::vector<std::string> models;
+    // The current context window, and the model's default and maximum. All are
+    // zero when the catalog does not list the model.
+    std::size_t context_window_tokens = 0;
+    std::size_t default_context_window_tokens = 0;
+    std::size_t maximum_context_window_tokens = 0;
 };
 
 struct CodexApiResponse {
@@ -202,6 +214,8 @@ public:
     // limits. The change is saved in the conversation file, so a resumed
     // conversation continues with it.
     std::expected<void, std::string> setModel(std::string_view model);
+    // Changes CodexApiConfig::context_window_tokens. It is not saved.
+    std::expected<void, std::string> setContextWindow(std::size_t tokens);
 
     // Prevents future turns and interrupts one that is currently active.
     // CodexApi owns no worker thread, so the caller remains responsible for
@@ -217,10 +231,12 @@ public:
     // initializeConversation() has saved it.
     [[nodiscard]] std::optional<std::string> conversationId() const;
 
-    // The model and reasoning effort of the next request. Unlike status(),
-    // these can be read during a turn, for example by a tool.
+    // The model, reasoning effort and CodexApiConfig::context_window_tokens of
+    // the next request. Unlike status(), these can be read during a turn, for
+    // example by a tool.
     [[nodiscard]] std::string model() const;
     [[nodiscard]] std::string reasoningEffort() const;
+    [[nodiscard]] std::size_t requestedContextWindow() const;
 
 private:
     static constexpr std::string_view interrupted_message = "Codex turn was interrupted";

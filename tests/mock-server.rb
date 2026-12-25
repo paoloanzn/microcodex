@@ -343,6 +343,11 @@ def validate_scenario!(scenario, request_number, payload)
     end
   when "sub-agent"
     validate_sub_agent!(request_number, payload)
+  when "context-window"
+    # Requests 0 and 3 come from the parent, 1 and 2 from its sub-agent.
+    if request_number == 2
+      assert(sub_agent_output(payload)["stdout"] == "600000", "/context did not set the sub-agent's context window")
+    end
   when "sub-agent-interrupt"
     validate_coding_tools!(payload)
     assert(tool_names(payload).include?("agent") == request_number.zero?,
@@ -1001,6 +1006,17 @@ def response_for(scenario, request_number)
   when "hooks", "hook-deny", "hook-steer", "hook-timeout"
     body = request_number.zero? ? tool_call_response : message_response(request_number == 1 ? "First" : "Second")
     [200, "OK", "text/event-stream", body]
+  when "context-window"
+    body = case request_number
+           when 0 then sub_agent_call_response(task: "Print the context window")
+           when 1
+             sse({type: "response.output_item.done",
+                  item: {type: "function_call", call_id: "call_window", name: "bash",
+                         arguments: JSON.generate(command: "printf %s \"$MICROCODEX_CONTEXT_WINDOW_TOKENS\"")}},
+                 completed)
+           else message_response("The window is set", input_tokens: 120_000)
+           end
+    [200, "OK", "text/event-stream", body]
   when "sub-agent" then [200, "OK", "text/event-stream", sub_agent_response(request_number)]
   when "sub-agent-interrupt"
     body = request_number.zero? ? sub_agent_call_response(task: "Run a long command") : long_command_call_response
@@ -1270,7 +1286,7 @@ expected_requests = if COMPACTION_STEPS.key?(scenario)
                       2
                     elsif scenario == "slash-commands"
                       13
-                    elsif %w[background receipt].include?(scenario)
+                    elsif %w[background receipt context-window].include?(scenario)
                       4
                     elsif scenario == "background-prompt"
                       100
@@ -1362,7 +1378,7 @@ while request_number < expected_requests
       FileUtils.mkdir_p(request_directory)
       if request_line.start_with?("GET ")
         # Every MicroCodex process queries it once, and a sub-agent is another process.
-        assert(!models_requested || scenario.start_with?("sub-agent", "crash"), "models endpoint was queried more than once")
+        assert(!models_requested || scenario.start_with?("sub-agent", "crash", "context-window"), "models endpoint was queried more than once")
         validate_models_request!(request_line, headers)
         models_requested = true
         File.binwrite(File.join(request_directory, "models-request.txt"),
