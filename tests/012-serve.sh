@@ -378,3 +378,20 @@ expect_process "T12.10: serve reports the branch's pull request, and checks it a
 {"event":"pull_request","text":"PR #7 line two changed"}
 STDOUT
 STDERR
+
+# The server refuses the second and the third turn. The second one starts while
+# the first is compacted in the background, and the third is itself compacted.
+# shellcheck disable=SC2034 # run.sh runs each case from case_cwd.
+case_cwd=$serve_project
+log=$TEST_WORKDIR/serve-compaction.log
+expect_process "T12.11: the context is compacted in the background after a turn, and a failed turn is taken back" 0 \
+    run_with_mock compaction-serve env CODEX_HOME="$serve_home" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -c "($serve_session) | grep -E \"text_delta|error\"" serve-session "$log" \
+        '{"op":"send","text":"First"}' "$log turn_completed" '{"op":"send","text":"Second"}' "$log refused" \
+        '{"op":"send","text":"Third"}' "$log refused.again" '{"op":"send","text":"Fourth"}' "$log completed.*Four" <<'STDOUT' 3<<'STDERR'
+{"event":"text_delta","turn":"ID","text":"One"}
+{"event":"error","turn":"ID","message":"Codex API returned HTTP 400: refused"}
+{"event":"error","turn":"ID","message":"Codex API returned HTTP 400: refused again"}
+{"event":"text_delta","turn":"ID","text":"Four"}
+STDOUT
+STDERR

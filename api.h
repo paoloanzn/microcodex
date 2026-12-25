@@ -15,6 +15,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "context-compaction.h"
@@ -68,7 +69,7 @@ struct CodexApiConfig {
     CompactionConfig compaction{
         .context_limit_tokens = 258'400,
         .compact_at_tokens = 244'800,
-        .retained_context_tokens = std::size_t{20} * 1024,
+        .retained_context_tokens = 64'000,
     };
     // The /models catalog read at startup. setModel() accepts only these
     // models and takes their context limits from it. Empty when the catalog
@@ -77,6 +78,9 @@ struct CodexApiConfig {
     // MICROCODEX_COMPACT_AT_TOKENS. When set, it replaces the catalog's
     // compaction threshold for every model, including after setModel().
     std::optional<std::size_t> compact_at_tokens_override;
+    // Whether more turns can follow one. Without them, a context that is
+    // compacted in the background when a turn ends would never be used.
+    bool interactive = false;
     bool persist_conversation = true;
     // Mark the saved conversation as a sub-agent's, so it is not offered to resume.
     bool sub_agent = false;
@@ -150,7 +154,7 @@ public:
                                                                          std::size_t maximum_bytes) const;
     [[nodiscard]] std::size_t savedTurnCount() const;
 
-    // Summarizes all completed turns without sending a user message. Like
+    // Compacts all completed turns without sending a user message. Like
     // sendUserMessage(), this blocks and can be interrupted from another thread.
     std::expected<void, std::string> compactConversation();
 
@@ -241,17 +245,33 @@ private:
     std::expected<void, std::string> performRequest(const std::string& request_body, std::stop_token stop_token,
                                                     std::string_view turn_id, bool emit_events,
                                                     ModelResponse& received);
-    std::expected<std::string, std::string> requestSummary(std::span<const std::string> items,
-                                                           std::stop_token stop_token);
-    std::expected<void, std::string> compactContext(std::stop_token stop_token, std::size_t& protected_start,
-                                                    bool force);
-    // The input is the user instructions, then items. A summary request adds
-    // final_item and forbids tool calls, but is otherwise the same, so the
-    // server can reuse the prompt it cached for the conversation.
+    [[nodiscard]] std::vector<std::string> requestHeaders() const;
+
+    // Why the context is compacted: it may have reached the threshold, a
+    // request did not fit, or the user asked for it.
+    enum class Compaction : std::uint8_t { Check, Overflow, Manual };
+    // Compacts the items before `cut` when it is time to. `turn_start` is
+    // where the running turn starts, and it moves with the items.
+    std::expected<void, std::string> compactContext(std::stop_token stop_token, std::size_t& turn_start,
+                                                    std::size_t cut, Compaction reason);
+    // Returns the item that stands for `items`: the server's, or a summary
+    // when the server cannot compact.
+    std::expected<std::string, std::string> requestCompaction(std::span<const std::string> items,
+                                                              std::stop_token stop_token);
+    std::expected<void, std::string> installCompaction(std::string item, std::size_t cut, std::size_t& turn_start,
+                                                       const std::stop_token& stop_token);
+    // Takes the running turn back out of the context.
+    void restoreContext(std::size_t turn_start);
+    // Starts to compact the whole context on another thread when it is large
+    // enough, so that the result is there before it is needed.
+    void compactInBackground();
+    // The input is the user instructions, then items. A compaction request
+    // adds final_item, but is otherwise the same, so the server can reuse the
+    // prompt it cached for the conversation. Only a summary forbids tool calls.
     std::expected<std::string, std::string> buildRequestBody(std::span<const std::string> items,
                                                              std::string_view final_item = {}) const;
     // The size of the history and the user instructions message.
-    [[nodiscard]] ContextUsage contextUsage() const;
+    [[nodiscard]] std::size_t contextTokens() const;
     // Refuses `action` while a turn is running. The caller holds turn_mutex_.
     [[nodiscard]] std::expected<void, std::string> requireIdle(std::string_view action) const;
     HookTurn hookTurn(std::string_view id, const std::stop_token& token) const;
@@ -262,20 +282,30 @@ private:
     CodexApiConfig config_;
     // config_.user_instructions as a user message item, or empty.
     std::string user_instructions_item_;
-    ContextCompactor compactor_;
     CodexEventEmitter* events_ = nullptr;
     // What the model has seen of the conversation. Only the thread that runs
     // a turn changes it.
     struct Context {
         std::vector<std::string> items;
         std::vector<TurnBoundary> completed_turns;
-        bool has_summary = false;
+        // The items at the start that stand for compacted ones, and how many
+        // items of the first turn after them they cover.
+        std::size_t head = 0;
+        std::uint64_t skipped_items = 0;
         std::uint64_t compaction_generation = 0;
+        // A context is compacted in the background at most once.
+        bool background_tried = false;
         std::size_t reported_input_tokens = 0;
         std::string turn_state;
         std::uint64_t turn_number = 0;
     };
     Context context_;
+    // Once the running turn itself is compacted: its items that are no longer
+    // in the context, and the context to return to if the turn fails.
+    std::vector<std::string> compacted_turn_items_;
+    std::optional<Context> context_before_turn_;
+    // Cleared for a model or endpoint that cannot compact.
+    bool server_compaction_ = true;
     TurnRecord turn_record_;
     std::optional<ConversationFile> conversation_file_;
     bool conversation_initialized_ = false;
@@ -295,6 +325,21 @@ private:
     std::string steer_;
     bool steerable_ = false;
     bool interrupted_ = false;
+
+    // A compaction request on its own thread. It borrows nothing from the
+    // conversation, which goes on meanwhile.
+    struct BackgroundCompaction {
+        // The compacted items are those before this index.
+        std::size_t cut;
+        std::string endpoint;
+        std::vector<std::string> headers;
+        std::string body;
+        ModelResponse received;
+        std::atomic<bool> done = false;
+        // Destroyed first: it stops and joins the thread that uses the members above.
+        std::jthread thread;
+    };
+    std::unique_ptr<BackgroundCompaction> background_;
 };
 
 }  // namespace microcodex

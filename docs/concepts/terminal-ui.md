@@ -314,7 +314,7 @@ prevent `mutable` members, global variables or I/O:
 - **No I/O in `run()`.** `run()` runs on the main thread, between two frames,
   so a slow file or network call freezes the screen. Work like that needs an
   effect that the UI runs on the worker thread, as `/compact` does for its
-  summary request and `/resume` for its list of conversations.
+  request and `/resume` for its list of conversations.
 
 ### Effects
 
@@ -323,7 +323,7 @@ prevent `mutable` members, global variables or I/O:
 | `ShowNotice{text}`, `ShowError{text}` | Shows a `Notice` or `Error` event. |
 | `SetComposerText{text}` | Shows a `Draft` event, which replaces the editable input without submitting. |
 | `ResetConversation` | Calls `CodexApi::resetConversation()` and shows the new, empty conversation. |
-| `CompactConversation` | Starts a summary request on the turn worker. The session stays responsive and shows a notice or error when the request finishes. |
+| `CompactConversation` | Starts a compaction request on the turn worker. The session stays responsive and shows a notice or error when the request finishes. |
 | `RewindConversation{turn, restore_files, fork}` | Without a turn, opens a picker of recent user messages. With one whose turn has a workspace snapshot and no `restore_files`, opens a picker that asks whether the files go back too. Otherwise calls `CodexApi::rewindConversation()`, with `fork` set for `/fork`, reloads the transcript and puts that turn's message in the composer. |
 | `ResumeConversation{id}` | Without an ID, has the turn worker list the directory's conversations, because that reads a file for each one, and then opens a picker of them. With one, calls `CodexApi::resumeConversation()`, which also brings back the conversation's model, and reloads the transcript. |
 | `CopyAnswer` | Shows a `Copy` event with the last assistant message of the newest saved turn that has one, or an error when there is none. The terminal UI puts its text on the clipboard. |

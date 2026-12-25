@@ -11,7 +11,6 @@
 #include <ctime>
 #include <expected>
 #include <filesystem>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -254,7 +253,6 @@ std::expected<void, std::string> validateReasoningEffort(const std::string_view 
 CodexApi::CodexApi(CodexApiConfig config)
     : config_(std::move(config)),
       user_instructions_item_(userInstructionsItem(config_.user_instructions)),
-      compactor_(config_.compaction),
       installation_id_(makeUuid()),
       session_id_(makeUuid()) {}
 
@@ -337,11 +335,13 @@ std::expected<void, std::string> restoreTurnFiles(const RewindTarget& target, co
 }  // namespace
 
 void CodexApi::installResumed(ResumedConversation resumed, ConversationFile file) {
+    background_.reset();
     session_id_ = std::move(resumed.metadata.id);
     context_ = {
         .items = std::move(resumed.input_items),
         .completed_turns = std::move(resumed.completed_turns),
-        .has_summary = resumed.has_summary,
+        .head = resumed.head,
+        .skipped_items = resumed.skipped_items,
         .compaction_generation = resumed.compaction_generation,
         .turn_number = resumed.next_turn_number - 1,
     };
@@ -405,7 +405,7 @@ std::expected<std::string, std::string> CodexApi::rewindConversation(const std::
     }
 
     // Append the marker, then rebuild the context exactly as a resume would,
-    // which also restores turns that compaction had summarized.
+    // which also restores turns that were compacted.
     ConversationFile& file = forked ? *forked : *conversation_file_;
     TRY_VOID(file.appendRewind(turn - 1));
     TRY(resumed, file.resume());
@@ -420,8 +420,8 @@ std::expected<std::string, std::string> CodexApi::rewindConversation(const std::
 std::expected<void, std::string> CodexApi::compactConversation() {
     TRY(stop, beginOperation());
     const RunningTurnGuard running_turn(turn_mutex_, turn_running_, active_turn_stop_);
-    std::size_t protected_start = context_.items.size();
-    auto result = compactContext(stop, protected_start, true);
+    std::size_t end = context_.items.size();
+    auto result = compactContext(stop, end, end, Compaction::Manual);
     if (!result && stop.stop_requested()) return std::unexpected("Context compaction interrupted");
     return result;
 }
@@ -444,21 +444,16 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
     }
     session_source_ = {};
 
-    std::size_t turn_start = context_.items.size();
-    auto compacted = compactContext(stop, turn_start, false);
-    if (!compacted) {
-        emitEvent(CodexEventType::Error, turn_id, compacted.error());
-        return std::unexpected(std::move(compacted.error()));
-    }
-
     // A turn is a transaction: when it fails, the context goes back to the
     // last terminal turn, even after successful intermediate tool rounds.
+    std::size_t turn_start = context_.items.size();
+    compacted_turn_items_.clear();
+    context_before_turn_.reset();
     context_.turn_state.clear();
     ++context_.turn_number;
     context_.items.push_back(userMessageItem(message));
     const auto roll_back = [&](std::string error) {
-        context_.items.resize(turn_start);
-        --context_.turn_number;
+        restoreContext(turn_start);
         if (conversation_file_) conversation_file_->dropRunningTurn();
         emitEvent(CodexEventType::Error, turn_id, error);
         return std::unexpected(std::move(error));
@@ -472,7 +467,8 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
         turn_record_.snapshot = captureWorkspaceSnapshot(concat({session_id_, "/", turn_id}), stop);
     }
 
-    compacted = compactContext(stop, turn_start, false);
+    // Before its first request, only what came before the turn is compacted.
+    auto compacted = compactContext(stop, turn_start, turn_start, Compaction::Check);
     if (!compacted) return roll_back(std::move(compacted.error()));
 
     auto response = requestWithToolExecution(stop, turn_id, turn_start, snapshot);
@@ -486,12 +482,17 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
         context_.items.push_back(turnAbortedItem(response.error()));
     }
     if (conversation_file_) {
-        const auto turn_items = std::span<const std::string>(context_.items).subspan(turn_start);
+        auto turn_items = std::span<const std::string>(context_.items).subspan(turn_start);
+        if (!compacted_turn_items_.empty()) {
+            compacted_turn_items_.insert(compacted_turn_items_.end(), turn_items.begin(), turn_items.end());
+            turn_items = compacted_turn_items_;
+        }
         auto saved = conversation_file_->appendTurn(context_.turn_number, turn_id, turn_items, snapshot);
         if (!saved) return roll_back(std::move(saved.error()));
     }
     context_.completed_turns.push_back({.number = context_.turn_number, .end = context_.items.size()});
     if (response) {
+        if (config_.interactive) compactInBackground();
         emitEvent(CodexEventType::TurnCompleted, turn_id, response->text);
     } else {
         emitEvent(CodexEventType::TurnInterrupted, turn_id, response.error());
@@ -545,6 +546,7 @@ std::expected<void, std::string> CodexApi::resetConversation() {
 
     hooks_.reset();
     session_source_ = "clear";
+    background_.reset();
     context_ = {};
     conversation_file_.reset();
     conversation_initialized_ = false;
@@ -563,14 +565,14 @@ void CodexApi::shutdown() noexcept {
 
 std::size_t CodexApi::contextPercent() {
     const std::lock_guard lock(turn_mutex_);
-    if (!turn_running_) context_tokens_ = contextUsage().tokens();
+    if (!turn_running_) context_tokens_ = contextTokens();
     return context_tokens_ * 100 / std::max<std::size_t>(config_.compaction.context_limit_tokens, 1);
 }
 
 std::expected<CodexApiStatus, std::string> CodexApi::status() const {
     const std::lock_guard lock(turn_mutex_);
     TRY_VOID(requireIdle("read the agent status"));
-    const ContextUsage usage = contextUsage();
+    const std::size_t tokens = contextTokens();
     std::vector<std::string> models;
     models.reserve(config_.models.size());
     for (const ModelContextLimits& model : config_.models) models.push_back(model.name);
@@ -578,10 +580,10 @@ std::expected<CodexApiStatus, std::string> CodexApi::status() const {
         .model = config_.model,
         .reasoning_effort = config_.reasoning_effort,
         .saved_turns = conversation_file_ ? conversation_file_->turnCount() : 0,
-        .context_tokens = usage.tokens(),
+        .context_tokens = tokens,
         .context_limit_tokens = config_.compaction.context_limit_tokens,
         .compact_at_tokens = config_.compaction.compact_at_tokens,
-        .compaction_pending = compactor_.needed(usage),
+        .compaction_pending = config_.compaction.needed(tokens),
         .models = std::move(models),
     };
 }
@@ -616,8 +618,9 @@ bool CodexApi::useModel(const std::string_view model) {
     CompactionConfig compaction = compactionConfigForModel(*limits, config_.compaction.retained_context_tokens);
     if (config_.compact_at_tokens_override) compaction.compact_at_tokens = *config_.compact_at_tokens_override;
     config_.compaction = compaction;
-    compactor_ = ContextCompactor(compaction);
     config_.model = model;
+    background_.reset();
+    server_compaction_ = true;
     return true;
 }
 
@@ -660,12 +663,11 @@ std::expected<void, std::string> CodexApi::requireIdle(const std::string_view ac
     return std::unexpected(concat({"Cannot ", action, " while a turn is running"}));
 }
 
-ContextUsage CodexApi::contextUsage() const {
-    const std::size_t history = estimateContextTokens(context_.items);
-    const std::size_t instructions = estimateContextTokens(std::span(&user_instructions_item_, 1));
-    constexpr std::size_t maximum = std::numeric_limits<std::size_t>::max();
-    return {.reported_input_tokens = context_.reported_input_tokens,
-            .estimated_tokens = history > maximum - instructions ? maximum : history + instructions};
+std::size_t CodexApi::contextTokens() const {
+    // The reported count is one request old, and only the estimate sees what
+    // was added since.
+    return std::max(context_.reported_input_tokens,
+                    estimateContextTokens(context_.items) + estimateContextTokens({&user_instructions_item_, 1}));
 }
 
 std::expected<std::string, std::string> CodexApi::buildRequestBody(const std::span<const std::string> items,
@@ -679,7 +681,8 @@ std::expected<std::string, std::string> CodexApi::buildRequestBody(const std::sp
     appendInputItems(body, user_instructions_item_, items, final_item);
     body += R"(],"tools":[)";
     appendToolDefinitions(body, config_.tools);
-    body += final_item.empty() ? R"(],"tool_choice":"auto")" : R"(],"tool_choice":"none")";
+    const bool may_call_tools = final_item.empty() || final_item == compaction_trigger_item;
+    body += may_call_tools ? R"(],"tool_choice":"auto")" : R"(],"tool_choice":"none")";
     json::append(body,
                  R"(,"parallel_tool_calls":true,"reasoning":{"effort":$},"store":false,"stream":true,)"
                  R"("include":["reasoning.encrypted_content"],"prompt_cache_key":$,)"
@@ -755,11 +758,13 @@ std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(
         // leaves a turn that can be continued.
         if (conversation_file_) {
             const auto turn_items = std::span<const std::string>(context_.items).subspan(turn_start);
-            conversation_file_->keepRunningTurn(context_.turn_number, turn_id, turn_items, snapshot);
+            conversation_file_->keepRunningTurn(context_.turn_number, turn_id, compacted_turn_items_, turn_items,
+                                                snapshot);
         }
         auto response = request(stop_token, turn_id);
         if (!response && !retried_context_limit && isContextLimitError(response.error())) {
-            TRY_VOID(compactContext(stop_token, turn_start, true));
+            const std::size_t cut = rounds.used == 0 ? turn_start : context_.items.size();
+            TRY_VOID(compactContext(stop_token, turn_start, cut, Compaction::Overflow));
             retried_context_limit = true;
             continue;
         }
@@ -776,7 +781,8 @@ std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(
         if (!more) return complete_response;
         // After the batch, so every call stays next to its output.
         readSteer(turn);
-        TRY_VOID(compactContext(stop_token, turn_start, false));
+        TRY_VOID(compactContext(stop_token, turn_start, context_.items.size(), Compaction::Check));
+        compactInBackground();
     }
 }
 
@@ -792,7 +798,8 @@ std::expected<CodexApiResponse, std::string> CodexApi::request(const std::stop_t
     if (!completed && !stop_token.stop_requested() && !isResumableError(completed.error())) {
         return std::unexpected(std::move(completed.error()));
     }
-    context_.turn_state = std::move(received.turn_state);
+    // The server names itself once per turn.
+    if (context_.turn_state.empty()) context_.turn_state = std::move(received.turn_state);
     context_.reported_input_tokens = received.response.input_tokens;
     bool has_assistant_message = false;
     for (std::string& item : received.output_items) {
@@ -806,54 +813,144 @@ std::expected<CodexApiResponse, std::string> CodexApi::request(const std::stop_t
     return std::unexpected(std::move(completed.error()));
 }
 
-std::expected<std::string, std::string> CodexApi::requestSummary(const std::span<const std::string> items,
-                                                                 const std::stop_token stop_token) {
-    TRY(body, buildRequestBody(items, userMessageItem(ContextCompactor::summaryInstructions())));
-    ModelResponse received;
-    TRY_VOID(performRequest(body, stop_token, {}, false, received));
-    if (received.response.text.empty()) return std::unexpected("Compaction returned no summary text");
-    return std::move(received.response.text);
+namespace {
+
+// The server's compacted form of a request's input, or nothing.
+std::string compactedItem(std::vector<std::string>& output_items) {
+    for (std::string& item : output_items) {
+        if (responseItemType(item) == "compaction") return std::move(item);
+    }
+    return {};
 }
 
-std::expected<void, std::string> CodexApi::compactContext(const std::stop_token stop_token,
-                                                          std::size_t& protected_start, const bool force) {
-    const ContextUsage usage = contextUsage();
-    context_tokens_ = usage.tokens();
-    if (!force && !compactor_.needed(usage)) return {};
+}  // namespace
 
-    const ContextView view{
-        .items = context_.items,
-        .completed_turns = context_.completed_turns,
-        .protected_start = protected_start,
-        .has_summary = context_.has_summary,
-        .generation = context_.compaction_generation,
-    };
-    auto plan = compactor_.plan(view, !force);
-    if (!plan) {
-        // Automatic checks can run again immediately after a successful
-        // compaction. If no complete prefix can be reduced further, let the
-        // request proceed; a real context-limit response will retry with force.
-        if (!force) return {};
-        return std::unexpected("Could not compact context: " + plan.error());
+std::expected<std::string, std::string> CodexApi::requestCompaction(const std::span<const std::string> items,
+                                                                    const std::stop_token stop_token) {
+    for (bool on_server = server_compaction_;; on_server = false) {
+        TRY(body, buildRequestBody(items, on_server ? std::string(compaction_trigger_item) : summaryRequestItem()));
+        ModelResponse received;
+        const auto completed = performRequest(body, stop_token, {}, false, received);
+        if (completed) {
+            const std::string& summary = received.response.text;
+            if (!on_server && !summary.empty()) return summaryItem(summary);
+            std::string item = compactedItem(received.output_items);
+            if (!item.empty()) return item;
+        }
+        const std::string error = completed ? "Compaction returned no result" : completed.error();
+        // A summary of the same input would meet these errors again.
+        if (!on_server || stop_token.stop_requested() || isContextLimitError(error) ||
+            error.starts_with("HTTP request failed: ") || error.starts_with("Codex API returned HTTP 429")) {
+            return std::unexpected(error);
+        }
+        server_compaction_ = !completed && !error.starts_with("Codex API returned HTTP 4");
+        emitEvent(CodexEventType::Notice, {}, concat({"Compacting with a text summary instead: ", error}));
+    }
+}
+
+std::expected<void, std::string> CodexApi::compactContext(const std::stop_token stop_token, std::size_t& turn_start,
+                                                          std::size_t cut, const Compaction reason) {
+    context_tokens_ = contextTokens();
+    const auto due = [&] { return reason != Compaction::Check || config_.compaction.needed(context_tokens_); };
+    if (background_ && (due() || background_->done)) {
+        {
+            // It is needed now, so an interrupt stops it too.
+            const std::stop_callback interrupt(stop_token, [this] { background_->thread.request_stop(); });
+            background_->thread.join();
+        }
+        const auto finished = std::move(background_);
+        turn_record_.new_tokens += finished->received.response.new_tokens;
+        std::string item = compactedItem(finished->received.output_items);
+        if (!item.empty()) {
+            const std::size_t suffix = context_.items.size() - cut;
+            TRY_VOID(installCompaction(std::move(item), finished->cut, turn_start, stop_token));
+            cut = context_.items.size() - suffix;
+            context_tokens_ = contextTokens();
+            if (reason == Compaction::Manual || cut <= context_.head) return {};
+        }
+    }
+    if (!due()) return {};
+    if (cut <= context_.head) {
+        // Nothing is left to compact, so let the request go ahead. If it does
+        // not fit, its error comes back here as an Overflow.
+        if (reason == Compaction::Check) return {};
+        return std::unexpected("Could not compact context: There are no completed turns to compact");
     }
 
-    TRY(summary, requestSummary(view.items.first(plan->summary_end), stop_token));
-    TRY(prepared, ContextCompactor::prepare(view, *plan, std::move(summary)));
-    if (conversation_file_) TRY_VOID(conversation_file_->appendCheckpoint(prepared.checkpoint));
+    const auto items = std::span<const std::string>(context_.items).first(cut);
+    std::expected<std::string, std::string> item;
+    if (reason != Compaction::Overflow) item = requestCompaction(items, stop_token);
+    if (reason == Compaction::Overflow || (!item && isContextLimitError(item.error()))) {
+        // The input is known not to fit, so also allow for a low estimate.
+        const std::size_t limit = std::min(config_.compaction.context_limit_tokens, context_tokens_ / 4 * 3);
+        item = requestCompaction(withoutNewestOutputs(items, limit), stop_token);
+    }
+    if (!item) return std::unexpected(std::move(item.error()));
+    return installCompaction(std::move(*item), cut, turn_start, stop_token);
+}
 
-    const std::size_t protected_items = context_.items.size() - protected_start;
-    protected_start = prepared.input_items.size() - protected_items;
-    context_ = {
-        .items = std::move(prepared.input_items),
-        .completed_turns = std::move(prepared.completed_turns),
-        .has_summary = true,
-        .compaction_generation = prepared.checkpoint.generation,
-        .turn_number = context_.turn_number,
-    };
+std::expected<void, std::string> CodexApi::installCompaction(std::string item, const std::size_t cut,
+                                                             std::size_t& turn_start,
+                                                             const std::stop_token& stop_token) {
+    const auto compacted = std::span(context_.items).first(cut);
+    Context next{.items = retainedMessages(compacted, config_.compaction),
+                 .skipped_items = context_.skipped_items + cut - context_.head,
+                 .compaction_generation = context_.compaction_generation + 1,
+                 .turn_state = context_.turn_state,
+                 .turn_number = context_.turn_number};
+    next.items.push_back(std::move(item));
+    next.head = next.items.size();
+    for (const TurnBoundary& turn : context_.completed_turns) {
+        if (turn.end <= cut) {
+            next.skipped_items = cut - turn.end;
+        } else {
+            next.completed_turns.push_back({.number = turn.number, .end = turn.end - cut + next.head});
+        }
+    }
+
+    const bool in_running_turn = cut > turn_start;
+    if (conversation_file_) {
+        const std::uint64_t saved = conversation_file_->turnCount();
+        CompactionCheckpoint checkpoint{
+            .generation = next.compaction_generation,
+            .through_turn = in_running_turn ? saved + 1 : saved,
+            .keep_from_turn = next.completed_turns.empty() ? saved + 1 : next.completed_turns.front().number,
+            .skip_items = next.skipped_items,
+            .items = std::move(next.items),
+        };
+        TRY_VOID(conversation_file_->appendCheckpoint(checkpoint));
+        next.items = std::move(checkpoint.items);
+    }
+
+    for (std::string& kept : std::span(context_.items).subspan(cut)) next.items.push_back(std::move(kept));
+    if (in_running_turn) {
+        for (std::string& moved : compacted.subspan(turn_start)) compacted_turn_items_.push_back(std::move(moved));
+        if (!context_before_turn_) {
+            context_.items.resize(turn_start);
+            context_.reported_input_tokens = 0;
+            context_before_turn_ = std::move(context_);
+        }
+    }
+    turn_start = std::max(turn_start, cut) - cut + next.head;
+    context_ = std::move(next);
+
     if (!hooks_.configured()) return {};
     auto reason = hooks_.run(hookTurn({}, stop_token), {.name = HookKind::SessionStart, .text = "compact"});
     if (!reason.empty()) return std::unexpected(std::move(reason));
     return {};
+}
+
+void CodexApi::restoreContext(const std::size_t turn_start) {
+    // A background result still applies if it covers none of the turn.
+    if (background_ && background_->cut > turn_start) background_.reset();
+    if (context_before_turn_) {
+        context_before_turn_->compaction_generation = context_.compaction_generation;
+        context_ = std::move(*context_before_turn_);
+    } else {
+        context_.items.resize(turn_start);
+    }
+    context_.background_tried = background_ != nullptr;
+    --context_.turn_number;
 }
 
 void CodexApi::emitEvent(const CodexEventType type, const std::string_view turn_id, const std::string_view text) const {

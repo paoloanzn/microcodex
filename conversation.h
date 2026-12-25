@@ -48,7 +48,10 @@ struct ResumedConversation {
     ConversationMetadata metadata;
     std::vector<std::string> input_items;
     std::vector<TurnBoundary> completed_turns;
-    bool has_summary = false;
+    // The items at the start that stand for compacted ones, and how many items
+    // of the first turn after them they cover.
+    std::size_t head = 0;
+    std::uint64_t skipped_items = 0;
     std::uint64_t compaction_generation = 0;
     std::uint64_t next_turn_number = 1;
 };
@@ -64,11 +67,15 @@ struct ConversationSummary {
 // than sorting: the executable has no other sort.
 using ConversationList = std::multimap<std::string, ConversationSummary, std::greater<>>;
 
+// `items` stand for every turn before keep_from_turn and for the first
+// skip_items items of that turn.
 struct CompactionCheckpoint {
     std::uint64_t generation;
+    // The newest turn when the checkpoint was made.
     std::uint64_t through_turn;
     std::uint64_t keep_from_turn;
-    std::string summary;
+    std::uint64_t skip_items;
+    std::vector<std::string> items;
 };
 
 // Where one record sits in the conversation file, including its newline.
@@ -112,13 +119,16 @@ public:
 
     // Saves the running turn's items so far beside the conversation file, in
     // "<file>.turn", so that a crash does not lose them: the next writable
-    // resume() saves them as an interrupted turn. `items` is the whole turn,
-    // of which only the new items are written. Like a snapshot, a failed copy
-    // never fails the turn. appendTurn() and dropRunningTurn() delete the copy.
-    void keepRunningTurn(std::uint64_t number, std::string_view id, std::span<const std::string> items,
-                         std::string_view snapshot);
+    // resume() saves them as an interrupted turn. The whole turn is `compacted`
+    // and then `items`, of which only the new items are written. Like a
+    // snapshot, a failed copy never fails the turn. appendTurn() and
+    // dropRunningTurn() delete the copy.
+    void keepRunningTurn(std::uint64_t number, std::string_view id, std::span<const std::string> compacted,
+                         std::span<const std::string> items, std::string_view snapshot);
     void dropRunningTurn();
 
+    // A checkpoint of the running turn is kept with that turn's copy, and
+    // appendTurn() saves the last one after the turn.
     std::expected<void, std::string> appendCheckpoint(const CompactionCheckpoint& checkpoint);
 
     // Records that only turns 1..to_turn remain. Later turns stay in the
@@ -139,7 +149,9 @@ private:
     explicit ConversationFile(std::filesystem::path path) : path_(std::move(path)) {}
 
     std::expected<void, std::string> appendRecord(std::string_view record);
-    std::expected<void, std::string> recoverRunningTurn();
+    [[nodiscard]] bool keepRunningRecord(std::string_view record) const;
+    // Returns whether there was a turn to save.
+    std::expected<bool, std::string> recoverRunningTurn();
     std::expected<void, std::string> removeUnterminatedTail(std::uint64_t record_offset);
     [[nodiscard]] std::expected<SavedTurn, std::string> readTurn(RecordSpan span) const;
 
@@ -151,6 +163,7 @@ private:
     // locked, which tells other processes that the turn is still running.
     io::File running_turn_;
     std::size_t kept_items_ = 0;
+    std::string running_checkpoint_;
     // Where turn n is saved: turns_[n - 1].
     std::vector<RecordSpan> turns_;
 };

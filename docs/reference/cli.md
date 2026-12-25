@@ -250,8 +250,8 @@ there was no file.
 | `HOME` | | Used for `~/.codex` when `CODEX_HOME` is unset. If neither is set, every command that needs `auth.json` fails with `Cannot find OAuth credentials path: HOME is not set`. |
 | `MICROCODEX_EFFORT` | `medium` | Reasoning effort when `--effort` is absent. Same values as `--effort`. It is checked after the credentials are loaded, and an error starts with `MICROCODEX_EFFORT:` and has no usage text. |
 | `MICROCODEX_TOOL_EXECUTION_TIMEOUT_SECONDS` | `120` | Time limit for each call of a tool that has no limit of its own (see [timeouts](../concepts/tools.md#timeouts)); of the built-in tools, only `agent` has one. `0` disables it. The maximum is 31536000 (one year). |
-| `MICROCODEX_COMPACT_AT_TOKENS` | from the model catalog | Context size that triggers compaction. `0` disables automatic compaction. It also applies after `/model`. |
-| `MICROCODEX_RETAINED_CONTEXT_TOKENS` | `20480` | Token budget for the recent turns kept word for word by compaction. |
+| `MICROCODEX_COMPACT_AT_TOKENS` | from the model catalog | Context size that triggers compaction. It starts [in the background](../concepts/context-compaction.md#in-the-background) at 13/18 of this. `0` disables automatic compaction. It also applies after `/model`. |
+| `MICROCODEX_RETAINED_CONTEXT_TOKENS` | `64000` | Token budget for the user's messages that compaction keeps word for word. |
 | `MICROCODEX_WORKSPACE_SNAPSHOTS` | on | `0` turns off the [workspace snapshot](#workspace-snapshots) taken before each turn. Any other value leaves them on. |
 | `MICROCODEX_API_ENDPOINT` | `https://chatgpt.com/backend-api/codex/responses` | Responses endpoint. The model catalog is read from the same base URL, with `/responses` replaced by `/models?client_version=0.177.0`. The backend lists only the models that version supports, which includes gpt-6.3-astra and the GPT-6.2 models; any other model prints `Warning: Models API did not return metadata for 'MODEL'. Using built-in context limits.` |
 | `MICROCODEX_OAUTH_ISSUER` | `https://auth.openai.com` | Server that renews the login. Like `MICROCODEX_API_ENDPOINT`, it exists for the test suite. `login` does not use it. |
@@ -333,7 +333,7 @@ command, so `/st` followed by Enter runs `/status`.
 | `/model NAME` | refused | Use `NAME` for the following turns, with its context limits. The change is saved, so `resume` continues with it. |
 | `/effort` | refused | Open a picker of the effort values, with the current one selected. |
 | `/effort LEVEL` | refused | Set the effort for the following turns. `LEVEL` is one of the [effort values](#prompt-and-interactive-session). |
-| `/compact` | refused | Summarize all completed turns now, even when automatic compaction is off. The saved transcript is unchanged. |
+| `/compact` | refused | Compact all completed turns now, even when automatic compaction is off. The saved transcript is unchanged. |
 | `/rewind` | refused | Open a picker of recent user messages, with the newest one selected. |
 | `/rewind TURN` | refused | Drop turn `TURN` and every later turn, and put that turn's message in the composer to edit and send again. When the turn has a [workspace snapshot](#workspace-snapshots), first ask whether the files go back too. |
 | `/rewind TURN files` | refused | The same, and first restore the files to how they were before turn `TURN`. |
@@ -377,13 +377,13 @@ threshold, the notice says so, and the context is
 ```
 
 `/compact` takes no arguments and does not add a turn. Esc or Ctrl-C can
-interrupt the summary request; the previous context stays in use if the
+interrupt the request; the previous context stays in use if the
 request fails or is interrupted. See [context compaction](../concepts/context-compaction.md#when-compaction-runs).
 
 `/rewind` appends a [`rewind` record](conversation-files.md#rewind) to the
 conversation file, so `resume` and `show` also skip the dropped turns, which
-stay in the file. Rewinding to a turn that compaction summarized brings it
-back word for word, and the summary is dropped. The conversation keeps its
+stay in the file. Rewinding to a turn that was compacted brings it
+back word for word, and the compaction is dropped. The conversation keeps its
 ID, so the prompt cache stays in use. A model chosen with `/model` stays
 in use after a rewind.
 

@@ -112,11 +112,15 @@ C_SOURCES   := $(wildcard *.c) vendor/md4c/src/md4c.c $(BEARSSL_SOURCES)
 CPP_OBJECTS := $(patsubst %.cpp,$(BUILD_DIR)/%.cpp.o,$(CPP_SOURCES))
 C_OBJECTS   := $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(C_SOURCES))
 # BearSSL seeds its random generator with getentropy(), which strict C17 hides.
-$(patsubst %.c,$(BUILD_DIR)/%.c.o,$(BEARSSL_SOURCES)): CFLAGS += -D_DEFAULT_SOURCE
+# No exception passes through it, so it needs no unwind tables, which take 6 KiB.
+$(patsubst %.c,$(BUILD_DIR)/%.c.o,$(BEARSSL_SOURCES)): CFLAGS += -D_DEFAULT_SOURCE \
+	-fno-asynchronous-unwind-tables -fno-unwind-tables
 # Leave exception support enabled and keep the original objects first.
 # Zig 0.14.1 does not forward -mllvm from the C++ driver to the LTO
 # linker. Ask the driver for the native target's startup object, flags
 # and runtime libraries. Drop only the probe input and output arguments.
+# --icf=safe keeps one copy of functions that compile to the same code. Its
+# warning that it leaves the startup object alone is expected.
 HOOK_OBJECT := $(BUILD_DIR)/hooks.cpp.o
 ifeq ($(STATIC),1)
 $(HOOK_OBJECT): CXXFLAGS += -Oz
@@ -124,7 +128,7 @@ ZIG_LINK_DRIVER := $(CXX) $(LDFLAGS)
 zig_link_args = $(shell printf 'int main(){}\n' | $(ZIG_LINK_DRIVER) -v -x c++ - -o /dev/stdout 2>&1 >/dev/null | \
 	sed -n 's|^ld.lld \(.*\) -o /dev/stdout \(.*\) [^ ]*-stdin.o \(.*\)$$|\1 \2 \3|p')
 $(UNSTRIPPED_TARGET): private CXX := $(ZIG) ld.lld
-$(UNSTRIPPED_TARGET): private LDFLAGS := -mllvm -inline-threshold=25 -mllvm -enable-merge-functions
+$(UNSTRIPPED_TARGET): private LDFLAGS := --icf=safe -mllvm -inline-threshold=25 -mllvm -enable-merge-functions
 $(UNSTRIPPED_TARGET): private LDLIBS = $(or $(zig_link_args),$(error Unable to determine Zig linker arguments))
 endif
 OBJECTS     := $(filter-out $(HOOK_OBJECT),$(CPP_OBJECTS)) $(C_OBJECTS) $(HOOK_OBJECT)
