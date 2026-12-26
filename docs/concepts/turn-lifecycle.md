@@ -22,11 +22,9 @@ flowchart TD
     c2 --> req["request(): stream one model reply,<br/>append its output items"]
     req -->|context window error, first time| force["forced compaction"] --> req
     req -->|no function calls| save["save turn to file,<br/>emit TurnCompleted"]
-    req -->|function calls| limit{"more than 128<br/>tool rounds?"}
-    limit -->|no| run["run calls in parallel,<br/>append their outputs"]
+    req -->|function calls| run["run calls in parallel,<br/>append their outputs"]
     run --> c3["compact if needed,<br/>or start to in the background"] --> req
-    limit -->|yes| fail(["turn ends early:<br/>see Ending a turn"])
-    req -->|interrupt or other error| fail
+    req -->|interrupt or other error| fail(["turn ends early:<br/>see Ending a turn"])
     save --> done(["return CodexApiResponse"])
 ```
 
@@ -170,8 +168,8 @@ made the calls. Each call is always followed by an output, even an error
 output, so the conversation stays valid input for the next request.
 
 A response with `"end_turn": false` and no function calls is not the end of
-the turn: the model has more to say, so MicroCodex sends another request. It
-counts toward the limit of 128 rounds.
+the turn: the model has more to say, so MicroCodex sends another request.
+The number of rounds in a turn is not limited.
 
 ## Ending a turn
 
@@ -181,7 +179,7 @@ so far is still useful to the model.
 | Outcome | Caused by | `context_.items` | File | Event |
 |---|---|---|---|---|
 | **Completed** | A reply with no function calls, unless it says `"end_turn": false`. | Keeps the turn. | Turn appended. | `TurnCompleted` |
-| **Interrupted** | `interrupt()`; `response.incomplete` with reason `max_output_tokens`; more than 128 tool rounds; a transport failure; an HTTP 5xx or 429 response. | Keeps every complete item and any partial text, plus a `<turn_aborted>` marker. | Turn appended. | `TurnInterrupted` |
+| **Interrupted** | `interrupt()`; `response.incomplete` with reason `max_output_tokens`; a transport failure; an HTTP 5xx or 429 response. | Keeps every complete item and any partial text, plus a `<turn_aborted>` marker. | Turn appended. | `TurnInterrupted` |
 | **Failed** | Anything else: another HTTP 4xx response, `response.failed`, an `error` event, more than 32 calls in one reply, a compaction or save failure. | As before the turn. | No turn record. A checkpoint that covers only earlier turns stays. | `Error` |
 
 After any of these events, `Session::showReceipt()` adds a `Notice` with the
@@ -209,8 +207,7 @@ was cut off by the output token limit:
 
 If the stream stopped after text deltas but before the final message item,
 `request()` adds an assistant message built from the streamed text, so the
-partial answer is not lost. When the tool round limit is hit, the calls of the
-last reply are paired with outputs that say they were not executed.
+partial answer is not lost.
 
 A turn whose process is killed is saved as an interrupted one too, by the
 next `resume`. See

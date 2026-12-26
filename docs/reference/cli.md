@@ -574,7 +574,7 @@ also have `turn_id`.
 | `UserPromptSubmit` | Receives `prompt`. Plain stdout adds context. Blocking prevents the model request, or drops a steering message. |
 | `PreToolUse` | Matches the tool name and receives `tool_name`, `tool_use_id` and `tool_input`. Blocking skips the call. A rewrite goes through normal tool validation and safety checks. |
 | `PostToolUse` | Receives the actual arguments and `tool_response` after a successful call. Blocking replaces the result sent to the model. Side effects remain. |
-| `Stop` | Receives `last_assistant_message` and `stop_hook_active`. Blocking sends the reason back to the model in the same turn. Check the active flag to avoid repeating the request. Continuations share the tool round limit. |
+| `Stop` | Receives `last_assistant_message` and `stop_hook_active`. Blocking sends the reason back to the model in the same turn. Check the active flag to avoid repeating the request. The number of continuations is not limited, so a hook that always blocks keeps the turn running. |
 
 An omitted matcher, an empty string or `*` matches everything. Simple names
 and alternatives such as `Write|Edit` match exactly. Other patterns use

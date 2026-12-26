@@ -44,23 +44,6 @@ expect_process "T5.4: maximum turn usage persists the partial response" 0 \
 STDOUT
 STDERR
 
-tool_limit_home=$TEST_WORKDIR/tool-limit-home
-write_test_credentials "$tool_limit_home" || exit 1
-mock_number=$((tests_run + 2))
-mock_dir=$TEST_WORKDIR/mock-$mock_number
-expect_process "T5.5: continuing after the tool round limit retains the entire turn" 0 \
-    run_with_mock tool-round-limit env CODEX_HOME="$tool_limit_home" \
-        PATH="$TEST_BIN_DIR:$PATH" \
-        "$RUBY" "$TEST_DIR/continue-ui.rb" microcodex "Start tool round limit test" \
-        "$mock_dir/limit-ready" "$mock_dir/continued" <<'STDOUT' 3<<'STDERR'
-STDOUT
-STDERR
-
-expect_process "T5.6: the tool round limited turn is persisted" 0 \
-    grep -q 'call_round_128' "$tool_limit_home"/conversations/*.jsonl <<'STDOUT' 3<<'STDERR'
-STDOUT
-STDERR
-
 agent_interrupt_home=$TEST_WORKDIR/agent-interrupt-home
 write_test_credentials "$agent_interrupt_home" || exit 1
 rm -f "$TEST_PROJECT/command.pid"
@@ -73,7 +56,7 @@ case_cwd=$TEST_PROJECT
 # parent exits, the command must be gone too. SIGTERM, because a background
 # job ignores SIGINT.
 # shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
-expect_process "T5.7: interrupting a parent stops its sub-agent and the sub-agent's command" 1 \
+expect_process "T5.5: interrupting a parent stops its sub-agent and the sub-agent's command" 1 \
     run_with_mock sub-agent-interrupt sh -c '
         CODEX_HOME="$1" PATH="$2:$PATH" microcodex Delegate a long command 2>"$1/parent.err" &
         app=$!
@@ -106,7 +89,7 @@ STDERR
 steer_home=$TEST_WORKDIR/steer-home
 write_test_credentials "$steer_home" || exit 1
 mock_dir=$TEST_WORKDIR/mock-$((tests_run + 2))
-expect_process "T5.8: Esc sends the message typed during a turn right away" 0 \
+expect_process "T5.6: Esc sends the message typed during a turn right away" 0 \
     run_with_mock interrupt-output env CODEX_HOME="$steer_home" PATH="$TEST_BIN_DIR:$PATH" \
         "$RUBY" "$TEST_DIR/interrupt-ui.rb" microcodex "Start interrupt test" \
         "$mock_dir/interrupt-ready" "$mock_dir/continued" steer <<'STDOUT' 3<<'STDERR'
