@@ -23,6 +23,28 @@ struct Status: Decodable, Sendable {
     let effort: String
     let contextPercent: Int
     let backgroundCommands: Int
+    // Earlier serve versions only report the integer percentage.
+    var contextTokens: Int?
+    var contextLimitTokens: Int?
+    var contextWindowTokens: Int?
+
+    var contextFraction: Double {
+        if let used = contextTokens, let limit = contextLimitTokens, limit > 0 {
+            return min(1, max(0, Double(used) / Double(limit)))
+        }
+        return min(1, max(0, Double(contextPercent) / 100))
+    }
+
+    var contextSummary: String {
+        var text = "\(contextPercent)% used"
+        if let used = contextTokens, let limit = contextLimitTokens, limit > 0 {
+            text += " · ≈\(used.formatted()) of \(limit.formatted()) usable tokens"
+        }
+        if let window = contextWindowTokens, window > 0 {
+            text += " · \(window.formatted())-token window"
+        }
+        return text
+    }
 }
 
 struct Choices: Decodable, Sendable, Identifiable {

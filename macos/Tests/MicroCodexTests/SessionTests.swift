@@ -65,6 +65,49 @@ struct SessionTests {
         #expect(session.entries.last?.ok == true)
     }
 
+    @Test func capacityUsesUsableLimitAndSupportsOlderServers() throws {
+        let session = replay(#"""
+        {"event":"status","busy":false,"model":"test","effort":"high","context_percent":18,"background_commands":0}
+        """#)
+        let legacy = try #require(session.status)
+        #expect(legacy.contextWindowTokens == nil)
+        #expect(legacy.contextFraction == 0.18)
+        var usage = legacy
+        usage.contextWindowTokens = 272000
+        usage.contextLimitTokens = 258400
+        usage.contextTokens = 129200
+        #expect(usage.contextFraction == 0.5)
+        usage.contextTokens = 275000
+        #expect(usage.contextFraction == 1)
+    }
+
+    @Test func shellExitAndBackgroundLaunch() throws {
+        let session = replay(#"""
+        {"event":"tool_started","call":"a","tool":"bash","args":"{\"command\":\"make\"}"}
+        {"event":"tool_finished","call":"a","ok":true,"output":"{\"stdout\":\"start\\n\",\"stderr\":\"failed\",\"exit_code\":2}"}
+        {"event":"tool_started","call":"b","tool":"bash"}
+        {"event":"tool_finished","call":"b","ok":true,"output":"{\"pid\":44,\"output_file\":\"log\"}"}
+        {"event":"tool_started","call":"c","tool":"read"}
+        {"event":"tool_finished","call":"c","ok":true,"output":"{\"exit_code\":4,\"stdout\":\"text\",\"stderr\":\"\"}"}
+        {"event":"tool_started","call":"d","tool":"bash"}
+        {"event":"turn_interrupted","reason":"Stopped"}
+        """#)
+        let entries = session.entries
+        try #require(entries.count >= 4)
+        #expect(entries[0].ok == false)
+        guard case .exited(2, "start\n", "failed") = entries[0].shell else {
+            Issue.record("Shell streams must stay separate")
+            return
+        }
+        guard case .started(44, "log") = entries[1].shell else {
+            Issue.record("Background launch has no exit code")
+            return
+        }
+        #expect(entries[2].shell == nil)
+        #expect(entries[2].ok == true)
+        #expect(entries[3].stopped)
+    }
+
     @Test func commandsAndSteering() throws {
         let session = replay(#"""
         {"event":"commands","commands":[{"name":"new","description":"New","during_turn":false},{"name":"ps","description":"Stop","during_turn":true}]}
@@ -182,6 +225,11 @@ func serveRoundTrip(scenario: String) async throws {
         #expect(session.entries.contains { $0.text == "Codex turn was interrupted" })
     } else {
         let id = session.conversation
+        #expect(session.status?.contextWindowTokens == 272000)
+        #expect(session.status?.contextLimitTokens == 258400)
+        session.run("/context 100000")
+        try await untilReady { session.status?.contextWindowTokens == 100000 }
+        #expect(session.status?.contextLimitTokens == 95000)
         session.draft = "Edit the requested file"
         session.submit()
         try await untilReady { !session.busy && session.entries.contains { $0.kind == .assistant || $0.kind == .error } }

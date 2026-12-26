@@ -2,6 +2,22 @@
 import AppKit
 import Observation
 
+// Only bash uses these envelopes. A file read or agent response can itself
+// contain JSON with an exit_code; it must remain intact for inspection.
+enum ShellResult {
+    case exited(Int, stdout: String, stderr: String)
+    case started(pid: Int, outputFile: String)
+
+    init?(_ output: String) {
+        guard let fields = try? JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any] else { return nil }
+        if let code = fields["exit_code"] as? Int, let out = fields["stdout"] as? String, let err = fields["stderr"] as? String {
+            self = .exited(code, stdout: out, stderr: err)
+        } else if let pid = fields["pid"] as? Int, let path = fields["output_file"] as? String {
+            self = .started(pid: pid, outputFile: path)
+        } else { return nil }
+    }
+}
+
 @MainActor @Observable
 final class Entry: Identifiable {
     enum Kind { case user, assistant, tool, notice, hook, error }
@@ -11,6 +27,8 @@ final class Entry: Identifiable {
     let tool: String
     var output = ""
     var ok: Bool?
+    var shell: ShellResult?
+    var stopped = false
     var edit: Edit?
     var streaming = false
 
@@ -130,7 +148,7 @@ final class Session {
         runningTurn = false
         response?.streaming = false
         response = nil
-        for entry in tools.values { entry.ok = false }
+        for entry in tools.values { entry.ok = false; entry.stopped = true }
         tools.removeAll()
     }
 
@@ -229,6 +247,12 @@ final class Session {
             if pending == nil { entries.append(entry) }
             entry.output = output
             entry.ok = ok
+            if entry.tool == "bash" {
+                entry.shell = ShellResult(output)
+                // The tool itself can succeed even when the command exits nonzero.
+                if case .exited(let code, _, _) = entry.shell, code != 0 { entry.ok = false }
+                entry.stopped = output.hasSuffix(" interrupted")
+            }
             entry.edit = edit
         case .notice(let text):
             if text != "Conversation reset" || !entries.isEmpty { entries.append(Entry(.notice, text)) }

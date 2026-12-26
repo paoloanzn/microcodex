@@ -204,7 +204,13 @@ public:
     std::expected<void, std::string> resetConversation();
 
     // How full the context window is: now, or during a turn as of its last request.
-    [[nodiscard]] std::size_t contextPercent();
+    struct ContextUsage {
+        std::size_t tokens;
+        std::size_t limit;
+        std::size_t window;  // Zero when the catalog has no entry for the model.
+        std::size_t percent;
+    };
+    [[nodiscard]] ContextUsage contextUsage();
 
     // These are rejected while a turn is running, because the worker thread
     // reads the configuration and the context during a turn.
@@ -329,7 +335,7 @@ private:
     std::string_view session_source_ = "startup";
     std::string installation_id_;
     std::string session_id_;
-    // For contextPercent(), which the UI thread calls during a turn.
+    // For contextUsage(), which the UI thread calls during a turn.
     std::atomic<std::size_t> context_tokens_ = 0;
 
     mutable std::mutex turn_mutex_;

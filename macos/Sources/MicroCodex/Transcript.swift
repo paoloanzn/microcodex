@@ -170,53 +170,121 @@ private struct Markdown: View {
     }
 }
 
+// Inspecting output should preserve the reader’s position, even when the
+// transcript normally follows new messages at the bottom.
+private func inspection(_ binding: Binding<Bool>) -> Binding<Bool> {
+    var transaction = Transaction()
+    transaction.scrollContentOffsetAdjustmentBehavior = .disabled
+    return binding.transaction(transaction)
+}
+
 private struct ToolCall: View {
     let entry: Entry
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var expanded = false
 
-    var body: some View {
-        let args = json(entry.text)
-        VStack(alignment: .leading, spacing: 10) {
-            Button { withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { expanded.toggle() } } label: {
-                HStack(spacing: 8) {
-                    if let ok = entry.ok {
-                        Image(systemName: ok ? "checkmark.circle" : "exclamationmark.circle")
-                            .foregroundStyle(ok ? Color.secondary : Color.red)
-                    } else { ProgressView().controlSize(.small) }
-                    Text(entry.tool).fontWeight(.medium)
-                    Text(args?["command"] as? String ?? args?["path"] as? String ?? args?["pattern"] as? String ?? "")
-                        .lineLimit(1).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            if expanded {
-                if !entry.text.isEmpty {
-                    if let command = args?["command"] as? String, args?.count == 1 {
-                        CodeBlock(title: "Command", text: command)
-                    } else {
-                        CodeBlock(title: "Arguments", text: entry.text)
-                    }
-                }
-                if let edit = entry.edit {
-                    Text(edit.path).fontWeight(.medium).textSelection(.enabled)
-                    ForEach(edit.hunks.indices, id: \.self) { i in diff(edit.hunks[i]) }
-                }
-                if !entry.output.isEmpty {
-                    if let result = json(entry.output), let code = result["exit_code"] as? Int {
-                        CodeBlock(title: "Exit \(code)", text: ["stdout", "stderr"].compactMap { result[$0] as? String }
-                            .filter { !$0.isEmpty }.joined(separator: "\n"))
-                    } else { CodeBlock(title: "Output", text: entry.output) }
-                }
-            }
-        }.padding(.vertical, 4)
+    private var failure: Bool { entry.ok == false && !entry.stopped }
+
+    private var action: (name: String, symbol: String) {
+        switch entry.tool {
+        case "bash": ("Command", "terminal")
+        case "read": ("Read", "doc.text")
+        case "write": ("Write", "doc.badge.plus")
+        case "edit": ("Edit", "pencil")
+        case "glob": ("Find files", "magnifyingglass")
+        case "agent": ("Agent", "person.2")
+        case "ask_user_question": ("Question", "questionmark.bubble")
+        default: (entry.tool, "wrench.and.screwdriver")
+        }
     }
 
-    private func json(_ text: String) -> [String: Any]? {
-        guard text.first == "{" else { return nil }
-        return try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+    private var status: String {
+        if entry.stopped { return "Stopped" }
+        if case .exited(let code, _, _) = entry.shell, code != 0 { return "Exit \(code)" }
+        if failure { return "Failed" }
+        if case .started = entry.shell { return "Started in background" }
+        return entry.ok == nil ? "Running" : "Completed"
+    }
+
+    var body: some View {
+        let args = (try? JSONSerialization.jsonObject(with: Data(entry.text.utf8))) as? [String: Any]
+        let command = args?["command"] as? String
+        let summary = command ?? args?["path"] as? String ?? args?["pattern"] as? String ?? args?["task"] as? String ?? ""
+        DisclosureGroup(isExpanded: inspection($expanded)) {
+            if expanded {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let command {
+                        ToolText(title: "Command", text: command)
+                    } else if !entry.text.isEmpty {
+                        ToolText(title: "Arguments", text: entry.text)
+                    }
+                    if let edit = entry.edit {
+                        Text(edit.path).fontWeight(.medium).textSelection(.enabled)
+                        ForEach(edit.hunks.indices, id: \.self) { i in diff(edit.hunks[i]) }
+                    }
+                    result
+                }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.primary.opacity(0.045), in: .rect(cornerRadius: 12))
+                    .padding(.top, 5)
+            }
+        } label: {
+            Button { inspection($expanded).wrappedValue.toggle() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: action.symbol).foregroundStyle(.secondary)
+                    Text(action.name).fontWeight(.medium).fixedSize()
+                    Text(verbatim: summary).font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    outcome.fixedSize()
+                }.frame(minHeight: 28).contentShape(Rectangle())
+            }.buttonStyle(RowButton())
+                .accessibilityLabel("\(action.name) \(summary)")
+                .accessibilityValue(status)
+                .help(expanded ? "Hide details" : "Show details")
+                .contextMenu {
+                    if let command { Button("Copy Command") { copyText(command) } }
+                    if !entry.text.isEmpty { Button("Copy Arguments") { copyText(entry.text) } }
+                    if !entry.output.isEmpty { Button("Copy Raw Result") { copyText(entry.output) } }
+                }
+        }.animation(reduceMotion ? nil : .smooth(duration: 0.18), value: expanded)
+    }
+
+    @ViewBuilder private var outcome: some View {
+        if entry.ok == nil {
+            ProgressView().controlSize(.small).accessibilityLabel("Running")
+        } else if failure {
+            Label(status, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.red)
+        } else if entry.stopped {
+            Label(status, systemImage: "stop.circle").font(.callout).foregroundStyle(.secondary)
+        } else if case .started = entry.shell {
+            Label(status, systemImage: "rectangle.on.rectangle").font(.callout).foregroundStyle(.secondary)
+        } else {
+            Image(systemName: "checkmark").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                .accessibilityLabel(status)
+        }
+    }
+
+    @ViewBuilder private var result: some View {
+        switch entry.shell {
+        case .exited(let code, let out, let err):
+            Divider()
+            if !out.isEmpty { ToolText(title: "Standard output", text: out) }
+            if !err.isEmpty { ToolText(title: "Standard error", text: err) }
+            HStack {
+                Text("Exit code \(code)")
+                if out.isEmpty && err.isEmpty { Text("· No output") }
+            }.font(.callout).foregroundStyle(.secondary)
+        case .started(let pid, let file):
+            Divider()
+            ToolText(title: "Output file · PID \(pid)", text: file)
+        case nil:
+            if !entry.output.isEmpty {
+                Divider()
+                ToolText(title: failure ? "Error" : "Output", text: entry.output)
+            } else if entry.ok == nil {
+                Text("Waiting for result…").font(.callout).foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func diff(_ hunk: Edit.Hunk) -> some View {
@@ -229,6 +297,37 @@ private struct ToolCall: View {
                     Text(verbatim: line).frame(maxWidth: .infinity, alignment: .leading).background(color.opacity(0.14))
                 }
             }.fixedSize().font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
+        }
+    }
+}
+
+// Bound the preview, not the clipboard. Keep one vertical scroll surface so
+// the gesture that moves through the conversation never gets trapped in a log.
+private struct ToolText: View {
+    let title: String
+    let text: String
+    @ViewState private var showAll = false
+
+    var body: some View {
+        let visible = text.last == "\n" ? text.dropLast() : text[...]
+        let prefix = visible.prefix(4000)
+        let lines = prefix.split(separator: "\n", maxSplits: 10, omittingEmptySubsequences: false)
+        let truncated = lines.count > 10 || prefix.endIndex != visible.endIndex
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(title).fontWeight(.medium)
+                Spacer()
+                if truncated {
+                    Button(showAll ? "Show Less" : "Show All") {
+                        inspection($showAll).wrappedValue.toggle()
+                    }.buttonStyle(.borderless)
+                }
+                CopyButton(text: text).accessibilityLabel("Copy \(title)")
+            }.font(.callout).foregroundStyle(.secondary)
+            ScrollView(.horizontal) {
+                Text(verbatim: truncated && !showAll ? lines.prefix(10).joined(separator: "\n") + "…" : String(visible))
+                    .font(.system(size: 12, design: .monospaced)).lineSpacing(3).textSelection(.enabled).fixedSize()
+            }
         }
     }
 }

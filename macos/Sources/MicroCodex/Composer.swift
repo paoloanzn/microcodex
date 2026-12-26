@@ -37,7 +37,7 @@ struct Composer: View {
                 Button("Answer questions", systemImage: "questionmark.bubble") { session.questionsVisible = true }
             }
             if rowCount > 0 { completions }
-            HStack(alignment: .bottom, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
                 TextField(session.runningTurn ? "Steer this turn…" : "Ask anything…", text: $session.draft, axis: .vertical)
                     .lineLimit(1...7).font(.system(size: 15)).textFieldStyle(.plain).focused($focused)
                     .onSubmit { sendSelection() }
@@ -66,24 +66,12 @@ struct Composer: View {
                             self.recalled = nil
                         }
                     }
-                    .padding(.leading, 11)
-                    .padding(.vertical, 7)
-                    .frame(minWidth: 118, minHeight: 34, alignment: .leading)
-                if let status = session.status {
-                    Button {
-                        if session.picker?.title == "Model" { session.picker = nil }
-                        else { session.run("/model") }
-                        focused = true
-                    } label: {
-                        Text(status.model).font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                            .lineLimit(1).truncationMode(.middle).frame(minHeight: 34)
-                            .padding(.horizontal, 4)
-                            .contentShape(Rectangle())
-                    }.frame(maxWidth: 122, alignment: .trailing).disabled(session.busy)
-                        .help("Change model · \(status.effort.capitalized) · \(status.contextPercent)% context used")
-                        .accessibilityLabel("Change model, \(status.model)")
-                }
-                actions
+                    .padding(.horizontal, 11).padding(.top, 6)
+                    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                HStack(spacing: 8) {
+                    if let status = session.status { settings(status) }
+                    actions
+                }.padding(.leading, 7)
             }
             .buttonStyle(.plain)
             .padding(8)
@@ -93,6 +81,49 @@ struct Composer: View {
         }
         .onChange(of: session.picker?.id) { cursor = nil }
         .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: rowCount > 0)
+    }
+
+    private func settings(_ status: Status) -> some View {
+        let effort = status.effort == "xhigh" ? "Extra High" : status.effort.capitalized
+        return HStack(spacing: 3) {
+            setting("/model", label: "Model", value: status.model) {
+                Text(status.model).fontWeight(.medium).truncationMode(.middle)
+            }
+            Text("·").accessibilityHidden(true)
+            setting("/effort", label: "Reasoning effort", value: effort) {
+                Text(effort)
+            }.fixedSize()
+            Spacer(minLength: 4)
+            setting("/context", label: "Context window", value: status.contextSummary) {
+                HStack(spacing: 6) {
+                    Gauge(value: status.contextFraction) { Text("Context used") }
+                        .gaugeStyle(ContextRing()).frame(width: 15, height: 15)
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: status.contextFraction)
+                    if let window = status.contextWindowTokens, window > 0 {
+                        Text(window, format: .number.notation(.compactName).precision(.significantDigits(1...4)))
+                    } else {
+                        Text("\(status.contextPercent)%")
+                    }
+                }.monospacedDigit()
+            }.fixedSize()
+        }.font(.callout).lineLimit(1).foregroundStyle(.secondary)
+    }
+
+    private func setting(_ command: String, label: String, value: String,
+                         @ViewBuilder content: () -> some View) -> some View {
+        Button {
+            if let option = session.picker?.options.first, session.command(for: option.command)?.line == command {
+                session.picker = nil
+            } else { session.run(command) }
+            focused = true
+        } label: {
+            content().padding(.horizontal, 4).frame(minHeight: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(RowButton())
+        .disabled(session.busy)
+        .help(command == "/context" ? value : "\(label): \(value) (\(command))")
+        .accessibilityLabel(label).accessibilityValue(value)
+        .accessibilityHint("Show options")
     }
 
     private var actions: some View {
@@ -211,6 +242,17 @@ struct Composer: View {
                 .background(.primary.opacity(selection == index ? 0.1 : 0), in: .rect(cornerRadius: 10))
         }.buttonStyle(RowButton()).accessibilityAddTraits(selection == index ? .isSelected : [])
             .help([title, detail].compactMap { $0 }.joined(separator: " · ")).id(index)
+    }
+}
+
+private struct ContextRing: GaugeStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        ZStack {
+            Circle().stroke(lineWidth: 2).opacity(0.24)
+            Circle().trim(from: 0, to: configuration.value)
+                .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
     }
 }
 

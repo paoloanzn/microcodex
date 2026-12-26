@@ -113,7 +113,7 @@ bool Session::ended() const { return quit_ || end_requested != 0; }
 Session::Status Session::status() {
     return {.model = api_.model(),
             .effort = api_.reasoningEffort(),
-            .context_percent = api_.contextPercent(),
+            .context = api_.contextUsage(),
             .background_commands = backgroundCommands().size()};
 }
 
