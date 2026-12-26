@@ -95,6 +95,8 @@ struct CodexApiConfig {
     // directory is in a git work tree, so /rewind and /fork can restore files.
     // MICROCODEX_WORKSPACE_SNAPSHOTS=0 turns it off; sub-agents never take one.
     bool workspace_snapshots = true;
+    // Run the user's trusted command hooks. See Hooks.
+    bool command_hooks = true;
     std::optional<std::filesystem::path> resume_conversation;
     std::vector<std::shared_ptr<const ToolBase>> tools;
     // What makeCodingTools() made the built-in tools with, or nothing without them.

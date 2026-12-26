@@ -21,7 +21,6 @@
 #include <filesystem>
 #include <list>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -32,14 +31,12 @@
 #include <vector>
 
 #include "libmicrocodex/concat.h"
-#include "libmicrocodex/conversations/jsonl-file.h"
 #include "libmicrocodex/conversations/workspace-snapshot.h"
 #include "libmicrocodex/instructions/skills.h"
 #include "libmicrocodex/io.h"
 #include "libmicrocodex/json.h"
 #include "libmicrocodex/size-policy.h"
 #include "libmicrocodex/tools/bash.h"
-#include "libmicrocodex/turns/api.h"
 #include "libmicrocodex/turns/event-emitter.h"
 #include "libmicrocodex/turns/response-item.h"
 
@@ -783,7 +780,9 @@ bool Hooks::continueAfterStop(const HookTurn& turn, const std::string_view messa
     return true;
 }
 
-Hooks::Hooks() { State::discover(state_); }
+Hooks::Hooks(const bool enabled) {
+    if (enabled) State::discover(state_);
+}
 bool Hooks::configured() const { return state_ != nullptr; }
 Hooks::~Hooks() { reset(); }
 

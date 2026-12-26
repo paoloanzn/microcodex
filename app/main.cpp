@@ -44,7 +44,6 @@
 #include "libmicrocodex/tools/sub-agent.h"
 #include "libmicrocodex/turns/api.h"
 #include "libmicrocodex/turns/event-emitter.h"
-#include "libmicrocodex/turns/model-catalog.h"
 #include "libmicrocodex/turns/response-item.h"
 
 MICROCODEX_SIZE_BEGIN

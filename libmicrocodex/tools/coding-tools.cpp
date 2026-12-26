@@ -3,10 +3,8 @@
 
 #include "libmicrocodex/tools/coding-tools.h"
 
-#include <algorithm>
 #include <array>
 #include <chrono>
-#include <cstddef>
 #include <cstdlib>
 #include <expected>
 #include <memory>
@@ -17,13 +15,10 @@
 #include <utility>
 #include <vector>
 
-#include "libmicrocodex/concat.h"
 #include "libmicrocodex/instructions/skills.h"
 #include "libmicrocodex/instructions/system-prompt.h"
-#include "libmicrocodex/json.h"
 #include "libmicrocodex/sessions/builtin-registry.h"
 #include "libmicrocodex/size-policy.h"
-#include "libmicrocodex/tools/bash.h"
 #include "libmicrocodex/tools/builtin-tool.h"
 #include "libmicrocodex/tools/tool.h"
 #include "libmicrocodex/turns/api.h"

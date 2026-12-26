@@ -3,6 +3,8 @@
 
 #include "libmicrocodex/turns/api.h"
 
+#include <sys/types.h>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -32,7 +34,7 @@
 #include "libmicrocodex/login/oauth.h"
 #include "libmicrocodex/size-policy.h"
 #include "libmicrocodex/tools/bash.h"
-#include "libmicrocodex/tools/coding-tools.h"
+#include "libmicrocodex/tools/coding-tools.h"  // IWYU pragma: keep (defines ToolConnection)
 #include "libmicrocodex/tools/tool.h"
 #include "libmicrocodex/turns/context-compaction.h"
 #include "libmicrocodex/turns/event-emitter.h"
@@ -266,6 +268,7 @@ std::expected<void, std::string> validateReasoningEffort(const std::string_view 
 CodexApi::CodexApi(CodexApiConfig config)
     : config_(std::move(config)),
       user_instructions_item_(userInstructionsItem(config_.user_instructions)),
+      hooks_(config_.command_hooks),
       installation_id_(makeUuid()),
       session_id_(makeUuid()) {
     if (config_.tool_connection) config_.tool_connection->agent = this;
@@ -758,6 +761,7 @@ HookTurn CodexApi::hookTurn(const std::string_view id, const std::stop_token& to
 std::expected<std::string, std::string> CodexApi::reviewHooks(const std::string_view arguments) {
     const std::lock_guard lock(turn_mutex_);
     if (turn_running_) return std::unexpected("Cannot review hooks during a turn");
+    if (!config_.command_hooks) return std::unexpected("Command hooks are off");
     return hooks_.review(arguments);
 }
 

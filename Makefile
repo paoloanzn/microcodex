@@ -110,15 +110,18 @@ UI_SOURCES  := app/serve.cpp \
 # library never includes a file of the app.
 CPP_SOURCES := $(filter-out $(UI_SOURCES),$(wildcard app/*.cpp app/*/*.cpp libmicrocodex/*.cpp libmicrocodex/*/*.cpp)) \
 	$(UI_SOURCES)
+# The app uses the C++ headers, so the C API is only part of `make lib`.
+C_API_SOURCE := libmicrocodex/c-api.cpp
+APP_SOURCES  := $(filter-out $(C_API_SOURCE),$(CPP_SOURCES))
 HEADERS     := $(wildcard app/*.h app/*/*.h libmicrocodex/*.h libmicrocodex/*/*.h)
 BEARSSL_SOURCES := $(wildcard vendor/bearssl/src/*.c vendor/bearssl/src/*/*.c)
 C_SOURCES   := vendor/md4c/src/md4c.c $(BEARSSL_SOURCES)
 
-CPP_OBJECTS := $(patsubst %.cpp,$(BUILD_DIR)/%.cpp.o,$(CPP_SOURCES))
+CPP_OBJECTS := $(patsubst %.cpp,$(BUILD_DIR)/%.cpp.o,$(APP_SOURCES))
 C_OBJECTS   := $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(C_SOURCES))
 # BearSSL seeds its random generator with getentropy(), which strict C17 hides.
 # No exception passes through it, so it needs no unwind tables, which take 6 KiB.
-$(patsubst %.c,$(BUILD_DIR)/%.c.o,$(BEARSSL_SOURCES)): CFLAGS += -D_DEFAULT_SOURCE \
+$(patsubst %.c,$(BUILD_DIR)/%.c.o,$(BEARSSL_SOURCES)) $(patsubst %.c,build/lib/%.c.o,$(BEARSSL_SOURCES)): CFLAGS += -D_DEFAULT_SOURCE \
 	-fno-asynchronous-unwind-tables -fno-unwind-tables
 # Leave exception support enabled and keep the original objects first.
 # Zig 0.14.1 does not forward -mllvm from the C++ driver to the LTO
@@ -167,6 +170,45 @@ LINT_CACHE ?=
 SHA256     ?= sha256sum
 
 all: $(TARGET) $(COMPILE_DB)
+
+# `make lib` builds libmicrocodex for other programs: a static library, whose C++
+# headers can be used too, and a shared one that only exports the C API in
+# libmicrocodex/microcodex.h. Its objects are its own, because link-time
+# optimization would tie them to one compiler. Both hold BearSSL; the shared
+# library's link fails when the library needs anything from app/.
+LIB_DIR     := build/lib
+LIB_SOURCES := $(filter libmicrocodex/%,$(CPP_SOURCES))
+LIB_OBJECTS := $(patsubst %,$(LIB_DIR)/%.o,$(LIB_SOURCES) $(BEARSSL_SOURCES))
+LIB_STATIC  := build/libmicrocodex.a
+LIB_FLAGS   := -fno-lto -fPIC -fvisibility=hidden
+ifeq ($(UNAME_S),Darwin)
+LIB_SHARED  := build/libmicrocodex.dylib
+LIB_LDFLAGS := -dynamiclib -install_name @rpath/libmicrocodex.dylib -Wl,-exported_symbol,'_microcodex_*' -Wl,-dead_strip
+else
+LIB_SHARED  := build/libmicrocodex.so
+LIB_LDFLAGS := -shared -Wl,-soname,libmicrocodex.so -Wl,-z,defs -Wl,--gc-sections \
+	-Wl,--version-script=$(LIB_DIR)/exports
+endif
+
+lib: $(LIB_STATIC) $(LIB_SHARED)
+
+$(LIB_STATIC): $(LIB_OBJECTS)
+	@rm -f $@
+	$(AR) rcs $@ $^
+
+$(LIB_SHARED): $(LIB_OBJECTS)
+	@echo '{ global: microcodex_*; local: *; };' > $(LIB_DIR)/exports
+	$(CXX) -fno-lto $(LIB_LDFLAGS) -pthread $(PLATFORM_FLAGS) $^ -o $@
+
+$(LIB_DIR)/%.cpp.o: %.cpp
+	@mkdir -p $(dir $@)
+	@echo "Compiling $< -> $@"
+	@$(CXX) $(CXXFLAGS) $(LIB_FLAGS) -MMD -MP -c $< -o $@
+
+$(LIB_DIR)/%.c.o: %.c
+	@mkdir -p $(dir $@)
+	@echo "Compiling $< -> $@"
+	@$(CC) $(CFLAGS) $(LIB_FLAGS) -MMD -MP -c $< -o $@
 
 static:
 	@$(MAKE) --no-print-directory STATIC=1 build/static/microcodex
@@ -273,6 +315,6 @@ build/peak-rss: tests/peak-rss.c
 
 FORCE:
 
--include $(DEPENDENCIES)
+-include $(DEPENDENCIES) $(LIB_OBJECTS:.o=.d)
 
-.PHONY: all static clean test test-static footprint lint format format-check FORCE
+.PHONY: all lib static clean test test-static footprint lint format format-check FORCE

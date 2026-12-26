@@ -42,7 +42,8 @@ struct HookEvent {
 // their session and must never retain a reference to it.
 class Hooks {
 public:
-    Hooks();
+    // Without `enabled` there never are any hooks.
+    explicit Hooks(bool enabled = true);
     ~Hooks();
     Hooks(const Hooks&) = delete;
     Hooks& operator=(const Hooks&) = delete;
