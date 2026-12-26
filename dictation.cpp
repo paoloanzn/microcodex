@@ -135,9 +135,11 @@ void Dictation::finish() {
 std::optional<std::expected<std::string, std::string>> Dictation::update() {
     if (done_) return std::move(result_);
     if (recording()) {
-        // A pipe that nobody reads any more reports an error.
-        pollfd input{.fd = recorder_ != nullptr ? fileno(recorder_) : -1, .events = 0, .revents = 0};
-        if (recorder_ == nullptr || poll(&input, 1, 0) > 0 ||
+        // Linux reports a pipe that nobody reads any more as POLLERR, and macOS
+        // as POLLHUP, but only when some event is asked for.
+        pollfd input{.fd = recorder_ != nullptr ? fileno(recorder_) : -1, .events = POLLOUT | POLLHUP, .revents = 0};
+        poll(&input, 1, 0);
+        if (recorder_ == nullptr || (input.revents & (POLLERR | POLLHUP)) != 0 ||
             std::chrono::steady_clock::now() - started_at_ > longest_recording) {
             finish();
         }

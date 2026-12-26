@@ -91,8 +91,8 @@ PTY.spawn(ARGV.fetch(0)) do |reader, writer, pid|
     writer.flush
     Timeout.timeout(5) { sleep 0.02 until File.exist?(recordings) && File.readlines(recordings).length == number }
   end
-  start_recording.call(1)      # Its recorder fails, which ends the dictation.
-  sleep 0.6
+  start_recording.call(1)      # Its recorder fails, which must end the dictation.
+  Timeout.timeout(5) { sleep 0.02 until mutex.synchronize { output.include?("arecord") } }
   writer.write("say:")
   start_recording.call(2)
   writer.write("\x1b")         # Esc discards the recording and keeps the text.
