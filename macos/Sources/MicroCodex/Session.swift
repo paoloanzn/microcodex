@@ -53,7 +53,9 @@ final class Session {
     private(set) var failure: String?
     private(set) var questions: [Question] = []
     var picker: Choices?
-    var draft = ""
+    var draft = "" {
+        didSet { if draft != oldValue { picker = nil } }
+    }
     var focusRequest = 0
     var questionsVisible = false
     var ready: Bool { status != nil && failure == nil }
@@ -142,6 +144,8 @@ final class Session {
 
     func run(_ text: String) {
         guard let command = command(for: text), available(command) else { return }
+        // Dismiss before dispatch: /fork and /rewind may immediately return another list.
+        picker = nil
         server?.send(Request(op: .command, text: text))
     }
 
@@ -249,6 +253,7 @@ final class Session {
                 if listing { listing = false; return }
             }
             picker = choices
+            focusRequest += 1
         case .questions(let list): questions = list; questionsVisible = !list.isEmpty
         case .unknown: break
         }

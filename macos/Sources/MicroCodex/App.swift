@@ -83,7 +83,6 @@ extension View {
 
 private struct Workspace: View {
     @Bindable var session: Session
-    @ViewState private var chosenCommand: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -105,13 +104,6 @@ private struct Workspace: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle(session.folder?.lastPathComponent ?? "Projects")
             .toolbar { toolbar }
-            // File restore options can follow a rewind/fork selection immediately.
-            .sheet(item: $session.picker, onDismiss: {
-                if let chosenCommand { session.run(chosenCommand) }
-                chosenCommand = nil
-            }) { options in
-                CommandPicker(session: session, choices: options) { chosenCommand = $0 }
-            }
             .sheet(isPresented: $session.questionsVisible) { Questions(session: session) }
         }
         // A single canvas beneath both columns, including the title bar and the
@@ -124,7 +116,7 @@ private struct Workspace: View {
             Transcript(session: session)
                 .id(session.conversation)
                 .transition(reduceMotion ? .identity : .opacity)
-            if session.entries.isEmpty && !session.runningTurn {
+            if session.entries.isEmpty && !session.runningTurn && session.picker == nil {
                 Suggestions(session: session)
                     .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 6)))
             }
@@ -169,7 +161,7 @@ private struct Workspace: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
-            Button("Open Folder…", systemImage: "folder.badge.plus") { session.chooseFolder() }
+            Button("Open Folder…", systemImage: "folder") { session.chooseFolder() }
                 .disabled(!session.canSwitch).help("Open Folder (⌘O)")
         }
         if session.ready {

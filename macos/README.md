@@ -48,10 +48,13 @@ stores recent folder paths and the executable selection in macOS preferences.
   from an empty composer. Sending while the agent works steers the current turn.
 - Type `/` or press ⌘K in an empty composer to browse server commands. Use the
   arrow keys, Tab to complete, or Return to run. The Chat menu also lists them.
-  The model menu in the composer also controls effort and context.
+  Commands with options use the same list above the composer. Click a row or
+  press Return to choose; Esc dismisses the list. Click the model name or type
+  `/model` to change it. Use `/effort` and `/context` for the other settings.
 - Expand a tool call for its arguments, output and available edit hunks. Use
   `/rewind` or `/fork` to choose an earlier message and, when available, whether
-  to restore files too. **Chat and files** can overwrite later changes.
+  to restore files too. **Chat only** is the default in the app. Choosing
+  **Chat and files** can overwrite later changes.
 - Esc or ⌘. interrupts active work. Use `/ps` to inspect or stop background
   commands before switching folders. `/quit` ends the current server session.
 

@@ -35,6 +35,14 @@ struct Choices: Decodable, Sendable, Identifiable {
     let title: String
     let selected: Int
     let options: [Option]
+
+    var initialSelection: Int {
+        // Return should never restore files unless the user moved to that option.
+        if title == "Files", let chat = options.firstIndex(where: { $0.command.hasSuffix(" chat") }) {
+            return chat
+        }
+        return options.indices.contains(selected) ? selected : 0
+    }
 }
 
 struct Question: Decodable, Sendable {

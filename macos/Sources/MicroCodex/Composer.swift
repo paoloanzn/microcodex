@@ -5,16 +5,22 @@ struct Composer: View {
     @Bindable var session: Session
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
-    @ViewState private var selection = 0
+    @ViewState private var cursor: Int?
     @ViewState private var recalled: Int?
     @ViewState private var dismissed = false
 
     private var matches: [Command] {
-        guard !dismissed, session.draft.hasPrefix("/") else { return [] }
+        guard session.picker == nil, !dismissed, session.draft.hasPrefix("/") else { return [] }
         return session.commands.filter { $0.line.hasPrefix(session.draft) }
     }
 
+    private var selection: Int { cursor ?? session.picker?.initialSelection ?? 0 }
+    private var rowCount: Int { session.picker?.options.count ?? matches.count }
+
     private var canSend: Bool {
+        if let options = session.picker?.options {
+            return options.indices.contains(selection) && enabled(options[selection])
+        }
         if let command = session.command(for: session.draft) { return session.available(command) }
         return session.canChat && !session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -30,9 +36,8 @@ struct Composer: View {
             if !session.questions.isEmpty {
                 Button("Answer questions", systemImage: "questionmark.bubble") { session.questionsVisible = true }
             }
-            if !matches.isEmpty { completions }
+            if rowCount > 0 { completions }
             HStack(alignment: .bottom, spacing: 8) {
-                commands
                 TextField(session.runningTurn ? "Steer this turn…" : "Ask anything…", text: $session.draft, axis: .vertical)
                     .lineLimit(1...7).font(.system(size: 15)).textFieldStyle(.plain).focused($focused)
                     .onSubmit { sendSelection() }
@@ -48,21 +53,36 @@ struct Composer: View {
                         return .handled
                     }
                     .onKeyPress(.escape) {
-                        if !matches.isEmpty { dismissed = true }
+                        if session.picker != nil { session.picker = nil }
+                        else if !matches.isEmpty { dismissed = true }
                         else if session.busy { session.interrupt() }
                         else { return .ignored }
                         return .handled
                     }
                     .onChange(of: session.draft) {
-                        selection = 0
+                        cursor = nil
                         dismissed = false
                         if let recalled, session.entries.indices.contains(recalled), session.entries[recalled].text != session.draft {
                             self.recalled = nil
                         }
                     }
+                    .padding(.leading, 11)
                     .padding(.vertical, 7)
                     .frame(minWidth: 118, minHeight: 34, alignment: .leading)
-                if let status = session.status { settings(status) }
+                if let status = session.status {
+                    Button {
+                        if session.picker?.title == "Model" { session.picker = nil }
+                        else { session.run("/model") }
+                        focused = true
+                    } label: {
+                        Text(status.model).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle).frame(minHeight: 34)
+                            .padding(.horizontal, 4)
+                            .contentShape(Rectangle())
+                    }.frame(maxWidth: 122, alignment: .trailing).disabled(session.busy)
+                        .help("Change model · \(status.effort.capitalized) · \(status.contextPercent)% context used")
+                        .accessibilityLabel("Change model, \(status.model)")
+                }
                 actions
             }
             .buttonStyle(.plain)
@@ -71,40 +91,14 @@ struct Composer: View {
             .onAppear { focused = true }
             .onChange(of: session.focusRequest) { focused = true; recalled = nil }
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: matches.isEmpty)
-    }
-
-    private var commands: some View {
-        Menu {
-            ForEach(session.commands) { command in
-                Button("\(command.line)   \(command.description)") { session.run(command.line) }
-                    .disabled(!session.available(command))
-            }
-        } label: {
-            Image(systemName: "plus").font(.title3).frame(width: 34, height: 34)
-        }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 34, height: 34)
-            .help("Commands (⌘K)").accessibilityLabel("Commands")
-    }
-
-    private func settings(_ status: Status) -> some View {
-        Menu {
-            Button("Model: \(status.model)") { session.run("/model") }
-            Button("Reasoning: \(status.effort.capitalized)") { session.run("/effort") }
-            Button("Context: \(status.contextPercent)% used") { session.run("/context") }
-        } label: {
-            HStack(spacing: 5) {
-                Text(status.model).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
-            }.frame(maxWidth: 122, minHeight: 34)
-        }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).disabled(session.busy)
-        .frame(minWidth: 72, maxWidth: 122, minHeight: 34)
-        .help("\(status.model) · \(status.effort.capitalized) · \(status.contextPercent)% context used")
-        .accessibilityLabel("Model and reasoning settings")
+        .onChange(of: session.picker?.id) { cursor = nil }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: rowCount > 0)
     }
 
     private var actions: some View {
-        let stop = session.runningTurn && session.draft.isEmpty
+        let choosing = session.picker != nil
+        let stop = session.runningTurn && session.draft.isEmpty && !choosing
+        let action = stop ? "Interrupt" : choosing ? "Choose" : session.runningTurn ? "Steer" : "Send"
         return HStack(spacing: 6) {
             if session.runningTurn && !stop {
                 Button("Interrupt", systemImage: "stop.fill") { session.interrupt() }
@@ -115,22 +109,24 @@ struct Composer: View {
                 if stop { session.interrupt() }
                 else { sendSelection(); focused = true }
             } label: {
-                Image(systemName: stop ? "stop.fill" : "arrow.up")
+                Image(systemName: stop ? "stop.fill" : choosing ? "return" : "arrow.up")
                     .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                     .font(.system(size: stop ? 13 : 17, weight: .semibold))
                     .foregroundStyle(.background).frame(width: 34, height: 34)
                     .background(stop || canSend ? Color.primary : Color.secondary.opacity(0.45), in: Circle())
                     .contentShape(Circle())
             }.disabled(!stop && !canSend)
-                .help(stop ? "Interrupt (Esc)" : "Send (Return) · New line (Shift-Return)")
-                .accessibilityLabel(stop ? "Interrupt" : session.runningTurn ? "Steer" : "Send")
+                .help(stop ? "Interrupt (Esc)" : choosing ? "Choose (Return)" : "\(action) (Return) · New line (Shift-Return)")
+                .accessibilityLabel(action)
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: stop)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: canSend)
     }
 
     private func sendSelection() {
-        if matches.indices.contains(selection) { choose(matches[selection]) }
+        if let options = session.picker?.options {
+            if options.indices.contains(selection) { session.run(options[selection].command) }
+        } else if matches.indices.contains(selection) { choose(matches[selection]) }
         else if canSend { session.submit() }
     }
 
@@ -142,8 +138,9 @@ struct Composer: View {
     }
 
     private func move(_ step: Int) -> KeyPress.Result {
-        if !matches.isEmpty {
-            selection = (selection + step + matches.count) % matches.count
+        let count = rowCount
+        if count > 0 {
+            cursor = (selection + step + count) % count
         } else {
             guard session.draft.isEmpty || recalled != nil else { return .ignored }
             let entries = session.entries
@@ -156,26 +153,64 @@ struct Composer: View {
         return .handled
     }
 
+    private func enabled(_ option: Choices.Option) -> Bool {
+        guard let command = session.command(for: option.command) else { return false }
+        return session.available(command)
+    }
+
     private var completions: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(spacing: 2) {
-                    ForEach(Array(matches.enumerated()), id: \.element.id) { index, command in
-                        Button { choose(command) } label: {
-                            HStack {
-                                Text(command.line).fontWeight(.medium)
-                                if let arguments = command.arguments { Text(arguments).foregroundStyle(.secondary) }
-                                Spacer()
-                                Text(command.description).foregroundStyle(.secondary).lineLimit(1)
-                            }.padding(9).background(Color.primary.opacity(selection == index ? 0.12 : 0), in: .rect(cornerRadius: 9))
-                        }.buttonStyle(RowButton()).disabled(!session.available(command)).id(index)
-                    }
-                }.padding(6)
-            }.frame(height: min(185, CGFloat(matches.count) * 38 + 12))
-                .floatingSurface(radius: 18)
-                .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 8)))
-                .onChange(of: selection) { proxy.scrollTo(selection) }
-        }
+        VStack(spacing: 0) {
+            if let picker = session.picker {
+                HStack {
+                    Text(picker.title).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Dismiss", systemImage: "xmark.circle.fill") { session.picker = nil; focused = true }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("Dismiss (Esc)")
+                }.padding(.horizontal, 15).padding(.top, 10)
+            }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        if let picker = session.picker {
+                            ForEach(picker.options.indices, id: \.self) { index in
+                                let option = picker.options[index]
+                                row(index, option.label, detail: option.description) {
+                                    session.run(option.command)
+                                    focused = true
+                                }.disabled(!enabled(option))
+                            }
+                        } else {
+                            ForEach(Array(matches.enumerated()), id: \.offset) { index, command in
+                                row(index, command.line, arguments: command.arguments, detail: command.description) {
+                                    choose(command)
+                                }.disabled(!session.available(command))
+                            }
+                        }
+                    }.padding(.horizontal, 6)
+                }.frame(height: CGFloat(min(5, rowCount)) * 38 - 2)
+                    .padding(.vertical, 6)
+                    .onChange(of: selection, initial: true) { proxy.scrollTo(selection) }
+            }.id(session.picker?.id)
+        }.floatingSurface(radius: 18)
+            .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 8)))
+    }
+
+    private func row(_ index: Int, _ title: String, arguments: String? = nil, detail: String?,
+                     perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            HStack {
+                Text(title).fontWeight(.medium).layoutPriority(1)
+                if let arguments { Text(arguments).foregroundStyle(.secondary) }
+                Spacer(minLength: 4)
+                if detail == "current", session.picker?.title == "Model" || session.picker?.title == "Reasoning effort" {
+                    Image(systemName: "checkmark").fontWeight(.semibold).accessibilityLabel("Current")
+                } else if let detail {
+                    Text(detail).foregroundStyle(.secondary)
+                }
+            }.lineLimit(1).padding(.horizontal, 10).frame(height: 36).contentShape(Rectangle())
+                .background(.primary.opacity(selection == index ? 0.1 : 0), in: .rect(cornerRadius: 10))
+        }.buttonStyle(RowButton()).accessibilityAddTraits(selection == index ? .isSelected : [])
+            .help([title, detail].compactMap { $0 }.joined(separator: " · ")).id(index)
     }
 }
 

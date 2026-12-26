@@ -82,6 +82,32 @@ struct SessionTests {
         #expect(session.entries.last?.text == "Stopped")
     }
 
+    @Test func inlineChoicesPreserveDraft() throws {
+        let session = replay(#"""
+        {"event":"commands","commands":[{"name":"model","description":"Model","during_turn":false}]}
+        {"event":"status","busy":false,"model":"b","effort":"medium","context_percent":0,"background_commands":0}
+        {"event":"draft","text":"Unsent"}
+        {"event":"picker","title":"Model","selected":1,"options":[{"label":"a","command":"/model a"},{"label":"b","command":"/model b"}]}
+        """#)
+        let models = try #require(session.picker)
+        #expect(models.initialSelection == 1)
+        session.run(models.options[0].command)
+        #expect(session.picker == nil)
+        #expect(session.draft == "Unsent")
+        session.apply(.picker(models))
+        session.draft += " message"
+        #expect(session.picker == nil)
+        #expect(session.draft == "Unsent message")
+    }
+
+    @Test func restoreRequiresExplicitFileSelection() throws {
+        let session = replay(#"""
+        {"event":"picker","title":"Files","selected":0,"options":[{"label":"Chat and files","command":"/rewind 2 files"},{"label":"Chat only","command":"/rewind 2 chat"}]}
+        """#)
+        let files = try #require(session.picker)
+        #expect(files.options[files.initialSelection].command == "/rewind 2 chat")
+    }
+
     @Test func questionOrderAndCustomInput() throws {
         let session = replay(#"""
         {"event":"questions","questions":[{"question":"Which?","multi_select":true,"options":[{"label":"Swift"},{"label":"C++"}]},{"question":"When?","multi_select":false,"options":[{"label":"Today"}]}]}
@@ -174,13 +200,13 @@ func serveRoundTrip(scenario: String) async throws {
         session.run("/fork")
         try await untilReady { session.picker != nil }
         let fork = try #require(session.picker?.options.first?.command)
-        session.picker = nil
         session.run(fork)
+        #expect(session.picker == nil)
         try await untilReady { session.picker != nil || session.conversation != id }
         if let files = session.picker {
             #expect(files.title == "Files")
-            let chatOnly = try #require(files.options.first { $0.command.hasSuffix(" chat") })
-            session.picker = nil
+            let chatOnly = files.options[files.initialSelection]
+            try #require(chatOnly.command.hasSuffix(" chat"))
             session.run(chatOnly.command)
         }
         try await untilReady { !session.busy && session.conversation != id && session.draft == "Edit the requested file" }

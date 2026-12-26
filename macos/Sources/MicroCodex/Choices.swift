@@ -1,53 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import SwiftUI
 
-struct CommandPicker: View {
-    let session: Session
-    let choices: Choices
-    let choose: (String) -> Void
-    @ViewState private var selection: Int?
-
-    init(session: Session, choices: Choices, choose: @escaping (String) -> Void) {
-        self.choose = choose
-        self.session = session
-        self.choices = choices
-        _selection = State(initialValue: choices.selected)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(choices.title).font(.title2.bold())
-            ScrollViewReader { reader in
-                List(choices.options.indices, id: \.self, selection: $selection) { index in
-                    let option = choices.options[index]
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(option.label).fontWeight(.medium)
-                        if let detail = option.description { Text(detail).foregroundStyle(.secondary) }
-                    }.padding(.vertical, 4).tag(index)
-                }.onAppear { reader.scrollTo(choices.selected, anchor: .center) }
-            }
-            HStack {
-                Spacer()
-                Button("Cancel") { session.picker = nil }.keyboardShortcut(.cancelAction)
-                Button("Choose") {
-                    guard let option else { return }
-                    choose(option.command)
-                    session.picker = nil
-                }.keyboardShortcut(.defaultAction).disabled(!enabled)
-            }
-        }.padding(24).frame(width: 480, height: min(475, 160 + CGFloat(choices.options.count) * 62))
-    }
-
-    private var option: Choices.Option? {
-        guard let selection, choices.options.indices.contains(selection) else { return nil }
-        return choices.options[selection]
-    }
-    private var enabled: Bool {
-        guard let option, let command = session.command(for: option.command) else { return false }
-        return session.available(command)
-    }
-}
-
 struct Answer {
     var selected: Set<Int> = []
     var other = ""
