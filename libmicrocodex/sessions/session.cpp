@@ -3,10 +3,7 @@
 
 #include "libmicrocodex/sessions/session.h"
 
-#include <signal.h>  // NOLINT(modernize-deprecated-headers): POSIX declares SIGHUP here.
-
 #include <chrono>
-#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
@@ -21,7 +18,6 @@
 #include <variant>
 #include <vector>
 
-#include "app/terminal/composer.h"
 #include "libmicrocodex/concat.h"
 #include "libmicrocodex/conversations/jsonl-file.h"
 #include "libmicrocodex/conversations/workspace-snapshot.h"
@@ -29,7 +25,6 @@
 #include "libmicrocodex/size-policy.h"
 #include "libmicrocodex/tools/ask-user-question.h"
 #include "libmicrocodex/tools/bash.h"
-#include "libmicrocodex/tools/coding-tools.h"
 #include "libmicrocodex/tools/tool.h"
 #include "libmicrocodex/turns/api.h"
 #include "libmicrocodex/turns/event-emitter.h"
@@ -44,26 +39,11 @@ namespace {
 // How much of a conversation open() shows.
 constexpr std::size_t maximum_history_bytes = std::size_t{512} * 1024;
 
-// Set when SIGHUP or SIGTERM asks the session to end. The main loop then
-// returns normally, which stops the background commands. The commands would
-// outlive a session that the signal killed.
-// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): a signal handler can reach nothing else.
-volatile std::sig_atomic_t end_requested = 0;
-
-void watchEndRequests() {
-    for (const int signal_number : {SIGHUP, SIGTERM}) {
-        // A signal ignored on entry, as SIGHUP is under nohup, stays ignored.
-        if (std::signal(signal_number, [](int /*signal*/) { end_requested = 1; }) == SIG_IGN) {
-            static_cast<void>(std::signal(signal_number, SIG_IGN));
-        }
-    }
-}
-
 // The start of a message, as shown in a picker.
 std::string pickerLine(const std::string_view message) {
     constexpr std::size_t maximum_bytes = 100;
     std::string line(message.substr(0, message.find('\n')));
-    if (line.size() > maximum_bytes) line.resize(ui::previousUtf8(line, maximum_bytes));
+    if (line.size() > maximum_bytes) line.resize(previousUtf8(line, maximum_bytes));
     return line;
 }
 
@@ -98,9 +78,7 @@ Session::Session(CodexApiConfig config, const SlashCommandRegistry& commands, Se
     : commands_(commands),
       view_(view),
       events_([this](const CodexEvent& event) { handleTurnEvent(event); }),
-      api_(std::move(config), events_) {
-    connectAgentTool(api_);
-}
+      api_(std::move(config), events_) {}
 
 Session::~Session() {
     // Before the join in worker_'s destructor: a worker that has just started
@@ -108,13 +86,11 @@ Session::~Session() {
     api_.shutdown();
 }
 
-bool Session::ended() const { return quit_ || end_requested != 0; }
-
 Session::Status Session::status() {
     return {.model = api_.model(),
             .effort = api_.reasoningEffort(),
             .context = api_.contextUsage(),
-            .background_commands = backgroundCommands().size()};
+            .background_commands = api_.backgroundCommands().size()};
 }
 
 void Session::show(const CodexEventType type, std::string text) { view_.show({.type = type, .text = std::move(text)}); }
@@ -122,7 +98,6 @@ void Session::show(const CodexEventType type, std::string text) { view_.show({.t
 // --- The conversation ----------------------------------------------------------
 
 std::expected<void, std::string> Session::open() {
-    watchEndRequests();
     TRY_VOID(api_.initializeConversation());
     questions_.clear();
     show(CodexEventType::Conversation, api_.conversationId().value_or(""));
@@ -362,7 +337,7 @@ std::expected<void, std::string> Session::answer(const std::vector<std::string>&
 }
 
 bool Session::runCommand(const std::string_view line) {
-    CommandSnapshot snapshot{.turn_running = busy_, .agent = std::nullopt, .background = backgroundCommands()};
+    CommandSnapshot snapshot{.turn_running = busy_, .agent = std::nullopt, .background = api_.backgroundCommands()};
     if (!busy_) {
         if (auto status = api_.status()) snapshot.agent = std::move(*status);
     }
@@ -497,7 +472,7 @@ void Session::apply(const CopyAnswer& /*copy*/) {
 }
 
 void Session::apply(const StopBackgroundCommand& stop) {
-    if (stopBackgroundCommand(stop.pid)) return;
+    if (api_.stopBackgroundCommand(stop.pid)) return;
     show(CodexEventType::Error, concat({"No background command ", std::to_string(stop.pid), " is running"}));
 }
 

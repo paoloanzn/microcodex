@@ -37,7 +37,6 @@
 #include "libmicrocodex/instructions/skills.h"
 #include "libmicrocodex/io.h"
 #include "libmicrocodex/json.h"
-#include "libmicrocodex/sessions/slash-command.h"
 #include "libmicrocodex/size-policy.h"
 #include "libmicrocodex/tools/bash.h"
 #include "libmicrocodex/turns/api.h"
@@ -640,11 +639,6 @@ void execute(Outcome& result, const Command& handler, View input, const std::sto
     if (handler.fail_closed) result.decision.block = result.message;
 }
 
-struct ReviewHooks {
-    std::string arguments;
-    std::expected<std::string, std::string> operator()(CodexApi& api) const { return api.reviewHooks(arguments); }
-};
-
 // One command that runs, or has run, for an event. It borrows nothing from the
 // session or the registry, so a configuration reload cannot affect it. Its
 // address must not change while its thread runs.
@@ -764,22 +758,6 @@ struct Hooks::State {
     }
 };
 
-HookTurn CodexApi::hookTurn(const std::string_view id, const std::stop_token& token) const {
-    return {
-        .session = session_id_,
-        .turn = id,
-        .model = config_.model,
-        .transcript = conversation_file_ ? std::string_view(conversation_file_->path().native()) : std::string_view{},
-        .events = events_,
-        .token = token};
-}
-
-std::expected<std::string, std::string> CodexApi::reviewHooks(const std::string_view arguments) {
-    const std::lock_guard lock(turn_mutex_);
-    if (turn_running_) return std::unexpected("Cannot review hooks during a turn");
-    return hooks_.review(arguments);
-}
-
 std::string Hooks::checkSubmission(const HookTurn& turn, std::string_view& source, const std::string_view message) {
     // Defer SessionStart until the worker has a cancellation token. Never
     // invoke user commands or emit callbacks under the conversation lock.
@@ -803,10 +781,6 @@ bool Hooks::continueAfterStop(const HookTurn& turn, const std::string_view messa
     notice(turn, reason);
     HookTurn::addItem(items, userMessageItem(reason));
     return true;
-}
-
-UpdateApi Hooks::command(const std::string_view arguments) {
-    return UpdateApi{ReviewHooks{.arguments = std::string(arguments)}};
 }
 
 Hooks::Hooks() { State::discover(state_); }

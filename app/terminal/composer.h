@@ -14,8 +14,6 @@
 
 namespace microcodex::ui {
 
-std::size_t previousUtf8(std::string_view text, std::size_t offset);
-
 // Only the composer edits the display buffer, byte cursor and the hidden
 // paste payloads. Rendering sees labels; submission sees the expanded text.
 class Composer {

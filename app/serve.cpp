@@ -5,6 +5,7 @@
 
 #include <unistd.h>
 
+#include <csignal>
 #include <expected>
 #include <mutex>
 #include <string>
@@ -99,8 +100,8 @@ std::string jsonEvent(const CodexEvent& event, const std::string_view id = {}) {
 // runs. A client that stops reading stdout pauses the turn at its next event.
 class Server final : public SessionView {
 public:
-    Server(CodexApiConfig config, const SlashCommandRegistry& commands)
-        : session_(std::move(config), commands, *this) {}
+    Server(CodexApiConfig config, const SlashCommandRegistry& commands, const volatile std::sig_atomic_t& end_requested)
+        : end_requested_(end_requested), session_(std::move(config), commands, *this) {}
 
     int run();
 
@@ -122,6 +123,7 @@ private:
     void printStatus();
     std::expected<void, std::string> handle(std::string_view line);
 
+    const volatile std::sig_atomic_t& end_requested_;
     std::mutex output_;
     // The last status line, to print only changes. The session's thread and
     // the worker never print one at the same time.
@@ -220,7 +222,7 @@ int Server::run() {
     printStatus();
     io::LineReader input(io::File::borrow(STDIN_FILENO));
     std::string line;
-    while (!session_.ended()) {
+    while (!session_.ended() && end_requested_ == 0) {
         session_.update(true);
         if (!input.ready(session_.busy() ? 50 : 250)) continue;
         if (!input.getline(line)) break;
@@ -235,8 +237,9 @@ int Server::run() {
 
 }  // namespace
 
-int runServe(CodexApiConfig config, const SlashCommandRegistry& commands) {
-    return Server(std::move(config), commands).run();
+int runServe(CodexApiConfig config, const SlashCommandRegistry& commands,
+             const volatile std::sig_atomic_t& end_requested) {
+    return Server(std::move(config), commands, end_requested).run();
 }
 
 }  // namespace microcodex

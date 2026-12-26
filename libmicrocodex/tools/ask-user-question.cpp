@@ -116,7 +116,8 @@ constexpr std::array ask_user_question_parameters{
 
 // readUserQuestions() reads the arguments, so that the session, which
 // asks the questions, reads them the same way.
-Result executeAskUserQuestion(const ToolArguments& arguments, const std::stop_token stop_token) {
+Result executeAskUserQuestion(const ToolArguments& arguments, const std::stop_token stop_token,
+                              ToolConnection& /*connection*/) {
     TRY(questions, readUserQuestions(arguments));
     if (stop_token.stop_requested()) return std::unexpected("Tool execution interrupted");
     TRY(output, askUserQuestions(questions));

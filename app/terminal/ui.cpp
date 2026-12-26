@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -855,8 +856,9 @@ std::expected<void, std::string> configureTerminal() {
 // worker reaches it only through `pending_`.
 class TerminalUi final : public SessionView {
 public:
-    TerminalUi(CodexApiConfig config, const SlashCommandRegistry& commands)
-        : endpoint_(config.endpoint), session_(std::move(config), commands, *this) {}
+    TerminalUi(CodexApiConfig config, const SlashCommandRegistry& commands,
+               const volatile std::sig_atomic_t& end_requested)
+        : endpoint_(config.endpoint), end_requested_(end_requested), session_(std::move(config), commands, *this) {}
 
     // Runs the UI until the user quits.
     std::expected<void, std::string> run();
@@ -945,6 +947,8 @@ private:
     // The screen no longer shows the state. Every key sets it; everything
     // else that changes the state on its own sets it there.
     bool dirty_ = true;
+
+    const volatile std::sig_atomic_t& end_requested_;
 
     // Destroyed first: its worker uses the members above.
     Session session_;
@@ -1413,7 +1417,7 @@ void TerminalUi::handleQuestionKey(OpenQuestions& open, const tb_event& event) {
     } else if (event.key == TB_KEY_ENTER) {
         answerQuestion(open);
     } else if (event.key == TB_KEY_BACKSPACE || event.key == TB_KEY_BACKSPACE2) {
-        if (!open.other.empty()) open.other.erase(ui::previousUtf8(open.other, open.other.size()));
+        if (!open.other.empty()) open.other.erase(previousUtf8(open.other, open.other.size()));
     } else if (question.multi_select && !on_other && event.ch == ' ') {
         open.checked[open.selected] = !open.checked[open.selected];
     } else if (!on_other && event.ch >= '1' && event.ch <= '1' + options) {
@@ -1572,7 +1576,7 @@ void TerminalUi::recallMessage(const bool older) {
 }
 
 std::expected<void, std::string> TerminalUi::loop() {
-    while (!session_.ended()) {
+    while (!session_.ended() && end_requested_ == 0) {
         applyPendingEvents();
         session_.update(!picker_ && !question_);
         updateDictation();
@@ -1606,8 +1610,9 @@ std::expected<void, std::string> TerminalUi::run() {
 
 }  // namespace
 
-std::expected<void, std::string> runInteractive(CodexApiConfig config, const SlashCommandRegistry& commands) {
-    return TerminalUi(std::move(config), commands).run();
+std::expected<void, std::string> runInteractive(CodexApiConfig config, const SlashCommandRegistry& commands,
+                                                const volatile std::sig_atomic_t& end_requested) {
+    return TerminalUi(std::move(config), commands, end_requested).run();
 }
 
 }  // namespace microcodex

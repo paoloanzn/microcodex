@@ -23,17 +23,6 @@ MICROCODEX_SIZE_BEGIN
 
 namespace microcodex::ui {
 
-std::size_t previousUtf8(const std::string_view text, std::size_t offset) {
-    if (offset == 0) {
-        return 0;
-    }
-    --offset;
-    while (offset > 0 && (static_cast<unsigned char>(text[offset]) & 0xc0) == 0x80) {
-        --offset;
-    }
-    return offset;
-}
-
 namespace {
 
 constexpr std::size_t large_paste_character_threshold = 1000;

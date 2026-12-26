@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <expected>
 #include <initializer_list>
 #include <optional>
@@ -61,9 +62,13 @@ std::optional<std::string> gitDirectory(const std::stop_token stop_token) {
 // user's staged changes are never touched. It starts as a copy of the real
 // index, which lets git rehash only the files whose stat data changed.
 class TemporaryIndex {
+    // Agents of one process can take snapshots at the same time.
+    static inline std::atomic<unsigned> count = 0;
+
 public:
     explicit TemporaryIndex(const std::string& git_directory)
-        : path_(git_directory + "/microcodex-index-" + std::to_string(::getpid())) {
+        : path_(
+              concat({git_directory, "/microcodex-index-", std::to_string(::getpid()), "-", std::to_string(++count)})) {
         if (const io::File index(git_directory + "/index"); index) {
             const io::File copy(path_, O_WRONLY | O_CREAT | O_TRUNC, 0600);
             if (copy) static_cast<void>(io::copyTo(copy.get(), index, 0));

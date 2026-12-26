@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <csignal>
 #include <expected>
 #include <string>
 
@@ -14,6 +15,8 @@ namespace microcodex {
 // Run one interactive terminal session. The function owns the terminal
 // until the user quits and restores it before returning. `commands` are the
 // slash commands the composer offers.
-std::expected<void, std::string> runInteractive(CodexApiConfig config, const SlashCommandRegistry& commands);
+// Returns once the user quits or a signal handler sets `end_requested`.
+std::expected<void, std::string> runInteractive(CodexApiConfig config, const SlashCommandRegistry& commands,
+                                                const volatile std::sig_atomic_t& end_requested);
 
 }  // namespace microcodex

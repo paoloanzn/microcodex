@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <expected>
+#include <mutex>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -25,7 +26,7 @@ std::expected<BashCommandResult, std::string> bash(const std::string& cmd);
 std::expected<BashCommandResult, std::string> bash(const std::string& cmd, std::stop_token stop_token);
 
 // A command that the bash tool started with background set. It runs on after
-// the call, and is stopped when MicroCodex exits.
+// the call, until its agent is gone.
 struct BackgroundCommand {
     pid_t pid;
     std::string text;
@@ -33,14 +34,37 @@ struct BackgroundCommand {
     bool stopped = false;  // the user asked it to stop
 };
 
-// The ones that are still running, oldest first.
-std::vector<BackgroundCommand> backgroundCommands();
-// Sends SIGTERM to the command's process group and, when called again,
-// SIGKILL. Returns false when no such command is running.
-bool stopBackgroundCommand(pid_t pid);
-// The message that tells the model about one command that has ended, or an
-// empty string. Each ended command is reported once.
-std::string takeEndedCommand();
+// The background commands of one agent that the model has not been told have
+// ended. Each leads its own process group and writes to its own file, so no
+// thread has to watch it. Any thread can call these.
+class BackgroundCommands {
+public:
+    BackgroundCommands() = default;
+    BackgroundCommands(const BackgroundCommands&) = delete;
+    BackgroundCommands& operator=(const BackgroundCommands&) = delete;
+    BackgroundCommands(BackgroundCommands&&) = delete;
+    BackgroundCommands& operator=(BackgroundCommands&&) = delete;
+    ~BackgroundCommands() { close(); }
+
+    std::expected<BackgroundCommand, std::string> start(const std::string& text, std::stop_token stop_token);
+    // The ones that are still running, oldest first.
+    std::vector<BackgroundCommand> running();
+    // Sends SIGTERM to the command's process group and, when called again,
+    // SIGKILL. Returns false when no such command is running.
+    bool stop(pid_t pid);
+    // The message that tells the model about one command that has ended, or an
+    // empty string. Each ended command is reported once.
+    std::string takeEnded();
+    // Stops the commands, removes their output files and starts no more. A tool
+    // call that ignores its stop can outlive the agent, but its commands do not.
+    void close();
+
+private:
+    std::mutex mutex_;
+    std::vector<BackgroundCommand> commands_;
+    std::vector<std::string> outputs_;
+    bool closed_ = false;
+};
 
 // Only for reviewed hook declarations. The event goes to stdin, never into shell source.
 std::expected<BashCommandResult, std::string> runHookCommand(const std::string& command, std::string_view input,

@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <sys/types.h>
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -20,6 +22,7 @@
 
 #include "libmicrocodex/conversations/jsonl-file.h"
 #include "libmicrocodex/hooks/command-hooks.h"
+#include "libmicrocodex/tools/bash.h"
 #include "libmicrocodex/tools/tool.h"
 #include "libmicrocodex/turns/context-compaction.h"
 #include "libmicrocodex/turns/event-emitter.h"
@@ -27,6 +30,8 @@
 #include "libmicrocodex/turns/response-item.h"
 
 namespace microcodex {
+
+struct ToolConnection;
 
 // The user-facing reasoning effort values, in the order they are listed.
 std::span<const std::string_view> reasoningEffortValues() noexcept;
@@ -92,7 +97,14 @@ struct CodexApiConfig {
     bool workspace_snapshots = true;
     std::optional<std::filesystem::path> resume_conversation;
     std::vector<std::shared_ptr<const ToolBase>> tools;
+    // What makeCodingTools() made the built-in tools with, or nothing without them.
+    std::shared_ptr<ToolConnection> tool_connection;
 };
+
+// Reads the /models catalog into `config`, and renews the login first when the
+// server refuses the access token. An error also says when the catalog lacks
+// config.model. The built-in limits stay until selectModel().
+std::expected<void, std::string> loadModelCatalog(CodexApiConfig& config);
 
 // Sets the model and the context limits it gets with the window and threshold
 // overrides. Returns false, changing nothing, when the catalog lacks the model.
@@ -149,7 +161,8 @@ public:
     // and cancellation always travel through explicit methods below.
     CodexApi(CodexApiConfig config, CodexEventEmitter& events);
 
-    ~CodexApi() = default;
+    // Stops the background commands. No turn may be running.
+    ~CodexApi();
     CodexApi(const CodexApi&) = delete;
     CodexApi& operator=(const CodexApi&) = delete;
     CodexApi(CodexApi&&) = delete;
@@ -221,6 +234,12 @@ public:
     std::expected<void, std::string> setModel(std::string_view model);
     // Changes CodexApiConfig::context_window_tokens. It is not saved.
     std::expected<void, std::string> setContextWindow(std::size_t tokens);
+
+    // The commands that the bash tool started with background set and that
+    // still run, oldest first. Both can be called during a turn.
+    [[nodiscard]] std::vector<BackgroundCommand> backgroundCommands() const;
+    // See BackgroundCommands::stop().
+    [[nodiscard]] bool stopBackgroundCommand(pid_t pid) const;
 
     // Prevents future turns and interrupts one that is currently active.
     // CodexApi owns no worker thread, so the caller remains responsible for

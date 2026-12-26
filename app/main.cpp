@@ -21,6 +21,11 @@
 #if defined(__APPLE__) || defined(MICROCODEX_STATIC_RUNTIME)
 #include <unistd.h>
 #endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+
+#include <cstdint>
+#endif
 #ifdef MICROCODEX_STATIC_RUNTIME
 #include <exception>
 #include <new>
@@ -36,6 +41,7 @@
 #include "libmicrocodex/sessions/slash-command.h"
 #include "libmicrocodex/size-policy.h"
 #include "libmicrocodex/tools/coding-tools.h"
+#include "libmicrocodex/tools/sub-agent.h"
 #include "libmicrocodex/turns/api.h"
 #include "libmicrocodex/turns/event-emitter.h"
 #include "libmicrocodex/turns/model-catalog.h"
@@ -45,8 +51,6 @@ MICROCODEX_SIZE_BEGIN
 
 namespace microcodex {
 namespace {
-
-constexpr std::string_view default_model = "gpt-6.3-astra";
 
 using Status = std::expected<void, std::string>;
 
@@ -207,6 +211,37 @@ Status logout() {
     return {};
 }
 
+// Set when SIGHUP or SIGTERM asks the session to end. The main loop then
+// returns normally, which stops the background commands. The commands would
+// outlive a session that the signal killed.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): a signal handler can reach nothing else.
+volatile std::sig_atomic_t end_requested = 0;
+
+void watchEndRequests() {
+    for (const int signal_number : {SIGHUP, SIGTERM}) {
+        // A signal ignored on entry, as SIGHUP is under nohup, stays ignored.
+        if (std::signal(signal_number, [](int /*signal*/) { end_requested = 1; }) == SIG_IGN) {
+            static_cast<void>(std::signal(signal_number, SIG_IGN));
+        }
+    }
+}
+
+// Starts sub-agents and the macOS app with this build, skipping the launcher.
+std::expected<std::string, std::string> executablePath() {
+#ifdef __APPLE__
+    std::uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string path(size, '\0');
+    if (_NSGetExecutablePath(path.data(), &size) != 0) {
+        return std::unexpected("Could not find the MicroCodex executable");
+    }
+    path.resize(path.find('\0'));
+    return path;
+#else
+    return "/proc/self/exe";
+#endif
+}
+
 // Turns SIGINT, SIGTERM and SIGHUP during a headless turn into
 // CodexApi::interrupt(), so the turn stops its tools and their commands before
 // MicroCodex exits, instead of leaving them running. This is also how a parent
@@ -281,7 +316,6 @@ int runPrompt(CodexApiConfig config, const std::string_view prompt) {
 
     config.instructions += "\n\nThis session ends with your turn, and background commands stop with it.";
     CodexApi agent(std::move(config), events);
-    connectAgentTool(agent);
     std::expected<CodexApiResponse, std::string> response;
     {
         const HeadlessInterrupts interrupts(agent);
@@ -340,23 +374,6 @@ std::expected<void, std::string> applyEnvironment(CodexApiConfig& config) {
     return {};
 }
 
-std::expected<void, std::string> loadModelCatalog(CodexApiConfig& config) {
-    for (bool renewed = false;; renewed = true) {
-        auto models = fetchModelContextLimits(config.endpoint, config.access_token, config.account_id);
-        if (models) {
-            // Kept even when it does not list the starting model, so /model can
-            // still switch to a model it does list.
-            config.models = std::move(*models);
-            break;
-        }
-        const bool expired = !renewed && models.error().contains("HTTP 401");
-        if (!expired || !renewAccessToken(config)) return std::unexpected(std::move(models.error()));
-    }
-    if (findModelContextLimits(config.models, config.model) == nullptr)
-        return std::unexpected(concat({"Models API did not return metadata for '", config.model, "'"}));
-    return {};
-}
-
 // For a resumed conversation, restore its newest model (unless --model was
 // given) and its working directory, and return the path of its file.
 std::expected<std::optional<std::filesystem::path>, std::string> prepareResume(AgentRequest& request) {
@@ -390,7 +407,10 @@ std::expected<CodexApiConfig, std::string> configureAgent(AgentRequest& request,
                                                           const OAuthCredentials& credentials) {
     // A one-shot prompt has no user to answer ask_user_question.
     const bool interactive = !request.prompt;
-    auto config = makeCodingAgentConfig(std::move(request.model).value_or(std::string(default_model)), interactive);
+    // A sub-agent never starts sub-agents of its own.
+    std::string sub_agent_program = isSubAgent() ? "" : executablePath().value_or("");
+    auto config = makeCodingAgentConfig(std::move(request.model).value_or(std::string(default_coding_model)),
+                                        interactive, std::move(sub_agent_program));
     config.interactive = interactive;
     config.resume_conversation = std::move(resume_path);
     applyOAuthCredentials(config, credentials);
@@ -487,8 +507,9 @@ std::expected<int, std::string> run(Arguments arguments, const std::string_view 
     TRY(config, configureAgent(*request, std::move(resume_path), *saved));
     if (const std::optional<std::string>& prompt = request->prompt) return runPrompt(std::move(config), *prompt);
     TRY(commands, makeBuiltinSlashCommands());
-    if (request->serve) return runServe(std::move(config), commands);
-    return done(runInteractive(std::move(config), commands));
+    watchEndRequests();
+    if (request->serve) return runServe(std::move(config), commands, end_requested);
+    return done(runInteractive(std::move(config), commands, end_requested));
 }
 
 }  // namespace

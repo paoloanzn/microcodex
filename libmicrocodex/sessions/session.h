@@ -82,8 +82,8 @@ public:
     [[nodiscard]] bool busy() const { return busy_; }
     // What the session does, or did last when it is not busy.
     [[nodiscard]] Work work() const { return work_; }
-    // The user quit, or a signal asked the program to end.
-    [[nodiscard]] bool ended() const;
+    // The user quit.
+    [[nodiscard]] bool ended() const { return quit_; }
 
     [[nodiscard]] const SlashCommandRegistry& commands() const { return commands_; }
 

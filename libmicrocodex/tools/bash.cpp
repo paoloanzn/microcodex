@@ -38,6 +38,7 @@
 #include "libmicrocodex/size-policy.h"
 #include "libmicrocodex/tools/bash-safety.h"
 #include "libmicrocodex/tools/builtin-tool.h"
+#include "libmicrocodex/tools/coding-tools.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -487,91 +488,11 @@ std::expected<std::vector<std::string>, std::string> shellArguments(const std::s
     return userShellContext(stop_token).command(command);
 }
 
-// The commands started with background set that the model has not been told
-// have ended. Each leads its own process group and writes to its own file, so
-// no thread has to watch it. When MicroCodex exits, they are stopped and the
-// files are removed.
-class BackgroundCommands {
-    using Command = BackgroundCommand;
-
-public:
-    BackgroundCommands() = default;
-    BackgroundCommands(const BackgroundCommands&) = delete;
-    BackgroundCommands& operator=(const BackgroundCommands&) = delete;
-    BackgroundCommands(BackgroundCommands&&) = delete;
-    BackgroundCommands& operator=(BackgroundCommands&&) = delete;
-
-    ~BackgroundCommands() {
-        for (const Command& command : commands_) signalProcess(command.pid, SIGTERM);
-        // One second to clean up, as an interrupted command gets.
-        for (int wait = 0; wait < 50 && !std::ranges::all_of(commands_, hasExited); ++wait) poll(nullptr, 0, 20);
-        for (const Command& command : commands_) killAndReap(command.pid);
-        for (const std::string& output : outputs_) unlink(output.c_str());
-    }
-
-    std::expected<Command, std::string> start(const std::string& text, const std::stop_token stop_token) {
-        TRY(arguments, shellArguments(text, stop_token));
-        std::string output;
-        const io::File file = temporaryFile("output", output);
-        if (!file) return std::unexpected(io::systemError("Could not create the output file"));
-        const std::scoped_lock lock(mutex_);
-        outputs_.push_back(output);
-        const pid_t pid =
-            startProcess(std::move(arguments), {.output = file.get(), .errors = file.get(), .background = true});
-        if (pid == -1) return std::unexpected(io::systemError("fork failed"));
-        return commands_.emplace_back(Command{.pid = pid, .text = text, .output = std::move(output)});
-    }
-
-    std::vector<Command> running() {
-        const std::scoped_lock lock(mutex_);
-        std::vector<Command> running = commands_;
-        std::erase_if(running, hasExited);
-        return running;
-    }
-
-    bool stop(const pid_t pid) {
-        const std::scoped_lock lock(mutex_);
-        const auto command = std::ranges::find(commands_, pid, &Command::pid);
-        if (command == commands_.end() || hasExited(*command)) return false;
-        signalProcess(pid, command->stopped ? SIGKILL : SIGTERM);
-        command->stopped = true;
-        return true;
-    }
-
-    std::string takeEnded() {
-        const std::scoped_lock lock(mutex_);
-        const auto command = std::ranges::find_if(commands_, hasExited);
-        if (command == commands_.end()) return {};
-        // The shell is still unreaped, so its group ID cannot name another
-        // group yet. Whatever it left running stops with it.
-        kill(-command->pid, SIGTERM);
-        const int status = reap(command->pid);
-        const std::string_view text = command->text;
-        std::string message = concat({"<background_command>\nProcess ", std::to_string(command->pid),
-                                      command->stopped ? " was stopped by the user" : " ended", " with exit code ",
-                                      std::to_string(exitCode(status)), ": ", text.substr(0, text.find('\n')),
-                                      "\nOutput: ", command->output, "\n</background_command>"});
-        commands_.erase(command);
-        return message;
-    }
-
-private:
-    // Leaves an ended shell unreaped, so its process ID stays its own. A
-    // shell that cannot be waited for counts as ended.
-    static bool hasExited(const Command& command) {
-        siginfo_t info{};
-        return waitid(P_PID, static_cast<id_t>(command.pid), &info, WEXITED | WNOHANG | WNOWAIT) != 0 ||
-               info.si_pid != 0;
-    }
-
-    std::mutex mutex_;
-    std::vector<Command> commands_;
-    std::vector<std::string> outputs_;
-};
-
-BackgroundCommands& background() {
-    static BackgroundCommands commands;
-    return commands;
+// Leaves an ended shell unreaped, so its process ID stays its own. A shell that
+// cannot be waited for counts as ended.
+bool hasExited(const BackgroundCommand& command) {
+    siginfo_t info{};
+    return waitid(P_PID, static_cast<id_t>(command.pid), &info, WEXITED | WNOHANG | WNOWAIT) != 0 || info.si_pid != 0;
 }
 
 }  // namespace
@@ -583,9 +504,68 @@ std::expected<BashCommandResult, std::string> bash(const std::string& cmd, const
     return runToEnd(arguments, stop_token);
 }
 
-std::vector<BackgroundCommand> backgroundCommands() { return background().running(); }
-bool stopBackgroundCommand(const pid_t pid) { return background().stop(pid); }
-std::string takeEndedCommand() { return background().takeEnded(); }
+std::expected<BackgroundCommand, std::string> BackgroundCommands::start(const std::string& text,
+                                                                        const std::stop_token stop_token) {
+    TRY(arguments, shellArguments(text, stop_token));
+    std::string output;
+    const io::File file = temporaryFile("output", output);
+    if (!file) return std::unexpected(io::systemError("Could not create the output file"));
+    const std::scoped_lock lock(mutex_);
+    if (closed_) {
+        unlink(output.c_str());
+        return std::unexpected("The agent has ended");
+    }
+    outputs_.push_back(output);
+    const pid_t pid =
+        startProcess(std::move(arguments), {.output = file.get(), .errors = file.get(), .background = true});
+    if (pid == -1) return std::unexpected(io::systemError("fork failed"));
+    return commands_.emplace_back(BackgroundCommand{.pid = pid, .text = text, .output = std::move(output)});
+}
+
+std::vector<BackgroundCommand> BackgroundCommands::running() {
+    const std::scoped_lock lock(mutex_);
+    std::vector<BackgroundCommand> running = commands_;
+    std::erase_if(running, hasExited);
+    return running;
+}
+
+bool BackgroundCommands::stop(const pid_t pid) {
+    const std::scoped_lock lock(mutex_);
+    const auto command = std::ranges::find(commands_, pid, &BackgroundCommand::pid);
+    if (command == commands_.end() || hasExited(*command)) return false;
+    signalProcess(pid, command->stopped ? SIGKILL : SIGTERM);
+    command->stopped = true;
+    return true;
+}
+
+std::string BackgroundCommands::takeEnded() {
+    const std::scoped_lock lock(mutex_);
+    const auto command = std::ranges::find_if(commands_, hasExited);
+    if (command == commands_.end()) return {};
+    // The shell is still unreaped, so its group ID cannot name another
+    // group yet. Whatever it left running stops with it.
+    kill(-command->pid, SIGTERM);
+    const int status = reap(command->pid);
+    const std::string_view text = command->text;
+    std::string message = concat({"<background_command>\nProcess ", std::to_string(command->pid),
+                                  command->stopped ? " was stopped by the user" : " ended", " with exit code ",
+                                  std::to_string(exitCode(status)), ": ", text.substr(0, text.find('\n')),
+                                  "\nOutput: ", command->output, "\n</background_command>"});
+    commands_.erase(command);
+    return message;
+}
+
+void BackgroundCommands::close() {
+    const std::scoped_lock lock(mutex_);
+    closed_ = true;
+    for (const BackgroundCommand& command : commands_) signalProcess(command.pid, SIGTERM);
+    // One second to clean up, as an interrupted command gets.
+    for (int wait = 0; wait < 50 && !std::ranges::all_of(commands_, hasExited); ++wait) poll(nullptr, 0, 20);
+    for (const BackgroundCommand& command : commands_) killAndReap(command.pid);
+    for (const std::string& output : outputs_) unlink(output.c_str());
+    commands_.clear();
+    outputs_.clear();
+}
 
 namespace {
 
@@ -651,9 +631,9 @@ namespace {
 constexpr std::array bash_parameters{text("command"), optionalFlag("background")};
 
 std::expected<std::string, std::string> runCommand(const std::string& command, const bool in_background,
-                                                   const std::stop_token stop_token) {
+                                                   const std::stop_token stop_token, ToolConnection& connection) {
     if (in_background) {
-        TRY(started, background().start(command, stop_token));
+        TRY(started, connection.background.start(command, stop_token));
         return json::object(R"({"pid":$,"output_file":$})", started.pid, started.output);
     }
     TRY(result, bash(command, stop_token));

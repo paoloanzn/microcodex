@@ -29,8 +29,10 @@
 #include "libmicrocodex/conversations/workspace-snapshot.h"
 #include "libmicrocodex/hooks/command-hooks.h"
 #include "libmicrocodex/json.h"
+#include "libmicrocodex/login/oauth.h"
 #include "libmicrocodex/size-policy.h"
 #include "libmicrocodex/tools/bash.h"
+#include "libmicrocodex/tools/coding-tools.h"
 #include "libmicrocodex/tools/tool.h"
 #include "libmicrocodex/turns/context-compaction.h"
 #include "libmicrocodex/turns/event-emitter.h"
@@ -237,6 +239,23 @@ bool selectModel(CodexApiConfig& config, const std::string_view model) {
     return true;
 }
 
+std::expected<void, std::string> loadModelCatalog(CodexApiConfig& config) {
+    for (bool renewed = false;; renewed = true) {
+        auto models = fetchModelContextLimits(config.endpoint, config.access_token, config.account_id);
+        if (models) {
+            // Kept even when it does not list the starting model, so /model can
+            // still switch to a model it does list.
+            config.models = std::move(*models);
+            break;
+        }
+        const bool expired = !renewed && models.error().contains("HTTP 401");
+        if (!expired || !renewAccessToken(config)) return std::unexpected(std::move(models.error()));
+    }
+    if (findModelContextLimits(config.models, config.model) == nullptr)
+        return std::unexpected(concat({"Models API did not return metadata for '", config.model, "'"}));
+    return {};
+}
+
 std::expected<void, std::string> validateReasoningEffort(const std::string_view effort, const std::string_view source) {
     if (std::ranges::find(reasoning_effort_values, effort) != reasoning_effort_values.end()) return {};
     const bool missing = effort.empty();
@@ -248,10 +267,18 @@ CodexApi::CodexApi(CodexApiConfig config)
     : config_(std::move(config)),
       user_instructions_item_(userInstructionsItem(config_.user_instructions)),
       installation_id_(makeUuid()),
-      session_id_(makeUuid()) {}
+      session_id_(makeUuid()) {
+    if (config_.tool_connection) config_.tool_connection->agent = this;
+}
 
 CodexApi::CodexApi(CodexApiConfig config, CodexEventEmitter& events) : CodexApi(std::move(config)) {
     events_ = &events;
+}
+
+CodexApi::~CodexApi() {
+    if (!config_.tool_connection) return;
+    config_.tool_connection->agent = nullptr;
+    config_.tool_connection->background.close();
 }
 
 namespace {
@@ -515,7 +542,9 @@ std::string CodexApi::takeSteer(const std::string_view turn_id, const bool ended
     {
         const std::lock_guard lock(turn_mutex_);
         if (!shutdown_requested_) message.swap(steer_);
-        if (message.empty() && ended_commands && !interrupted_) message = takeEndedCommand();
+        if (message.empty() && ended_commands && !interrupted_ && config_.tool_connection) {
+            message = config_.tool_connection->background.takeEnded();
+        }
         steerable_ = turn_running_ || !message.empty();
     }
     if (!message.empty() && events_ != nullptr) events_->emit(userMessageEvent(turn_id, message));
@@ -555,6 +584,15 @@ void CodexApi::shutdown() noexcept {
     if (active_turn_stop_) {
         active_turn_stop_->request_stop();
     }
+}
+
+std::vector<BackgroundCommand> CodexApi::backgroundCommands() const {
+    if (!config_.tool_connection) return {};
+    return config_.tool_connection->background.running();
+}
+
+bool CodexApi::stopBackgroundCommand(const pid_t pid) const {
+    return config_.tool_connection && config_.tool_connection->background.stop(pid);
 }
 
 CodexApi::ContextUsage CodexApi::contextUsage() {
@@ -705,6 +743,22 @@ std::expected<std::string, std::string> CodexApi::buildRequestBody(const std::sp
                  wireReasoningEffort(config_.reasoning_effort), session_id_, installation_id_, session_id_, session_id_,
                  concat({session_id_, ":", std::to_string(context_.compaction_generation)}));
     return body;
+}
+
+HookTurn CodexApi::hookTurn(const std::string_view id, const std::stop_token& token) const {
+    return {
+        .session = session_id_,
+        .turn = id,
+        .model = config_.model,
+        .transcript = conversation_file_ ? std::string_view(conversation_file_->path().native()) : std::string_view{},
+        .events = events_,
+        .token = token};
+}
+
+std::expected<std::string, std::string> CodexApi::reviewHooks(const std::string_view arguments) {
+    const std::lock_guard lock(turn_mutex_);
+    if (turn_running_) return std::unexpected("Cannot review hooks during a turn");
+    return hooks_.review(arguments);
 }
 
 // Keep interaction with the conversation vector and stop state here, with

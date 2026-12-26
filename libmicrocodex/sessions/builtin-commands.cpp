@@ -221,7 +221,7 @@ CommandEffect statusCommand(std::string_view /*arguments*/, const CommandSnapsho
 }
 
 CommandEffect hooksCommand(const std::string_view arguments, const CommandSnapshot& /*snapshot*/) {
-    return Hooks::command(arguments);
+    return UpdateApi{[action = std::string(arguments)](CodexApi& api) { return api.reviewHooks(action); }};
 }
 
 struct CommandDefinition {

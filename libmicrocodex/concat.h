@@ -102,6 +102,18 @@ inline std::string base64Encode(const std::string_view bytes, const Base64Format
     return encoded;
 }
 
+// Where the UTF-8 character that ends at `offset` starts.
+constexpr std::size_t previousUtf8(const std::string_view text, std::size_t offset) {
+    if (offset == 0) {
+        return 0;
+    }
+    --offset;
+    while (offset > 0 && (static_cast<unsigned char>(text[offset]) & 0xc0) == 0x80) {
+        --offset;
+    }
+    return offset;
+}
+
 constexpr bool equalsIgnoringCase(const std::string_view left, const std::string_view right) {
     return std::ranges::equal(left, right, {}, lowercase, lowercase);
 }

@@ -26,14 +26,21 @@
 
 MICROCODEX_SIZE_BEGIN
 
+namespace microcodex {
+
+struct ToolConnection;
+
+}  // namespace microcodex
+
 namespace microcodex::builtin {
 
 using Result = std::expected<ToolResult, std::string>;
 struct Definition {
     std::string_view description;
     std::string_view parameters;
-    Result (&execute)(const ToolArguments&, std::stop_token);
-    bool parent_only = false;
+    Result (&execute)(const ToolArguments&, std::stop_token, ToolConnection&);
+    // Left out without a ToolConnection::sub_agent_program.
+    bool starts_sub_agents = false;
     bool interactive_only = false;
     std::optional<std::chrono::seconds> timeout = std::nullopt;
 };
@@ -180,16 +187,21 @@ template <auto& Function, const auto& Parameters>
 struct Call {
     template <typename Value, typename... Types>
     static Result run(std::expected<Value, std::string> (& /*Function*/)(Types...), const ToolArguments& call,
-                      const std::stop_token& stop_token) {
+                      const std::stop_token& stop_token, [[maybe_unused]] ToolConnection& connection) {
         constexpr std::size_t count = Parameters.size();
         TRY(arguments, readArguments(call, schema_view<Parameters>, fields<Parameters>, stop_token));
         return [&]<std::size_t... Index>(std::index_sequence<Index...>) {
             constexpr bool stoppable = sizeof...(Types) > count;
+            constexpr bool connected = sizeof...(Types) > count + 1;
             using Signature = std::tuple<Types...>;
-            static_assert(sizeof...(Types) == count + (stoppable ? 1 : 0) &&
+            static_assert(sizeof...(Types) == count + (stoppable ? 1 : 0) + (connected ? 1 : 0) &&
                               (holds<std::tuple_element_t<Index, Signature>>(Parameters[Index].type) && ...),
                           "The tool's function does not match its parameters");
-            if constexpr (stoppable) {
+            if constexpr (connected) {
+                return toResult(
+                    Function(arguments[Index].template as<Owned<std::tuple_element_t<Index, Signature>>>()...,
+                             stop_token, connection));
+            } else if constexpr (stoppable) {
                 return toResult(Function(
                     arguments[Index].template as<Owned<std::tuple_element_t<Index, Signature>>>()..., stop_token));
             } else {
@@ -207,11 +219,12 @@ template <const auto& Parameters>
 inline constexpr std::string_view schema = detail::schema_view<Parameters>;
 
 // Runs `Function` with the arguments of a call. It takes one argument for each
-// parameter, then a std::stop_token if it can run for long, and returns the
-// output for the model or a whole ToolResult.
+// parameter, then a std::stop_token if it can run for long, then the
+// ToolConnection if it also needs its agent, and returns the output for the
+// model or a whole ToolResult.
 template <auto& Function, const auto& Parameters>
-Result execute(const ToolArguments& arguments, const std::stop_token stop_token) {
-    return detail::Call<Function, Parameters>::run(Function, arguments, stop_token);
+Result execute(const ToolArguments& arguments, const std::stop_token stop_token, ToolConnection& connection) {
+    return detail::Call<Function, Parameters>::run(Function, arguments, stop_token, connection);
 }
 
 extern const Definition read_tool;

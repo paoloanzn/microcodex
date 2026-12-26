@@ -16,8 +16,6 @@
 
 namespace microcodex {
 
-struct UpdateApi;
-
 struct HookTurn {
     std::string_view session;
     std::string_view turn;
@@ -52,7 +50,6 @@ public:
     Hooks& operator=(Hooks&&) = delete;
 
     [[nodiscard]] bool configured() const;
-    static UpdateApi command(std::string_view arguments);
     std::string checkSubmission(const HookTurn& turn, std::string_view& source, std::string_view message);
     bool continueAfterStop(const HookTurn& turn, std::string_view message, bool active,
                            std::vector<std::string>& items);
