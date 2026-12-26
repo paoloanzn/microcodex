@@ -38,20 +38,6 @@ MICROCODEX_SIZE_BEGIN
 
 namespace microcodex {
 
-namespace {
-
-// Set in the environment of every sub-agent the agent tool starts.
-constexpr std::string_view sub_agent_variable = "MICROCODEX_SUB_AGENT";
-// How much of a failed sub-agent's stderr its result keeps, from the end.
-constexpr std::size_t agent_error_tail_bytes = 4096;
-constexpr std::string_view conversation_line_prefix = "[conversation ";
-
-// The session whose model and effort new sub-agents start on. A process runs
-// one CodexApi, connected before its first turn starts any tool thread.
-const CodexApi* parent_session = nullptr;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
-
-// The running executable, so a sub-agent is the same build as its parent and
-// skips the installed launcher.
 std::expected<std::string, std::string> executablePath() {
 #ifdef __APPLE__
     std::uint32_t size = 0;
@@ -66,6 +52,18 @@ std::expected<std::string, std::string> executablePath() {
     return "/proc/self/exe";
 #endif
 }
+
+namespace {
+
+// Set in the environment of every sub-agent the agent tool starts.
+constexpr std::string_view sub_agent_variable = "MICROCODEX_SUB_AGENT";
+// How much of a failed sub-agent's stderr its result keeps, from the end.
+constexpr std::size_t agent_error_tail_bytes = 4096;
+constexpr std::string_view conversation_line_prefix = "[conversation ";
+
+// The session whose model and effort new sub-agents start on. A process runs
+// one CodexApi, connected before its first turn starts any tool thread.
+const CodexApi* parent_session = nullptr;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
 // What an agent tool call asks for. Everything but the task may be empty.
 struct AgentRequest {
