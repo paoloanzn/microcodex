@@ -3,7 +3,15 @@
 set -u
 
 REPOSITORY="paoloanzn/microcodex"
-RELEASES_BASE_URL="${MICROCODEX_RELEASES_URL:-https://github.com/${REPOSITORY}/releases/latest/download}"
+# The release that updates come from: latest or nightly. install.sh rewrites
+# this line in the launcher that it installs with a nightly.
+RELEASE_CHANNEL="latest"
+if [ "$RELEASE_CHANNEL" = "nightly" ]; then
+  RELEASES_BASE_URL="https://github.com/${REPOSITORY}/releases/download/nightly"
+else
+  RELEASES_BASE_URL="https://github.com/${REPOSITORY}/releases/latest/download"
+fi
+RELEASES_BASE_URL="${MICROCODEX_RELEASES_URL:-$RELEASES_BASE_URL}"
 case "$0" in
   */*) launcher_path="$0" ;;
   *) launcher_path="$(command -v "$0")" || exit 1 ;;
@@ -140,7 +148,8 @@ run_update_check() {
     return
   fi
 
-  if ! MICROCODEX_INSTALL_DIR="$script_dir" MICROCODEX_NO_UPDATE_CHECK=1 sh "$installer"; then
+  if ! MICROCODEX_RELEASE="$RELEASE_CHANNEL" MICROCODEX_INSTALL_DIR="$script_dir" \
+    MICROCODEX_NO_UPDATE_CHECK=1 sh "$installer"; then
     printf 'WARNING: MicroCodex could not be updated; continuing with the installed version.\n' >&2
   fi
 }

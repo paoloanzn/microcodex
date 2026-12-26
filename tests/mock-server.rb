@@ -32,8 +32,32 @@ def read_request(socket)
   body = socket.read(length)
   raise "request body ended early" unless body&.bytesize == length
 
-  payload = body.empty? ? nil : JSON.parse(body)
+  payload = JSON.parse(body) if headers.downcase.include?("json") && !body.empty?
   [request_line, header_map, body, payload]
+end
+
+# Refuses the saved token, renews it, and then transcribes the recording once.
+def dictation_response(request_line, headers, body)
+  if request_line == "POST /oauth/token HTTP/1.1"
+    return [200, "OK", "application/json", JSON.generate(access_token: "renewed", refresh_token: "test-refresh-token")]
+  end
+  assert(request_line == "POST /transcribe HTTP/1.1", "unexpected request #{request_line}")
+  return [401, "Unauthorized", "application/json", "{}"] if headers["authorization"] == "Bearer test-access-token"
+
+  assert(headers["authorization"] == "Bearer renewed", "the recording was sent without the renewed token")
+  assert(headers["chatgpt-account-id"] == "test-account", "the recording was sent without the account ID")
+  boundary = headers["content-type"][/\Amultipart\/form-data; boundary=(.+)\z/, 1]
+  part, audio = body.split("\r\n\r\n", 2)
+  extension, type = RUBY_PLATFORM.include?("darwin") ? %w[m4a audio/mp4] : %w[wav audio/wav]
+  assert(part == "--#{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.#{extension}\"\r\n" \
+                 "Content-Type: #{type}", "wrong form field: #{part}")
+  expected = "spoken audio".b
+  if extension == "wav"
+    expected = ["RIFF", expected.bytesize + 36, "WAVEfmt ", 16, 1, 1, 16_000, 32_000, 2, 16, "data", expected.bytesize]
+               .pack("a4Va8VvvVVvva4V") + expected
+  end
+  assert(audio == "#{expected}\r\n--#{boundary}--\r\n".b, "wrong recording: #{audio.inspect}")
+  [200, "OK", "application/json", JSON.generate(text: " Hello from speech\n")]
 end
 
 def validate_models_request!(request_line, headers)
@@ -56,7 +80,7 @@ def validate_common!(request_line, headers, payload)
   assert(headers["accept"] == "text/event-stream",
          "request did not ask for an event stream")
   assert(payload["stream"] == true, "request did not enable streaming")
-
+  assert(headers["x-codex-beta-features"] == "remote_compaction_v2", "request did not enable server compaction")
 end
 
 def validate_coding_tools!(payload)
@@ -140,8 +164,9 @@ def tool_names(payload)
   payload.fetch("tools").map { |tool| tool["name"] }
 end
 
-# A summary request must repeat the start of a normal one, so that the server
-# can reuse the prompt it cached. Only its last message and tool_choice differ.
+# A compaction request must repeat the start of a normal one, so that the
+# server can reuse the prompt it cached. Only its last item differs, and the
+# tool_choice of one that asks for a summary.
 PROMPT_START = {}
 
 def prompt_start(payload)
@@ -152,12 +177,87 @@ def validate_summary!(payload)
   validate_coding_tools!(payload)
   assert(last_user_text(payload).start_with?("Summarize the conversation so far"), "no summary was requested")
   assert(payload["tool_choice"] == "none", "the summary request allowed tool calls")
-  PROMPT_START[:summary] = prompt_start(payload)
+  validate_same_prompt!(payload)
+end
+
+def validate_compaction!(payload)
+  assert(payload.fetch("input").last == {"type" => "compaction_trigger"}, "no compaction was requested")
+  validate_same_prompt!(payload)
 end
 
 def validate_same_prompt!(payload)
-  assert(payload["tool_choice"] == "auto", "a normal request did not allow tool calls")
-  assert(prompt_start(payload) == PROMPT_START.fetch(:summary), "the summary request changed the cached prompt")
+  assert(payload["parallel_tool_calls"] == true, "a request did not allow parallel tool calls")
+  assert(prompt_start(payload) == (PROMPT_START[:first] ||= prompt_start(payload)), "the cached prompt changed")
+end
+
+# What each request of these scenarios must have as its input, and its answer.
+# Compaction in the background runs next to the turn, so the order is free. A
+# compacted context starts at 250,000 tokens and in the background at 180,000.
+COMPACTION_STEPS = {
+  # The running turn is compacted, and again in the background.
+  "compaction-turn" => {
+    "Long task" => [:call, 250_000],
+    "Long task,call,output,trigger" => [:compaction, "A"],
+    "Long task,A" => [:call, 180_000],
+    "Long task,A,call,output,trigger" => [:compaction, "B"],
+    "Long task,A,call,output" => [:call, 250_000],
+    "Long task,B,call,output" => [:message, "Done"]
+  },
+  "compaction-recovered" => {
+    "Long task,B,call,output,Done,<turn_aborted>,Go on" => [:message, "Went on"]
+  },
+  "compaction-summary" => {
+    "<conversation_summary>,Go on" => [:message, "Resumed from the summary"]
+  },
+  "compaction-overflow" => {
+    "Big output" => [:large_call, 10],
+    "Big output,call,output" => [:error, "Your input exceeds the context window of this model"],
+    "Big output,call,removed,trigger" => [:compaction, "A"],
+    "Big output,A" => [:message, "It fits"]
+  },
+  # "Second" gets one of its two answers, depending on when B arrives. Either
+  # way it fails, like "Third", and both must leave the context they began with.
+  "compaction-serve" => {
+    "First" => [:message, "One", 180_000],
+    "First,One,trigger" => [:compaction, "B"],
+    "First,One,Second" => [:call, 250_000],
+    "First,B,Second" => [:error, "refused"],
+    "First,B,Second,call,output" => [:error, "refused"],
+    "First,B,Third" => [:call, 250_000],
+    "First,B,Third,call,output,trigger" => [:compaction, "C"],
+    "First,Third,C" => [:error, "refused again"],
+    "First,B,Fourth" => [:message, "Four"]
+  }
+}.freeze
+
+def compaction_shape(payload)
+  payload.fetch("input").map do |item|
+    case item["type"]
+    when "message" then item.dig("content", 0, "text").lines.first.chomp
+    when "function_call_output" then item["output"].include?("was removed") ? "removed" : "output"
+    else item["encrypted_content"] || item["type"].sub("compaction_", "").sub("function_", "")
+    end
+  end.join(",")
+end
+
+def compaction_response(encrypted_content)
+  sse({type: "response.output_item.done", item: {type: "compaction", encrypted_content: encrypted_content}}, completed)
+end
+
+def compaction_step_response(scenario, payload)
+  kind, value, tokens = COMPACTION_STEPS.fetch(scenario).fetch(compaction_shape(payload))
+  return [400, "Bad Request", "application/json", JSON.generate(error: {message: value})] if kind == :error
+
+  command = kind == :call ? "true" : "head -c 60000 /dev/zero | tr '\\0' x"
+  body = case kind
+         when :message then message_response(value, input_tokens: tokens || 10)
+         when :compaction then compaction_response(value)
+         else
+           sse({type: "response.output_item.done",
+                item: {type: "function_call", call_id: "call_step", name: "bash",
+                       arguments: JSON.generate(command: command)}}, completed(input_tokens: value))
+         end
+  [200, "OK", "text/event-stream", body, "x-codex-turn-state: sticky\r\n"]
 end
 
 def last_user_text(payload)
@@ -267,6 +367,11 @@ def validate_scenario!(scenario, request_number, payload)
     end
   when "sub-agent"
     validate_sub_agent!(request_number, payload)
+  when "context-window"
+    # Requests 0 and 3 come from the parent, 1 and 2 from its sub-agent.
+    if request_number == 2
+      assert(sub_agent_output(payload)["stdout"] == "600000", "/context did not set the sub-agent's context window")
+    end
   when "sub-agent-interrupt"
     validate_coding_tools!(payload)
     assert(tool_names(payload).include?("agent") == request_number.zero?,
@@ -279,7 +384,7 @@ def validate_scenario!(scenario, request_number, payload)
     assert(input_text(payload) == "Say hello from two arguments",
            "CLI prompt arguments were not joined and sent")
     instructions = payload.fetch("instructions")
-    assert(instructions.include?("You are MicroCodex, an agent based on GPT-5"),
+    assert(instructions.include?("You are Microcodex, an agent based on GPT-6"),
            "upgraded coding-agent prompt was not sent")
     assert(!instructions.include?("### Formatting rules"),
            "trimmed formatting-rules section is still present")
@@ -380,7 +485,8 @@ def validate_scenario!(scenario, request_number, payload)
            "edited paste label left a partial marker in the prompt")
   when "keybindings"
     validate_coding_tools!(payload)
-    expected = ["alpha t1op\nmiddle2D\nbottom3", "draft", "alpha t1op?日\nmiddle2D\nbottom3!"].fetch(request_number)
+    expected = ["alpha t1op\nmiddle2D\nbottom3", "draft", "alpha t1op?日\nmiddle2D\nbottom3!",
+                "say: Hello from speech"].fetch(request_number)
     assert(last_user_text(payload) == expected,
            "composer keybindings sent #{last_user_text(payload).inspect}, not #{expected.inspect}")
   when "slash-commands"
@@ -405,17 +511,16 @@ def validate_scenario!(scenario, request_number, payload)
              "/effort low did not change the reasoning effort")
       assert(input.length == 1 && input_text(payload) == "third",
              "/new did not start a new conversation")
-    when 3, 4 # The first manual summary request is interrupted and retried by the user.
-      validate_summary!(payload)
-      assert(input[0...-1].map { |item| item.dig("content", 0, "text") } == ["third", "Command test reply"],
-             "/compact did not summarize exactly the completed conversation")
+    when 3, 4 # The first manual compaction request is interrupted and retried by the user.
+      validate_compaction!(payload)
+      assert(compaction_shape(payload) == "third,Command test reply,trigger",
+             "/compact did not compact exactly the completed conversation")
     when 5
       validate_same_prompt!(payload)
-      assert(input.length == 2 && input_text(payload) == "<conversation_summary>\nThird turn summary\n</conversation_summary>" &&
-               last_user_text(payload) == "after compact", "next turn did not use the manual summary")
+      assert(compaction_shape(payload) == "third,Third turn,after compact", "next turn did not use the compacted context")
     when 6
       assert(input.length == 1 && input_text(payload) == "third again",
-             "/rewind did not drop the later turns and the summary that covered them")
+             "/rewind did not drop the later turns and the compaction that covered them")
     when 7
       assert(tool_names(payload).include?("ask_user_question"),
              "an interactive session did not offer the ask_user_question tool")
@@ -712,6 +817,8 @@ def validate_scenario!(scenario, request_number, payload)
   when "compaction-resume"
     assert(payload["model"] == "test-model", "compaction resume did not restore the saved model")
     if request_number.zero?
+      validate_compaction!(payload)
+    elsif request_number == 1
       validate_summary!(payload)
       assert(payload.fetch("input").any? do |item|
                item.dig("content", 0, "text") == "Seed compactable context"
@@ -731,19 +838,15 @@ def validate_scenario!(scenario, request_number, payload)
              "post-compaction request did not retain the active user message")
     end
   when "context-error-retry"
-    if request_number == 1
-      validate_summary!(payload)
-    else
-      validate_coding_tools!(payload)
-      input = payload.fetch("input")
-      assert(input.last.dig("content", 0, "text") == "Recover from context error",
-             "context-error retry lost the active user message")
-      if request_number == 2
-        validate_same_prompt!(payload)
-        assert(input.first.dig("content", 0, "text").include?("<conversation_summary>"),
-               "context-error retry did not install the summary")
-      end
-    end
+    validate_same_prompt!(payload)
+    expected = ["Seed context error recovery,Context error seed response,Recover from context error",
+                "Seed context error recovery,Context error seed response,trigger",
+                "Seed context error recovery,Recovered context,Recover from context error"].fetch(request_number)
+    assert(compaction_shape(payload) == expected, "context-error retry sent #{compaction_shape(payload)}")
+  when *COMPACTION_STEPS.keys
+    validate_same_prompt!(payload)
+    shape = compaction_shape(payload)
+    assert(COMPACTION_STEPS.fetch(scenario).key?(shape), "unexpected input: #{shape}")
   else
     raise "unknown mock scenario #{scenario.inspect}"
   end
@@ -928,6 +1031,17 @@ def response_for(scenario, request_number)
   when "hooks", "hook-deny", "hook-steer", "hook-timeout"
     body = request_number.zero? ? tool_call_response : message_response(request_number == 1 ? "First" : "Second")
     [200, "OK", "text/event-stream", body]
+  when "context-window"
+    body = case request_number
+           when 0 then sub_agent_call_response(task: "Print the context window")
+           when 1
+             sse({type: "response.output_item.done",
+                  item: {type: "function_call", call_id: "call_window", name: "bash",
+                         arguments: JSON.generate(command: "printf %s \"$MICROCODEX_CONTEXT_WINDOW_TOKENS\"")}},
+                 completed)
+           else message_response("The window is set", input_tokens: 120_000)
+           end
+    [200, "OK", "text/event-stream", body]
   when "sub-agent" then [200, "OK", "text/event-stream", sub_agent_response(request_number)]
   when "sub-agent-interrupt"
     body = request_number.zero? ? sub_agent_call_response(task: "Run a long command") : long_command_call_response
@@ -947,14 +1061,13 @@ def response_for(scenario, request_number)
   when "invisible-paste-edited"
     [200, "OK", "text/event-stream", message_response("Edited paste received")]
   when "keybindings" # The last reply fills a large window.
-    [200, "OK", "text/event-stream", message_response("Keys received " * (request_number == 2 ? 10_000 : 1))]
+    [200, "OK", "text/event-stream", message_response("Keys received " * (request_number == 3 ? 10_000 : 1))]
   when "slash-commands"
     case request_number
     when 7 then [200, "OK", "text/event-stream", question_call_response("call_ask", QUESTIONS)]
     when 9 then [200, "OK", "text/event-stream", question_call_response("call_ask_again", DISMISSED_QUESTIONS)]
-    else
-      text = request_number == 4 ? "Third turn summary" : "Command test reply"
-      [200, "OK", "text/event-stream", message_response(text, input_tokens: 120_000)]
+    when 4 then [200, "OK", "text/event-stream", compaction_response("Third turn")]
+    else [200, "OK", "text/event-stream", message_response("Command test reply", input_tokens: 120_000)]
     end
   when "workspace-snapshots"
     case request_number
@@ -1083,8 +1196,10 @@ def response_for(scenario, request_number)
   when "context-error-seed"
     [200, "OK", "text/event-stream", message_response("Context error seed response")]
   when "compaction-resume"
-    text = request_number.zero? ? "The seed established compactable state." :
-                                  "Continued from compacted state"
+    # An endpoint that cannot compact.
+    return [400, "Bad Request", "application/json", JSON.generate(detail: "Unknown item")] if request_number.zero?
+
+    text = request_number == 1 ? "The seed established compactable state." : "Continued from compacted state"
     [200, "OK", "text/event-stream", message_response(text)]
   when "default-model"
     [200, "OK", "text/event-stream", message_response("Hello from the default model!")]
@@ -1094,7 +1209,7 @@ def response_for(scenario, request_number)
       [400, "Bad Request", "application/json",
        JSON.generate(error: {message: "Your input exceeds the context window of this model"})]
     when 1
-      [200, "OK", "text/event-stream", message_response("Recovered context summary")]
+      [200, "OK", "text/event-stream", compaction_response("Recovered context")]
     else
       [200, "OK", "text/event-stream", message_response("Recovered after retry")]
     end
@@ -1190,15 +1305,17 @@ return unless $PROGRAM_NAME == __FILE__
 abort "usage: mock-server.rb SCENARIO PORT_FILE REQUEST_DIR" unless ARGV.length == 3
 
 scenario, port_file, request_directory = ARGV
-expected_requests = if %w[context-error-retry hooks keybindings steer background-serve rate-limit crash].include?(scenario)
+expected_requests = if COMPACTION_STEPS.key?(scenario)
+                      COMPACTION_STEPS.fetch(scenario).length
+                    elsif %w[context-error-retry compaction-resume hooks steer background-serve rate-limit crash].include?(scenario)
                       3
-                    elsif %w[remote-503 tool-write-retry].include?(scenario)
+                    elsif %w[remote-503 tool-write-retry keybindings].include?(scenario)
                       4
                     elsif %w[interrupt-retry hook-deny hook-steer hook-timeout hook-safety hook-free-read].include?(scenario)
                       2
                     elsif scenario == "slash-commands"
                       13
-                    elsif %w[background receipt].include?(scenario)
+                    elsif %w[background receipt context-window].include?(scenario)
                       4
                     elsif scenario == "background-prompt"
                       100
@@ -1210,7 +1327,7 @@ expected_requests = if %w[context-error-retry hooks keybindings steer background
                       TOOL_ROUND_LIMIT + 2
                     elsif scenario == "sub-agent-interrupt"
                       2
-                    elsif %w[tool-write tool-edit tool-shell-env tool-bash-denied tool-bash-denied-args tool-timeout tool-timeout-batch tool-finish-order tool-read-binary compaction-resume incomplete-output interrupt-output interrupt-tool unfinished].include?(scenario)
+                    elsif %w[tool-write tool-edit tool-shell-env tool-bash-denied tool-bash-denied-args tool-timeout tool-timeout-batch tool-finish-order tool-read-binary incomplete-output interrupt-output interrupt-tool unfinished].include?(scenario)
                       2
                     else
                       1
@@ -1290,7 +1407,7 @@ while request_number < expected_requests
       FileUtils.mkdir_p(request_directory)
       if request_line.start_with?("GET ")
         # Every MicroCodex process queries it once, and a sub-agent is another process.
-        assert(!models_requested || scenario.start_with?("sub-agent", "crash"), "models endpoint was queried more than once")
+        assert(!models_requested || scenario.start_with?("sub-agent", "crash", "context-window"), "models endpoint was queried more than once")
         validate_models_request!(request_line, headers)
         models_requested = true
         File.binwrite(File.join(request_directory, "models-request.txt"),
@@ -1301,6 +1418,11 @@ while request_number < expected_requests
           send_response(socket, 200, "OK", "application/json", models_response(scenario))
         end
         expected_requests = 0 if scenario == "hooks-models-only"
+        next
+      end
+
+      if scenario == "keybindings" && request_line != "POST /responses HTTP/1.1"
+        send_response(socket, *dictation_response(request_line, headers, body))
         next
       end
 
@@ -1323,6 +1445,8 @@ while request_number < expected_requests
       end
       validate_common!(request_line, headers, payload)
       validate_scenario!(scenario, request_number, payload)
+      assert(headers["x-codex-turn-state"] == (request_number.zero? ? nil : "sticky"),
+             "a request of the turn lost its routing") if scenario == "compaction-turn"
       if (scenario == "interrupt-output" && request_number.zero?) || (scenario == "slash-commands" && request_number == 3)
         socket.write(
           "HTTP/1.1 200 OK\r\n" \
@@ -1375,10 +1499,15 @@ while request_number < expected_requests
           File.write(File.join(request_directory, "crash-ready"), "ready\n")
           socket.read(1) # Returns once the killed client's connection closes.
         else
-          reply = response_for(scenario, request_number)
+          reply = if COMPACTION_STEPS.key?(scenario)
+                    compaction_step_response(scenario, payload)
+                  else
+                    response_for(scenario, request_number)
+                  end
           send_response(socket, *reply) if reply
         end
         expected_requests = 0 if scenario == "background-prompt" && !BACKGROUND_STARTED.empty?
+        expected_requests = 0 if scenario == "compaction-serve" && last_user_text(payload) == "Fourth"
         if scenario == "interrupt-retry" && request_number == 1
           File.write(File.join(request_directory, "interrupt-ready"), "ready\n")
         elsif scenario == "interrupt-tool" && request_number.zero?

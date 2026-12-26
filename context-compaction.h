@@ -5,76 +5,47 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
-#include <expected>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include "conversation.h"
-
 namespace microcodex {
 
+// The policy of context compaction, without I/O: when it runs, what stays
+// readable and what a request leaves out. CodexApi makes the requests and
+// installs their result.
 struct CompactionConfig {
     std::size_t context_limit_tokens;
+    // Zero turns automatic compaction off.
     std::size_t compact_at_tokens;
+    // Budget for the user messages kept word for word.
     std::size_t retained_context_tokens;
+
+    [[nodiscard]] bool needed(const std::size_t tokens) const {
+        return compact_at_tokens != 0 && tokens >= std::min(compact_at_tokens, context_limit_tokens);
+    }
+    // Compaction in the background starts at 65% of the context window, as in
+    // Codex, when compact_at_tokens is its usual 90%.
+    [[nodiscard]] bool backgroundDue(const std::size_t tokens) const {
+        return compact_at_tokens != 0 && tokens >= compact_at_tokens / 18 * 13;
+    }
 };
 
-struct ContextUsage {
-    std::size_t reported_input_tokens;
-    std::size_t estimated_tokens;
+// The last item of a request that asks the server to compact its input.
+inline constexpr std::string_view compaction_trigger_item = R"({"type":"compaction_trigger"})";
 
-    // The larger one, which compaction compares with its threshold.
-    [[nodiscard]] std::size_t tokens() const { return std::max(reported_input_tokens, estimated_tokens); }
-};
+// The last item of a request that asks the model for a summary instead.
+std::string summaryRequestItem();
 
-struct ContextView {
-    std::span<const std::string> items;
-    std::span<const TurnBoundary> completed_turns;
-    // Items at or after this index belong to the active turn and must remain exact.
-    std::size_t protected_start;
-    bool has_summary;
-    std::uint64_t generation;
-};
+// The user's messages in `items` that stay next to a compacted context: the
+// newest ones that fit in the budget. The oldest of them may be shortened.
+std::vector<std::string> retainedMessages(std::span<const std::string> items, const CompactionConfig& config);
 
-struct CompactionPlan {
-    std::size_t summary_end;
-    std::size_t retained_start;
-    std::size_t first_retained_turn;
-    std::uint64_t through_turn;
-    std::uint64_t keep_from_turn;
-    std::uint64_t generation;
-};
-
-struct PreparedCompaction {
-    CompactionCheckpoint checkpoint;
-    std::vector<std::string> input_items;
-    std::vector<TurnBoundary> completed_turns;
-};
-
-// ContextCompactor owns policy and deterministic context transformations.
-// Network requests, durable writes, and live-state installation remain in CodexApi.
-class ContextCompactor {
-public:
-    explicit ContextCompactor(CompactionConfig config);
-
-    [[nodiscard]] bool needed(const ContextUsage& usage) const;
-
-    [[nodiscard]] std::expected<CompactionPlan, std::string> plan(const ContextView& context,
-                                                                  bool retain_recent_turns = true) const;
-
-    [[nodiscard]] static std::expected<PreparedCompaction, std::string> prepare(const ContextView& context,
-                                                                                const CompactionPlan& plan,
-                                                                                std::string summary);
-
-    // The user message that asks for the summary.
-    [[nodiscard]] static std::string_view summaryInstructions();
-
-private:
-    CompactionConfig config_;
-};
+// Copies `items` without the newest tool outputs, as many as it takes to get
+// down to `tokens`. A batch of large outputs can grow the context past what
+// even a compaction request may send.
+std::vector<std::string> withoutNewestOutputs(std::span<const std::string> items, std::size_t tokens);
 
 std::size_t estimateContextTokens(std::span<const std::string> items);
 

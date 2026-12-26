@@ -133,3 +133,70 @@ STDOUT
 
 Choice [1]:
 STDERR
+
+nightly_bin=$TEST_WORKDIR/nightly/bin
+mkdir -p "$nightly_bin" || exit 1
+expect_process "T6.6: installer installs a nightly" 0 \
+    env HOME="$TEST_WORKDIR/installed-home" \
+    PATH="$nightly_bin:$PATH" \
+    MICROCODEX_INSTALL_DIR="$nightly_bin" \
+    MICROCODEX_RELEASES_URL="file://$installer_releases" \
+    "$ROOT_DIR/install.sh" --release nightly <<STDOUT 3<<'STDERR'
+==> Installing MicroCodex
+==> Detected platform: $launcher_platform
+==> Resolved release: nightly
+==> Downloading $installer_archive
+==> Installing launcher to $nightly_bin/microcodex
+==> $nightly_bin is already on PATH
+MicroCodex installed successfully. Run: microcodex login
+STDOUT
+STDERR
+
+# This curl reports the URL it was asked for and downloads nothing.
+launcher_curl=$TEST_WORKDIR/launcher-curl
+mkdir -p "$launcher_curl" || exit 1
+cat > "$launcher_curl/curl" <<'EOF'
+#!/bin/sh
+for argument in "$@"; do
+    case "$argument" in
+        https://*) printf '%s\n' "$argument" >> "$LAUNCHER_CURL_LOG" ;;
+    esac
+done
+exit 22
+EOF
+chmod 755 "$launcher_curl/curl" || exit 1
+
+# shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
+expect_process "T6.7: a nightly looks for updates in the nightly release, a stable install in the latest one" 0 \
+    env PATH="$launcher_curl:$PATH" MICROCODEX_FORCE_UPDATE_CHECK=1 \
+    LAUNCHER_CURL_LOG="$TEST_WORKDIR/launcher-curl.log" \
+    sh -c '"$1" nightly && "$2" stable && cat "$LAUNCHER_CURL_LOG"' \
+    launcher-test "$nightly_bin/microcodex" "$installer_bin/microcodex" <<STDOUT 3<<'STDERR'
+released binary: nightly
+released binary: stable
+https://github.com/paoloanzn/microcodex/releases/download/nightly/$installer_binary.sha256
+https://github.com/paoloanzn/microcodex/releases/latest/download/$installer_binary.sha256
+STDOUT
+STDERR
+
+cat > "$launcher_releases/install.sh" <<'EOF'
+#!/bin/sh
+printf 'installing release: %s\n' "$MICROCODEX_RELEASE"
+EOF
+launcher_sha256 "$launcher_releases/install.sh" > "$launcher_releases/install.sh.sha256" || exit 1
+
+# shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
+expect_process "T6.8: a nightly's update installs a nightly again" 0 \
+    sh -c 'printf "\n" | env MICROCODEX_FORCE_UPDATE_CHECK=1 MICROCODEX_RELEASES_URL="file://$2" "$1" epsilon' \
+    launcher-test "$nightly_bin/microcodex" "$launcher_releases" <<'STDOUT' 3<<'STDERR'
+installing release: nightly
+released binary: epsilon
+STDOUT
+
+✨ Update available for MicroCodex.
+
+  1) Update now
+  2) Skip
+
+Choice [1]:
+STDERR

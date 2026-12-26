@@ -21,9 +21,9 @@ ruby tests/fuzz.rb --help                  # every option
 ```
 
 Each session gets a home directory, a git repository and a temporary directory
-of its own, and stand-ins for `gh` and the clipboard programs. It does not
-touch your login, files or clipboard, and talks only to a fake model on the
-loopback interface. The shell commands that the fake model asks for do run for
+of its own, and stand-ins for `gh`, the clipboard programs and the audio
+recorders. It does not touch your login, files, clipboard or microphone, and
+talks only to a fake model on the loopback interface. The shell commands that the fake model asks for do run for
 real. They are a fixed list, `SHELL_COMMANDS`.
 
 ## Working on a failure

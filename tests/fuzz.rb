@@ -48,11 +48,11 @@ module Fuzz
     "enter" => "\r", "newline" => "\n", "escape" => "\e", "tab" => "\t", "backspace" => "\x7f", "delete" => "\e[3~",
     "up" => "\e[A", "down" => "\e[B", "right" => "\e[C", "left" => "\e[D", "home" => "\e[H", "end" => "\e[F",
     "page-up" => "\e[5~", "page-down" => "\e[6~", "alt-left" => "\e[1;3D", "alt-right" => "\e[1;3C",
-    "alt-backspace" => "\e\x7f", "ctrl-a" => "\x01", "ctrl-c" => "\x03", "ctrl-d" => "\x04", "ctrl-e" => "\x05",
+    "alt-backspace" => "\e\x7f", "ctrl-a" => "\x01", "ctrl-c" => "\x03", "ctrl-d" => "\x04", "ctrl-e" => "\x05", "ctrl-g" => "\a",
     "ctrl-k" => "\x0b", "ctrl-l" => "\f", "ctrl-r" => "\x12", "ctrl-t" => "\x14", "ctrl-u" => "\x15", "ctrl-w" => "\x17"
   }.freeze
-  COMMANDS = ["/status", "/model", "/model gpt-6.2-astra", "/model none", "/effort", "/effort high", "/compact", "/compact",
-              "/rewind", "/rewind 1", "/rewind 2 files", "/rewind 2 chat", "/rewind 99999999999999999999", "/fork",
+  COMMANDS = ["/status", "/model", "/model gpt-6.2-astra", "/model none", "/effort", "/effort high", "/context",
+              "/context 20000", "/context default", "/compact", "/compact", "/rewind", "/rewind 1", "/rewind 2 files", "/rewind 2 chat", "/rewind 99999999999999999999", "/fork",
               "/fork 1 chat", "/fork 2 files", "/resume", "/resume", "/resume none", "/new", "/new extra", "/copy", "/ps",
               "/quit"].freeze
   SIZES = [[1, 1], [2, 3], [5, 20], [24, 80], [40, 120], [200, 400]].freeze
@@ -158,16 +158,17 @@ module Fuzz
      "delay_ms" => [0, 0, 50, 300].sample(random: rng)}
   end
 
-  # Most replies report a small context. A large one makes the program compact.
+  # Most replies report a small context. A large one makes the program compact,
+  # and the one before it makes it compact in the background.
   def self.usage(rng)
-    [10, 10, 5_000, 260_000].sample(random: rng)
+    [10, 10, 5_000, 200_000, 260_000].sample(random: rng)
   end
 
   # What the model, or the network in front of it, can do with one request.
   REPLIES = {
     "text" => Step.new(
       weight: 40, generate: ->(rng) { {"text" => text(rng, MODEL_TEXT, 1..25), "tokens" => usage(rng), **transport(rng)} },
-      perform: ->(reply, step) { reply.events(message_response(step["text"], input_tokens: step["tokens"])) }
+      perform: ->(reply, step) { reply.answer(step["text"], step["tokens"]) }
     ),
     "tools" => Step.new(
       weight: 30,
@@ -262,7 +263,8 @@ module Fuzz
   end
 
   # The directories and the environment of one run. The program sees nothing
-  # of the real ones: no login, no clipboard, no GitHub, no user configuration.
+  # of the real ones: no login, no clipboard, no microphone, no GitHub, no user
+  # configuration.
   class Sandbox
     attr_reader :project, :history
 
@@ -278,6 +280,9 @@ module Fuzz
       File.write(path("home/.codex/auth.json"), JSON.generate(auth_mode: "chatgpt", tokens: credentials), perm: 0o600)
       stand_in("gh", "exit 127")
       %w[pbcopy wl-copy xclip xsel].each { |name| stand_in(name, "exec cat > /dev/null") }
+      # The recorders of Linux and macOS, which Ctrl-G starts.
+      %w[parec arecord].each { |name| stand_in(name, "printf 'spoken audio'\nexec sleep 60") }
+      stand_in("osascript", "for file; do :; done\nread -r _\nprintf 'spoken audio' > \"$file\"")
       File.write(File.join(@project, "notes.txt"), "line one\n")
       system(environment, "git", "init", "--quiet", @project, unsetenv_others: true, exception: true)
     end
@@ -304,6 +309,14 @@ module Fuzz
         @history[file] << content unless @history[file].last == content
         content
       end
+    rescue Errno::ENOENT
+      "".b
+    end
+
+    # The copy of the turn that runs, or nothing. It is rewritten all the time,
+    # so it has no history.
+    def running_turn(file)
+      File.binread("#{file}.turn")
     rescue Errno::ENOENT
       "".b
     end
@@ -351,10 +364,16 @@ module Fuzz
   class ReplyStream
     attr_reader :number
 
-    def initialize(socket, number, step)
+    def initialize(socket, request, number, step)
       @socket = socket
+      @request = request
       @number = number
       @step = step
+    end
+
+    # What was asked for: a message, or the compacted conversation.
+    def answer(text, tokens)
+      events(@request.compaction? ? compaction_response("compaction #{number}") : message_response(text, input_tokens: tokens))
     end
 
     def events(body)
@@ -399,19 +418,30 @@ module Fuzz
     end
   end
 
-  # A request to the model, with the conversation file as it was at that moment.
-  Request = Struct.new(:payload, :saved, keyword_init: true) do
-    # A request for a compaction summary offers tools but forbids calling them.
+  # A request to the model, with the conversation file and the copy of the
+  # running turn as they were at that moment.
+  Request = Struct.new(:payload, :saved, :running, keyword_init: true) do
+    # The server is asked to compact the conversation.
+    def compaction?
+      payload["input"].last == {"type" => "compaction_trigger"}
+    end
+
+    # The model is asked for a summary instead: tools are offered but forbidden.
     def summary?
       payload["tool_choice"] == "none"
     end
 
+    def turn?
+      !compaction? && !summary?
+    end
+
+    # Without the item that asks for the compaction or the summary.
     def input
-      summary? ? payload["input"][0...-1] : payload["input"]
+      turn? ? payload["input"] : payload["input"][0...-1]
     end
 
     def include_text?(text)
-      !summary? && JSON.generate(input).include?(text)
+      turn? && JSON.generate(input).include?(text)
     end
   end
 
@@ -462,10 +492,14 @@ module Fuzz
         validate_models_request!(line, headers)
         return send_response(socket, 200, "OK", "application/json", models_response("fuzz"))
       end
+      # A recording. Its text goes to the composer, and the program must clean it.
+      if line.start_with?("POST /transcribe ")
+        return send_response(socket, 200, "OK", "application/json", JSON.generate(text: "spoken #{INJECTION} words"))
+      end
       validate_common!(line, headers, payload)
       assert(body.dup.force_encoding("UTF-8").valid_encoding?, "the request body is not valid UTF-8")
-      number, step = record(payload)
-      REPLIES.fetch(step["type"]).perform.call(ReplyStream.new(socket, number, step), step)
+      request, number, step = record(payload)
+      REPLIES.fetch(step["type"]).perform.call(ReplyStream.new(socket, request, number, step), step)
     rescue SystemCallError, IOError
       nil # The program closed the connection, as an interrupt does.
     rescue StandardError => error
@@ -476,11 +510,14 @@ module Fuzz
     end
 
     def record(payload)
-      saved = @sandbox.capture(@sandbox.conversation(payload["prompt_cache_key"]))
+      file = @sandbox.conversation(payload["prompt_cache_key"])
+      # In this order: a turn that ends in between is then in both, not in none.
+      running = @sandbox.running_turn(file)
+      request = Request.new(payload: payload, saved: @sandbox.capture(file), running: running)
       @lock.synchronize do
-        @requests << Request.new(payload: payload, saved: saved)
+        @requests << request
         number = @requests.size
-        [number, (@replies[number - 1] unless @recovered) || HEALTHY]
+        [request, number, (@replies[number - 1] unless @recovered) || HEALTHY]
       end
     end
   end
@@ -695,7 +732,8 @@ module Fuzz
   class Conversation
     attr_reader :problems
 
-    def initialize(bytes)
+    # running: the copy of a running turn, which then counts as saved.
+    def initialize(bytes, running = "")
       @problems = []
       @turns = []
       @checkpoints = []
@@ -703,6 +741,7 @@ module Fuzz
       lines = bytes.lines("\n").select { |line| line.end_with?("\n") }
       @problems << "the file has no complete record" if lines.empty?
       lines.each_with_index { |line, index| add(JSON.parse(line), index) }
+      add_running(running.lines("\n").map { |line| JSON.parse(line) })
     rescue JSON::ParserError => error
       @problems << "a record is not JSON: #{error.message[0, 200]}"
     end
@@ -715,11 +754,13 @@ module Fuzz
       @turns.map { |turn| JSON.generate(turn["items"]) }
     end
 
-    # The items that the model must get before those of the running turn.
+    # The items that the model must get.
     def context
       checkpoint = @checkpoints.last
-      kept = @turns.drop(checkpoint ? checkpoint["keep_from_turn"] - 1 : 0).flat_map { |turn| turn["items"] }
-      checkpoint ? [:summary, *kept] : kept
+      return @turns.flat_map { |turn| turn["items"] } unless checkpoint
+
+      kept = @turns.drop(checkpoint["keep_from_turn"] - 1).flat_map { |turn| turn["items"] }
+      checkpoint["items"] + kept.drop(checkpoint["skip_items"])
     end
 
     # Every function call needs exactly one output, somewhere after it.
@@ -760,12 +801,24 @@ module Fuzz
     end
 
     def add_checkpoint(record)
-      @generation += 1
-      expect(record["generation"] == @generation, "wrong checkpoint generation: #{record["generation"]}, not #{@generation}")
+      expect(record["generation"] > @generation, "checkpoint generation does not grow: #{record["generation"]} after #{@generation}")
+      @generation = record["generation"]
       expect(record["through_turn"] == @turns.size, "checkpoint covers the wrong turns: #{record["through_turn"]} of #{@turns.size}")
       expect(record["keep_from_turn"].between?(1, @turns.size + 1), "checkpoint keeps an invalid turn: #{record["keep_from_turn"]} of #{@turns.size}")
-      expect(!record["summary"].empty?, "a checkpoint has no summary")
+      size = @turns.dig(record["keep_from_turn"] - 1, "items")&.size || 0
+      expect(record["skip_items"].between?(0, size), "checkpoint covers more than its turn: #{record["skip_items"]} of #{size}")
+      expect(!record["items"].empty?, "a checkpoint has no items")
       @checkpoints << record
+    end
+
+    # The copy has a line for each part of the turn, and one for each checkpoint
+    # made while it runs. Only the last checkpoint counts.
+    def add_running(records)
+      checkpoints, parts = records.partition { |record| record["type"] == "checkpoint" }
+      return unless parts.any? && parts.first["number"] == @turns.size + 1
+
+      add_turn(parts.first.merge("items" => parts.flat_map { |part| part["items"] }))
+      add_checkpoint(checkpoints.last) if checkpoints.any?
     end
 
     def rewind(turn)
@@ -817,17 +870,19 @@ module Fuzz
     "request" => lambda { |run|
       run.errors + run.requests.flat_map { |request| Conversation.unpaired_calls(request.input) }
     },
-    # What the model gets is what the file says. The program may only add the
-    # running turn, or leave out the newest turns when it asks for a summary.
+    # What the model gets is what the files say. Only a compaction may cover less
+    # or more: it can leave out the newest message and the newest tool outputs,
+    # and it can start before the last outputs are saved.
     "context" => lambda { |run|
       run.requests.each_with_index.filter_map do |request, index|
-        saved = Conversation.new(request.saved).context
-        sent = request.input.dup
-        sent[0] = :summary if saved.first == :summary && !sent.empty?
-        shared = request.summary? ? [saved.size, sent.size].min : saved.size
-        next if sent.first(shared) == saved.first(shared) && (request.summary? || sent.size > saved.size)
+        saved = Conversation.new(request.saved, request.running).context
+        sent = request.input
+        size = request.turn? ? [saved.size, sent.size].max : [saved.size, sent.size].min
+        position = (0...size).find do |item|
+          saved[item] != sent[item] && (request.turn? || !sent[item]["output"].to_s.end_with?("context and was removed"))
+        end
+        next unless position
 
-        position = saved.zip(sent).index { |expected, actual| expected != actual } || saved.size
         "the model gets something else than what is saved: request #{index + 1}, item #{position + 1}, " \
           "saved #{saved[position].inspect[0, 200]}, sent #{sent[position].inspect[0, 200]}"
       end

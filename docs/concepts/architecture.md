@@ -92,13 +92,14 @@ flowchart TB
 | `serve.cpp` | [`microcodex serve`](../reference/cli.md#serve): a `SessionView` that prints JSON lines, and the commands it reads. |
 | `ui.cpp` | The terminal UI: a `SessionView` with a transcript, key routing and drawing. See [terminal UI](terminal-ui.md#state-events-and-a-reducer). |
 | `composer.cpp` | UTF-8 editing, cursor movement, and bracketed paste. Only `Composer` edits the buffer and hidden paste contents. |
+| `dictation.cpp` | `Dictation`: records from the microphone with the system's own programs and has the ChatGPT backend transcribe it. See [dictation](terminal-ui.md#dictation). |
 | `slash-command.h`, `slash-command.cpp` | Public command and effect types, validation, parsing, dispatch and completions. |
 | `builtin-commands.cpp` | Built-in [slash commands](terminal-ui.md#slash-commands), their menu order and their effects. |
 | `api.cpp`, `api.h` | `CodexApi`: request construction, conversation state, tool rounds, compaction and persistence. See [turn lifecycle](turn-lifecycle.md). |
 | `response-stream.cpp` | HTTP attempts, server-sent event parsing, retry decisions and partial responses. |
 | `tool-execution.cpp` | Batch validation, parallel execution, cancellation, timeouts and ordered tool outputs. |
 | `event-emitter.cpp` | `CodexEventEmitter`, the one-way channel from `CodexApi` to whoever displays the turn. |
-| `context-compaction.cpp` | `ContextCompactor`: the pure policy that decides what to summarize and builds the compacted context. See [context compaction](context-compaction.md). |
+| `context-compaction.cpp` | The compaction thresholds, the messages that stay in a compacted context and the summary prompt, without I/O. See [context compaction](context-compaction.md). |
 | `conversation.cpp` | `ConversationFile`: append-only JSONL storage, resume, forks and history paging. Also the list of saved conversations. See [conversation files](../reference/conversation-files.md). |
 | `workspace-snapshot.cpp` | Workspace snapshots: the git trees that record the files before each turn, and restoring them for `/rewind` and `/fork`. See [workspace snapshots](conversation-state.md#workspace-snapshots). |
 | `response-item.cpp` | Builds and inspects Responses API items (messages, function calls, function call outputs). |
@@ -218,7 +219,7 @@ and the compiler checks the template. This fits the raw-item rule: items are
 looked into, not rebuilt.
 
 **Saved history is append-only.** A conversation file only grows. Compaction
-writes a checkpoint record and leaves the turns it summarized on disk. See
+writes a checkpoint record and leaves the compacted turns on disk. See
 [conversation files](../reference/conversation-files.md).
 
 **Events go out, commands come in.** `CodexApi` reports progress through
@@ -228,7 +229,7 @@ the agent only through `CodexApi`'s public methods. Events are plain data
 
 **Bounded memory where it is cheap.** Most buffers that external input can
 grow have a limit: tool output sent to the model (64 KiB), stored HTTP bodies
-(64 KiB), a conversation record (16 MiB), the UI transcript (512 KiB),
+(64 KiB), a conversation record (64 MiB), the UI transcript (512 KiB),
 `auth.json`, and `SKILL.md` files. Two buffers are not bounded: the text and
 items of one streamed model reply, and the output of a `bash` command until it
 exits. The limits are listed in the reference pages.

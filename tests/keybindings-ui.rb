@@ -6,8 +6,10 @@
 # observable without depending on rendered screen escape sequences. Then a
 # mouse drag over the transcript must copy its text through OSC 52. Last, Up
 # and Down recall the messages; the server verifies the two sent that way. One
-# of them holds a character that arrives in two parts. At the end, the window is
-# resized while a frame is being written, which the UI must survive.
+# of them holds a character that arrives in two parts. Ctrl-G then dictates the
+# end of a message, after a recorder that fails and a recording that is
+# discarded. At the end, the window is resized while a frame is being written,
+# which the UI must survive.
 
 require "base64"
 require "io/console"
@@ -87,6 +89,32 @@ PTY.spawn(ARGV.fetch(0)) do |reader, writer, pid|
   writer.flush
   sleep 0.5                    # Longer than the UI waits for input.
   writer.write("\x97\xa5")     # The rest of "日".
+  writer.write("\r")
+  writer.flush
+  sleep 0.5
+
+  recordings = File.join(ENV.fetch("PATH").split(":").first, "recordings")
+  wait_for = lambda do |text|
+    Timeout.timeout(5) { sleep 0.02 until mutex.synchronize { output.include?(text) } }
+  rescue Timeout::Error
+    abort "#{text.inspect} did not appear after #{mutex.synchronize { output[-600..] }.inspect}"
+  end
+  start_recording = lambda do |number|
+    writer.write("\x07")
+    writer.flush
+    Timeout.timeout(5) { sleep 0.02 until File.exist?(recordings) && File.readlines(recordings).length == number }
+  end
+  start_recording.call(1)      # Its recorder fails, which must end the dictation.
+  wait_for.call("arecord")
+  writer.write("say:")
+  start_recording.call(2)
+  writer.write("\x1b")         # Esc discards the recording and keeps the text.
+  writer.flush
+  sleep 0.6
+  start_recording.call(3)
+  writer.write("\x07")
+  writer.flush
+  wait_for.call("speech")
   writer.write("\r")
   writer.flush
   sleep 0.5

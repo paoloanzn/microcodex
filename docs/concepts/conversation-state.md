@@ -87,28 +87,27 @@ have no boundary yet. The turn's start index is kept in a local variable
 (`turn_start` in `sendUserMessage()`), which is how a failed turn is rolled
 back: `context_.items.resize(turn_start)`.
 
-Boundaries matter because the conversation is only cut at them. Compaction
-summarizes whole turns and keeps whole turns. Splitting a turn could separate
-a `function_call` from its `function_call_output`, and the API rejects such a
-request.
+Compaction cuts the conversation at a boundary or, in a running turn, after a
+whole batch of tool outputs. Any other cut could separate a `function_call`
+from its `function_call_output`, and the API rejects such a request.
 
 ### After compaction
 
-Compaction replaces the oldest turns with a single summary item at index 0.
-The summary is a user message wrapping the model's summary in
-`<conversation_summary>` tags. If turn 1 above were summarized and turn 2 kept,
-the state would be:
+Compaction replaces the oldest items with a **head**: the user's messages
+among them and one item for everything else. If turn 1 above were compacted and
+turn 2 kept, the state would be:
 
 | Index | Item | Turn |
 |---|---|---|
-| 0 | `message` user `<conversation_summary>…</conversation_summary>` | summary |
-| 1 | `message` user "What did you create?" | 2 |
-| 2 | `message` assistant "A file named result.txt." | 2 |
+| 0 | `message` user, the one of turn 1 | head |
+| 1 | `compaction` | head |
+| 2 | `message` user "What did you create?" | 2 |
+| 3 | `message` assistant "A file named result.txt." | 2 |
 
-`context_.completed_turns` becomes `[{number 2, end 3}]`. Turn numbers do not change;
-only the `end` indexes shift. `context_.has_summary` is now `true`, so the first turn
-starts at index 1 instead of 0. See [context compaction](context-compaction.md)
-for how the cut is chosen.
+`context_.completed_turns` becomes `[{number 2, end 4}]`. Turn numbers do not change;
+only the `end` indexes shift. `context_.head` is now 2, so the first turn
+starts at index 2 instead of 0. See [context compaction](context-compaction.md)
+for what is kept.
 
 ### Other per-conversation fields
 
@@ -116,7 +115,8 @@ for how the cut is chosen.
 |---|---|
 | `session_id_` | The conversation ID. It names the file and is sent as `prompt_cache_key`, so a resumed conversation keeps using the same prompt cache. |
 | `context_.turn_number` | The number of the last turn started. |
-| `context_.has_summary`, `context_.compaction_generation` | Whether index 0 is a summary, and how many compactions have happened. |
+| `context_.head`, `context_.compaction_generation` | How many items at the start stand for compacted ones, and how many compactions have happened. |
+| `context_.skipped_items` | How many items of the first turn after the head are compacted. |
 | `context_.reported_input_tokens` | `usage.input_tokens` from the last completed request, used to decide when to compact. |
 | `context_.turn_state` | The `x-codex-turn-state` header value, sent back within one turn. |
 | `conversation_file_` | The open `ConversationFile`, or empty when persistence is off. |
@@ -134,18 +134,18 @@ flowchart LR
         m["conversation<br/>id, model, working directory"]
         t1["turn 1<br/>items: [ … ]"]
         t2["turn 2<br/>items: [ … ]"]
-        cp["checkpoint<br/>summary, keep_from_turn = 2"]
+        cp["checkpoint<br/>items: [ … ], keep_from_turn = 2"]
         t3["turn 3<br/>items: [ … ]"]
         m --- t1 --- t2 --- cp --- t3
     end
     subgraph memory["context_.items after resume"]
         direction TB
-        s["summary item"]
+        s["head"]
         i2["items of turn 2"]
         i3["items of turn 3"]
         s --- i2 --- i3
     end
-    cp -. summary .-> s
+    cp -. items .-> s
     t2 -. replayed .-> i2
     t3 -. replayed .-> i3
 ```
@@ -158,16 +158,17 @@ There are five record types:
   turn's items verbatim, and the ID of the git tree that holds the files as
   they were before the turn, when there is one. A failed turn is never
   written.
-- **`checkpoint`**: written by each compaction, holding the summary and the
-  number of the first turn it did not summarize (`keep_from_turn`).
+- **`checkpoint`**: written by each compaction, holding the head and where the
+  items after it start (`keep_from_turn` and `skip_items`). One made while a
+  turn runs is written after that turn, and only the turn's last one is.
 - **`model`**: written by each model change, holding the model of the turns
   that follow. Resume uses the newest one.
 - **`rewind`**: written by `/rewind`, holding the last turn that is still in
   effect (`to_turn`). Later turns stay in the file but no longer count.
 
 A turn record is written once, when its turn ends. The record holds exactly
-the slice `context_.items[turn_start, end)` of that turn, so the file and the
-memory always agree on the items of every saved turn. Each append is followed
+the slice `context_.items[turn_start, end)` of that turn, after the items that
+were compacted while it ran. Each append is followed
 by `fsync()`. Until then a copy of the turn's items is kept in
 [a file of its own](../reference/conversation-files.md#the-running-turn), in
 case the process is killed.
@@ -179,18 +180,18 @@ record, and returns a `ResumedConversation`:
 
 1. Remember where each turn record starts (`RecordSpan`: offset and
    length), in turn order, and keep the last checkpoint. A `rewind` record forgets every
-   turn after its `to_turn`, and every checkpoint that summarized one of
+   turn after its `to_turn`, and every checkpoint that covers one of
    them, so the next turn is numbered `to_turn + 1` again. Then save the turn
    that was running when the last process was killed, if there is one.
-2. If there is a checkpoint, start `context_.items` with its summary item.
+2. If there is a checkpoint, start `context_.items` with its items.
 3. Append the items of every turn whose number is at least the checkpoint's
-   `keep_from_turn` (all turns when there is no checkpoint), and add a
-   `TurnBoundary` after each one.
+   `keep_from_turn` (all turns when there is no checkpoint), without the first
+   `skip_items` items of the first one, and add a `TurnBoundary` after each one.
 
 The result is the same `context_.items` and `context_.completed_turns` the previous
 process had after its last saved turn. `/rewind` uses the same path: it
 appends a `rewind` record and runs `resume()` again, which brings back, word
-for word, turns that compaction had replaced with a summary. `/fork` does the
+for word, turns that were compacted. `/fork` does the
 same in a copy: `ConversationFile::fork()` writes a new file with every record
 of the original, and `CodexApi` appends the `rewind` record there instead.
 

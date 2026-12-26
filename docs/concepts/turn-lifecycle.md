@@ -17,22 +17,22 @@ the first reply that has no function calls.
 ```mermaid
 flowchart TD
     start(["sendUserMessage(text)"]) --> guard["mark turn running,<br/>install stop source"]
-    guard --> c1["compact if needed"]
-    c1 --> append["append user message,<br/>emit TurnStarted"]
+    guard --> append["append user message,<br/>emit TurnStarted"]
     append --> c2["compact if needed"]
     c2 --> req["request(): stream one model reply,<br/>append its output items"]
     req -->|context window error, first time| force["forced compaction"] --> req
     req -->|no function calls| save["save turn to file,<br/>emit TurnCompleted"]
     req -->|function calls| limit{"more than 128<br/>tool rounds?"}
     limit -->|no| run["run calls in parallel,<br/>append their outputs"]
-    run --> c3["compact if needed"] --> req
+    run --> c3["compact if needed,<br/>or start to in the background"] --> req
     limit -->|yes| fail(["turn ends early:<br/>see Ending a turn"])
     req -->|interrupt or other error| fail
     save --> done(["return CodexApiResponse"])
 ```
 
 The checks marked "compact if needed" call `CodexApi::compactContext()`. It
-returns at once unless the context is close to the model's limit; see
+returns at once unless the context is close to the model's limit or a
+background compaction has finished; see
 [context compaction](context-compaction.md).
 
 ## Starting a turn
@@ -64,7 +64,7 @@ The body is built by `CodexApi::buildRequestBody()`:
 | `model` | `CodexApiConfig::model`, for example `gpt-6.3-astra`. |
 | `instructions` | The system prompt plus the skills catalog. |
 | `input` | The [AGENTS.md](#agentsmd-files) message when there is one, then every item in `context_.items`, in order. |
-| `tools`, `tool_choice`, `parallel_tool_calls` | The tool definitions, `"auto"` and `true`. |
+| `tools`, `tool_choice`, `parallel_tool_calls` | The tool definitions, `"auto"` and `true`. Only a request for a [text summary](context-compaction.md#the-text-summary) has `"none"`. |
 | `reasoning` | `{"effort": …}`. The value `persistent` is sent as `disabled`, and `ultra` as `max`. |
 | `store` | `false`: the server keeps nothing, so every request carries the full conversation. |
 | `stream` | `true`. |
@@ -182,7 +182,7 @@ so far is still useful to the model.
 |---|---|---|---|---|
 | **Completed** | A reply with no function calls, unless it says `"end_turn": false`. | Keeps the turn. | Turn appended. | `TurnCompleted` |
 | **Interrupted** | `interrupt()`; `response.incomplete` with reason `max_output_tokens`; more than 128 tool rounds; a transport failure; an HTTP 5xx or 429 response. | Keeps every complete item and any partial text, plus a `<turn_aborted>` marker. | Turn appended. | `TurnInterrupted` |
-| **Failed** | Anything else: another HTTP 4xx response, `response.failed`, an `error` event, more than 32 calls in one reply, a compaction or save failure. | Truncated back to `turn_start`. | No turn record. A compaction checkpoint written earlier in the turn stays. | `Error` |
+| **Failed** | Anything else: another HTTP 4xx response, `response.failed`, an `error` event, more than 32 calls in one reply, a compaction or save failure. | As before the turn. | No turn record. A checkpoint that covers only earlier turns stays. | `Error` |
 
 After any of these events, `Session::showReceipt()` adds a `Notice` with the
 turn's [receipt](../reference/cli.md#receipts) if there is something to report.
@@ -191,8 +191,8 @@ In the interrupted and failed cases `sendUserMessage()` still returns the
 error, so a one-shot run exits with status 1.
 
 An interruption only counts as **interrupted** once the turn's requests have
-started. If it arrives while one of the two compaction checks at the start of
-the turn is requesting a summary, the summary request fails and the turn ends
+started. If it arrives while the compaction check at the start of the turn is
+waiting for the server, that request fails and the turn ends
 as **failed**, with the user message rolled back.
 
 An interrupted turn is saved because its partial work matters. The user can

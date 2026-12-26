@@ -130,7 +130,13 @@ std::expected<std::string, std::string> runAgent(std::string task, std::string a
                                .agent_id = std::move(agent_id),
                                .model = std::move(model),
                                .effort = std::move(effort)}));
-    TRY(result, runProgram(command, std::string(sub_agent_variable) + "=1", stop_token));
+    // /context may have changed the context window since the start.
+    std::array variables{
+        std::string(sub_agent_variable) + "=1",
+        "MICROCODEX_CONTEXT_WINDOW_TOKENS=" +
+            std::to_string(parent_session == nullptr ? 0 : parent_session->requestedContextWindow()),
+    };
+    TRY(result, runProgram(command, stop_token, variables));
 
     std::string_view answer = result.output;
     if (answer.ends_with('\n')) answer.remove_suffix(1);

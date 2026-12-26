@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <expected>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -47,12 +48,12 @@ std::expected<BashCommandResult, std::string> runHookCommand(const std::string& 
 
 // Runs a program directly, without a shell or the denylist, in its own
 // process group, with /dev/null as standard input, the default SIGINT and
-// SIGTERM handling, and variable (NAME=VALUE) added to its environment. A
+// SIGTERM handling, and variables (NAME=VALUE) added to its environment. A
 // stop sends SIGINT to the whole group, then SIGKILL three seconds later:
 // long enough for a program that first stops its own commands, such as a
 // MicroCodex sub-agent. It is killed after timeout_seconds, unless that is 0.
 std::expected<BashCommandResult, std::string> runProgram(const std::vector<std::string>& arguments,
-                                                         std::string variable, std::stop_token stop_token,
+                                                         std::stop_token stop_token, std::span<std::string> variables,
                                                          std::size_t timeout_seconds = 0);
 
 }  // namespace microcodex

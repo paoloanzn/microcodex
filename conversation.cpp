@@ -35,7 +35,8 @@ namespace microcodex {
 
 namespace {
 
-constexpr std::size_t maximum_record_bytes = std::size_t{16} * 1024 * 1024;
+// A turn that was compacted while it ran is longer than a context window.
+constexpr std::size_t maximum_record_bytes = std::size_t{64} * 1024 * 1024;
 
 std::expected<ConversationMetadata, std::string> parseMetadata(const std::string_view line) {
     json::Reader record(line);
@@ -77,8 +78,15 @@ std::expected<CompactionCheckpoint, std::string> parseCheckpoint(const std::stri
         .generation = record.number("generation"),
         .through_turn = record.number("through_turn"),
         .keep_from_turn = record.number("keep_from_turn"),
-        .summary = record.string("summary"),
+        .skip_items = record.optionalNumber("skip_items").value_or(0),
+        .items = {},
     };
+    // Before the server compacted the context, a checkpoint was a summary.
+    if (const auto summary = record.optionalString("summary")) {
+        checkpoint.items.push_back(summaryItem(*summary));
+    } else {
+        for (const std::string_view item : record.array("items")) checkpoint.items.emplace_back(item);
+    }
     record.require(checkpoint.keep_from_turn != 0 && checkpoint.keep_from_turn <= checkpoint.through_turn + 1,
                    "Compaction checkpoint has an invalid retained turn");
     return record.finish(std::move(checkpoint));
@@ -99,11 +107,8 @@ std::string metadataRecord(const ConversationMetadata& metadata) {
     return record;
 }
 
-std::string turnRecord(const std::uint64_t number, const std::string_view id, const std::span<const std::string> items,
-                       const std::string_view snapshot) {
-    std::string record;
-    json::append(record, R"({"type":"turn","number":$,"id":$,"snapshot":$,"items":[)", number, id,
-                 json::OmitIfEmpty{snapshot});
+// Appends the elements and the end of a record's last member, an array.
+std::string finishRecord(std::string record, const std::span<const std::string> items) {
     for (const std::string& item : items) {
         record += item;
         record += ',';
@@ -113,9 +118,20 @@ std::string turnRecord(const std::uint64_t number, const std::string_view id, co
     return record;
 }
 
+std::string turnRecord(const std::uint64_t number, const std::string_view id, const std::span<const std::string> items,
+                       const std::string_view snapshot) {
+    std::string record;
+    json::append(record, R"({"type":"turn","number":$,"id":$,"snapshot":$,"items":[)", number, id,
+                 json::OmitIfEmpty{snapshot});
+    return finishRecord(std::move(record), items);
+}
+
 std::string checkpointRecord(const CompactionCheckpoint& checkpoint) {
-    return json::object(R"({"type":"checkpoint","generation":$,"through_turn":$,"keep_from_turn":$,"summary":$})",
-                        checkpoint.generation, checkpoint.through_turn, checkpoint.keep_from_turn, checkpoint.summary);
+    std::string record;
+    json::append(record,
+                 R"({"type":"checkpoint","generation":$,"through_turn":$,"keep_from_turn":$,"skip_items":$,"items":[)",
+                 checkpoint.generation, checkpoint.through_turn, checkpoint.keep_from_turn, checkpoint.skip_items);
+    return finishRecord(std::move(record), checkpoint.items);
 }
 
 std::expected<std::string, std::string> readRecord(const std::filesystem::path& path, const RecordSpan span) {
@@ -134,7 +150,7 @@ struct ResumeScan {
     // Turn n is turns[n - 1].
     std::vector<RecordSpan> turns;
     // Checkpoints still in effect, oldest first. Only where they are is kept;
-    // resume() reads the summary of the last one.
+    // resume() reads the items of the last one.
     struct Checkpoint {
         std::uint64_t through_turn;
         RecordSpan span;
@@ -184,8 +200,9 @@ struct ResumeScan {
 
     std::expected<void, std::string> addCheckpoint(const std::string_view line, const RecordSpan span) {
         TRY(checkpoint, parseCheckpoint(line));
-        // Generations keep growing across rewinds, so a window ID is never reused.
-        if (checkpoint.through_turn != turns.size() || checkpoint.generation != last_generation + 1) {
+        // Generations keep growing across rewinds, so a window ID is never
+        // reused. A turn saves only its last checkpoint, which leaves gaps.
+        if (checkpoint.through_turn != turns.size() || checkpoint.generation <= last_generation) {
             return std::unexpected("Compaction checkpoints are inconsistent");
         }
         last_generation = checkpoint.generation;
@@ -193,7 +210,7 @@ struct ResumeScan {
         return {};
     }
 
-    // A checkpoint that summarized a dropped turn no longer applies.
+    // A checkpoint that covers a dropped turn no longer applies.
     std::expected<void, std::string> addRewind(const std::string_view line) {
         json::Reader record(line);
         const std::uint64_t to_turn = record.number("to_turn");
@@ -331,6 +348,9 @@ std::expected<void, std::string> ConversationFile::appendTurn(const std::uint64_
     const std::uint64_t offset = file_size_;
     TRY_VOID(appendRecord(turnRecord(number, id, items, snapshot)));
     turns_.push_back({.offset = offset, .length = file_size_ - offset});
+    // Without its checkpoint the turn is still complete, so this cannot fail it.
+    if (!running_checkpoint_.empty()) [[maybe_unused]]
+        const auto saved = appendRecord(running_checkpoint_);
     dropRunningTurn();
     return {};
 }
@@ -347,29 +367,38 @@ io::File openRunningTurn(const std::string& conversation, const int flags) {
 }  // namespace
 
 void ConversationFile::keepRunningTurn(const std::uint64_t number, const std::string_view id,
+                                       const std::span<const std::string> compacted,
                                        const std::span<const std::string> items, const std::string_view snapshot) {
     if (!running_turn_) {
         running_turn_ = openRunningTurn(path_.native(), O_WRONLY | O_CREAT | O_APPEND);
         kept_items_ = 0;
         if (!running_turn_ || ::ftruncate(running_turn_.get(), 0) != 0) return;
     }
-    if (kept_items_ == items.size()) return;
-    // After a failed write the next line continues a broken one, and
-    // recoverRunningTurn() stops there.
-    const std::string record = turnRecord(number, id, items.subspan(kept_items_), snapshot);
-    if (io::writeAll(running_turn_.get(), record) && io::writeAll(running_turn_.get(), "\n") &&
-        ::fsync(running_turn_.get()) == 0) {
-        kept_items_ = items.size();
+    std::size_t end = 0;
+    for (const std::span<const std::string> part : {compacted, items}) {
+        const std::size_t begin = end;
+        end += part.size();
+        if (kept_items_ < begin || kept_items_ >= end) continue;
+        // After a failed write the next line continues a broken one, and
+        // recoverRunningTurn() stops there.
+        const std::string record = turnRecord(number, id, part.subspan(kept_items_ - begin), snapshot);
+        if (keepRunningRecord(record)) kept_items_ = end;
     }
 }
 
+bool ConversationFile::keepRunningRecord(const std::string_view record) const {
+    return running_turn_ && io::writeAll(running_turn_.get(), record) && io::writeAll(running_turn_.get(), "\n") &&
+           ::fsync(running_turn_.get()) == 0;
+}
+
 void ConversationFile::dropRunningTurn() {
+    running_checkpoint_.clear();
     if (!running_turn_) return;
     ::unlink((path_.native() + ".turn").c_str());
     running_turn_ = io::File();
 }
 
-std::expected<void, std::string> ConversationFile::recoverRunningTurn() {
+std::expected<bool, std::string> ConversationFile::recoverRunningTurn() {
     running_turn_ = openRunningTurn(path_.native(), O_RDONLY);
     io::LineReader records(io::File::borrow(running_turn_.get()));
     SavedTurn turn{};
@@ -378,6 +407,10 @@ std::expected<void, std::string> ConversationFile::recoverRunningTurn() {
     for (std::string line; records.getline(line);) {
         size += line.size();
         if (size > maximum_record_bytes) break;
+        if (json::stringAt(line, {"type"}) == "checkpoint") {
+            running_checkpoint_ = std::move(line);
+            continue;
+        }
         auto part = parseTurn(line);
         // The copy of a turn that was saved after all has an older number.
         if (!part || part->number != turns_.size() + 1) break;
@@ -386,20 +419,24 @@ std::expected<void, std::string> ConversationFile::recoverRunningTurn() {
         turn.id = std::move(part->id);
         turn.snapshot = std::move(part->snapshot);
     }
-    if (!turn.items.empty()) {
+    const bool found = !turn.items.empty();
+    if (found) {
+        // The checkpoint may cover an item that was not copied.
+        const auto checkpoint = parseCheckpoint(running_checkpoint_);
+        if (!checkpoint || checkpoint->skip_items > turn.items.size()) running_checkpoint_.clear();
         turn.items.push_back(turnAbortedItem("MicroCodex stopped before the turn ended"));
-        return appendTurn(turn.number, turn.id, turn.items, turn.snapshot);
+        TRY_VOID(appendTurn(turn.number, turn.id, turn.items, turn.snapshot));
     }
     dropRunningTurn();
-    return {};
+    return found;
 }
 
 std::expected<void, std::string> ConversationFile::appendCheckpoint(const CompactionCheckpoint& checkpoint) {
-    if (checkpoint.generation == 0 || checkpoint.summary.empty() || checkpoint.keep_from_turn == 0 ||
-        checkpoint.keep_from_turn > checkpoint.through_turn + 1) {
-        return std::unexpected("Cannot save an invalid compaction checkpoint");
-    }
-    return appendRecord(checkpointRecord(checkpoint));
+    std::string record = checkpointRecord(checkpoint);
+    if (checkpoint.through_turn == turns_.size()) return appendRecord(record);
+    [[maybe_unused]] const bool kept = keepRunningRecord(record);
+    running_checkpoint_ = std::move(record);
+    return {};
 }
 
 std::expected<void, std::string> ConversationFile::appendRewind(const std::uint64_t to_turn) {
@@ -445,22 +482,29 @@ std::expected<ResumedConversation, std::string> ConversationFile::resume() {
     }
     if (!scan.metadata) return std::unexpected("Conversation file is empty");
     turns_ = std::move(scan.turns);
-    if (output_) TRY_VOID(recoverRunningTurn());
+    if (output_) {
+        TRY(recovered, recoverRunningTurn());
+        if (recovered) return resume();
+    }
     TRY(checkpoint, scan.activeCheckpoint(path_));
 
     ResumedConversation resumed;
     resumed.metadata = std::move(*scan.metadata);
     resumed.compaction_generation = scan.last_generation;
     resumed.next_turn_number = turns_.size() + 1;
+    std::uint64_t first_turn = 1;
     if (checkpoint) {
-        resumed.input_items.push_back(summaryItem(checkpoint->summary));
-        resumed.has_summary = true;
+        resumed.input_items = std::move(checkpoint->items);
+        resumed.head = resumed.input_items.size();
+        resumed.skipped_items = checkpoint->skip_items;
+        first_turn = checkpoint->keep_from_turn;
     }
 
-    const std::uint64_t first_turn = checkpoint ? checkpoint->keep_from_turn : 1;
     for (std::uint64_t number = first_turn; number <= turns_.size(); ++number) {
         TRY(turn, readTurn(turns_[number - 1]));
-        for (std::string& item : turn.items) resumed.input_items.push_back(std::move(item));
+        std::size_t index = number == first_turn ? resumed.skipped_items : 0;
+        if (index > turn.items.size()) return std::unexpected("Compaction checkpoint covers more than its turn");
+        for (; index < turn.items.size(); ++index) resumed.input_items.push_back(std::move(turn.items[index]));
         resumed.completed_turns.push_back({.number = number, .end = resumed.input_items.size()});
     }
     return resumed;

@@ -240,9 +240,13 @@ void Composer::insertCodepoint(const std::uint32_t codepoint) {
     if (length <= 0) {
         return;
     }
+    insertText({utf8.data(), static_cast<std::size_t>(length)});
+}
+
+void Composer::insertText(const std::string_view text) {
     keepCursorOutsidePaste();
-    input_.insert(cursor_, utf8.data(), static_cast<std::size_t>(length));
-    cursor_ += static_cast<std::size_t>(length);
+    input_.insert(cursor_, text);
+    cursor_ += text.size();
 }
 
 void Composer::insertPaste() {
@@ -267,9 +271,7 @@ void Composer::insertPaste() {
     } else {
         displayed = std::move(paste_);
     }
-    keepCursorOutsidePaste();
-    input_.insert(cursor_, displayed);
-    cursor_ += displayed.size();
+    insertText(displayed);
     paste_.clear();
 }
 

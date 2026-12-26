@@ -63,6 +63,59 @@ CommandEffect effortCommand(const std::string_view arguments, const CommandSnaps
     }};
 }
 
+// The notice after a change of the context limits, followed by what the next
+// request does about a context that no longer fits them.
+std::string limitsNotice(std::string text, const CodexApiStatus& agent) {
+    if (agent.compaction_pending) {
+        text += concat({"\nThe context (", groupDigits(agent.context_tokens),
+                        " tokens) is over this model's compaction limit, so it is compacted before the next request"});
+    }
+    return text;
+}
+
+std::string compactionText(const CodexApiStatus& agent) {
+    return agent.compact_at_tokens == 0 ? ", automatic compaction off"
+                                        : ", compacts at " + groupDigits(agent.compact_at_tokens);
+}
+
+CommandEffect contextCommand(const std::string_view arguments, const CommandSnapshot& snapshot) {
+    if (!snapshot.agent) return ShowError{"The agent status is not available"};
+    const CodexApiStatus& agent = *snapshot.agent;
+    const std::size_t maximum = agent.maximum_context_window_tokens;
+    if (maximum == 0) return ShowError{"/context: the models catalog has no context window for " + agent.model};
+    if (arguments.empty()) {
+        OpenPicker picker{.title = concat({"Context window: ", groupDigits(agent.context_window_tokens), " tokens"})};
+        // The default, a size in between, and the maximum, without repeats.
+        std::size_t previous = 0;
+        for (const std::size_t tokens :
+             {agent.default_context_window_tokens, std::min(std::size_t{500'000}, maximum), maximum}) {
+            if (tokens <= previous) continue;
+            previous = tokens;
+            const bool standard = tokens == agent.default_context_window_tokens;
+            std::string note;
+            if (tokens == maximum) note = "maximum";
+            if (standard) note = "default";
+            if (tokens == agent.context_window_tokens) picker.selected = picker.options.size();
+            picker.options.push_back({
+                .label = groupDigits(tokens),
+                .description = std::move(note),
+                .command = "/context " + (standard ? "default" : std::to_string(tokens)),
+            });
+        }
+        return picker;
+    }
+    const auto tokens =
+        arguments == "default" ? std::optional<std::size_t>(0) : json::unsignedInteger<std::size_t>(arguments);
+    if (!tokens) return ShowError{"Usage: /context [tokens|default]"};
+    return UpdateApi{[tokens = *tokens](CodexApi& api) -> std::expected<std::string, std::string> {
+        TRY_VOID(api.setContextWindow(tokens));
+        TRY(status, api.status());
+        return limitsNotice(concat({"Context window set to ", groupDigits(status.context_window_tokens), " tokens",
+                                    compactionText(status)}),
+                            status);
+    }};
+}
+
 CommandEffect modelCommand(const std::string_view arguments, const CommandSnapshot& snapshot) {
     if (!snapshot.agent) return ShowError{"The agent status is not available"};
     const CodexApiStatus& agent = *snapshot.agent;
@@ -93,14 +146,8 @@ CommandEffect modelCommand(const std::string_view arguments, const CommandSnapsh
     }
     return UpdateApi{[model = std::string(arguments)](CodexApi& api) -> std::expected<std::string, std::string> {
         TRY_VOID(api.setModel(model));
-        std::string text = "Model set to " + model;
-        auto status = api.status();
-        if (status && status->compaction_pending) {
-            text += concat({"\nThe context (", groupDigits(status->context_tokens),
-                            " tokens) is over this model's compaction limit, so it is compacted before the next "
-                            "request"});
-        }
-        return text;
+        TRY(status, api.status());
+        return limitsNotice("Model set to " + model, status);
     }};
 }
 
@@ -170,9 +217,7 @@ CommandEffect statusCommand(std::string_view /*arguments*/, const CommandSnapsho
         const auto tenths = static_cast<std::uint64_t>(std::llround(percent * 10.0));
         text += concat({" (", std::to_string(tenths / 10), ".", std::to_string(tenths % 10), "%)"});
     }
-    text += agent.compact_at_tokens == 0 ? ", automatic compaction off"
-                                         : ", compacts at " + groupDigits(agent.compact_at_tokens);
-    return ShowNotice{std::move(text)};
+    return ShowNotice{text + compactionText(agent)};
 }
 
 CommandEffect hooksCommand(const std::string_view arguments, const CommandSnapshot& /*snapshot*/) {
@@ -196,6 +241,10 @@ CommandEffect simpleCommand(std::string_view /*arguments*/, const CommandSnapsho
 constexpr auto commands = std::to_array<CommandDefinition>({
     {.name = "model", .description = "Choose the model for the next turns", .hint = "[name]", .run = modelCommand},
     {.name = "effort", .description = "Choose how hard the model thinks", .hint = "[level]", .run = effortCommand},
+    {.name = "context",
+     .description = "Choose the size of the context window",
+     .hint = "[tokens|default]",
+     .run = contextCommand},
     {.name = "compact",
      .description = "Summarize the conversation context now",
      .hint = {},

@@ -220,6 +220,16 @@ such as `[Pasted Content 1200 chars]`, and the real text is kept in
 `Composer::pending_pastes_`. The label is edited as one unit: erasing any part
 of it removes the whole paste. `Composer::message()` replaces each label with its text on submission.
 
+### Dictation
+
+Ctrl-G creates `TerminalUi::dictation_`, a `Dictation` (`dictation.cpp`), and
+the main loop asks it for its transcript on each pass. To keep the executable
+and its memory small, no audio library is linked: a shell command runs the
+system's recorder, as `copyToClipboard()` does for the clipboard. It writes to
+an unnamed temporary file, and stops when it reads a line. A worker thread then
+sends the file to `/transcribe` on the ChatGPT backend, the endpoint Codex uses.
+Codex's source is its only documentation, so it can change without notice.
+
 ### Selecting and copying text
 
 The UI turns on mouse reporting so the wheel can scroll the transcript. That
@@ -314,7 +324,7 @@ prevent `mutable` members, global variables or I/O:
 - **No I/O in `run()`.** `run()` runs on the main thread, between two frames,
   so a slow file or network call freezes the screen. Work like that needs an
   effect that the UI runs on the worker thread, as `/compact` does for its
-  summary request and `/resume` for its list of conversations.
+  request and `/resume` for its list of conversations.
 
 ### Effects
 
@@ -323,7 +333,7 @@ prevent `mutable` members, global variables or I/O:
 | `ShowNotice{text}`, `ShowError{text}` | Shows a `Notice` or `Error` event. |
 | `SetComposerText{text}` | Shows a `Draft` event, which replaces the editable input without submitting. |
 | `ResetConversation` | Calls `CodexApi::resetConversation()` and shows the new, empty conversation. |
-| `CompactConversation` | Starts a summary request on the turn worker. The session stays responsive and shows a notice or error when the request finishes. |
+| `CompactConversation` | Starts a compaction request on the turn worker. The session stays responsive and shows a notice or error when the request finishes. |
 | `RewindConversation{turn, restore_files, fork}` | Without a turn, opens a picker of recent user messages. With one whose turn has a workspace snapshot and no `restore_files`, opens a picker that asks whether the files go back too. Otherwise calls `CodexApi::rewindConversation()`, with `fork` set for `/fork`, reloads the transcript and puts that turn's message in the composer. |
 | `ResumeConversation{id}` | Without an ID, has the turn worker list the directory's conversations, because that reads a file for each one, and then opens a picker of them. With one, calls `CodexApi::resumeConversation()`, which also brings back the conversation's model, and reloads the transcript. |
 | `CopyAnswer` | Shows a `Copy` event with the last assistant message of the newest saved turn that has one, or an error when there is none. The terminal UI puts its text on the clipboard. |
@@ -337,7 +347,8 @@ a picker needs no callbacks and the command validates its argument in one
 place. `/effort` with no argument returns an `OpenPicker` whose options are
 `/effort none` to `/effort persistent`. Choosing one runs that command, which
 returns an `UpdateApi` that calls `CodexApi::setReasoningEffort()`. `/model`
-works the same way with the catalog's models and `CodexApi::setModel()`.
+works the same way with the catalog's models and `CodexApi::setModel()`, and
+`/context` with `CodexApi::setContextWindow()`.
 
 `UpdateApi` is the one effect that carries code. The command only builds the
 function, and nothing runs until `Session` calls it:

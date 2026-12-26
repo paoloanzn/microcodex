@@ -7,16 +7,20 @@
 #include <cstddef>
 #include <expected>
 #include <initializer_list>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "api.h"
 #include "concat.h"
+#include "context-compaction.h"
 #include "event-emitter.h"
 #include "http.h"
 #include "json.h"
@@ -241,22 +245,67 @@ std::expected<void, HttpError> receiveModelStream(const HttpRequest& request, St
 
 }  // namespace
 
+std::vector<std::string> CodexApi::requestHeaders() const {
+    const std::string window = concat({session_id_, ":", std::to_string(context_.turn_number - 1)});
+    std::vector<std::string> headers;
+    for (const auto& [name, value] : std::initializer_list<std::pair<std::string_view, std::string_view>>{
+             {"Authorization: Bearer ", config_.access_token},
+             {"Content-Type: ", "application/json"},
+             {"Accept: ", "text/event-stream"},
+             {"originator: ", "codex_cli_rs"},
+             {"x-codex-beta-features: ", "remote_compaction_v2"},
+             {"session-id: ", session_id_},
+             {"thread-id: ", session_id_},
+             {"x-client-request-id: ", session_id_},
+             {"x-codex-window-id: ", window},
+             {"ChatGPT-Account-ID: ", config_.account_id},
+             // Keeps a turn's requests on the server that has its prompt cached.
+             {"x-codex-turn-state: ", context_.turn_state},
+         }) {
+        if (!value.empty()) headers.push_back(concat({name, value}));
+    }
+    return headers;
+}
+
+void CodexApi::compactInBackground() {
+    const std::size_t cut = context_.items.size();
+    if (background_ || context_.background_tried || !server_compaction_ || cut <= context_.head ||
+        !config_.compaction.backgroundDue(contextTokens())) {
+        return;
+    }
+    auto body = buildRequestBody(context_.items, compaction_trigger_item);
+    if (!body) return;
+    context_.background_tried = true;
+    background_ = std::make_unique<BackgroundCompaction>(cut, config_.endpoint, requestHeaders(), std::move(*body));
+    // A failure is not reported or retried: compactContext() makes its own
+    // request once the context has to be compacted.
+    const auto run = [task = background_.get(), timeout = config_.idle_timeout_seconds](const std::stop_token& stop) {
+        StreamState state;
+        if (receiveModelStream({.method = HttpMethod::Post,
+                                .url = task->endpoint,
+                                .headers = task->headers,
+                                .body = task->body,
+                                .idle_timeout_seconds = timeout,
+                                .total_timeout_seconds = 0,
+                                .maximum_response_bytes = std::size_t{64} * 1024,
+                                .stop_token = stop},
+                               state)) {
+            task->received = {.response = std::move(state.response), .output_items = std::move(state.output_items)};
+        }
+        task->done = true;
+    };
+    try {
+        background_->thread = std::jthread(run);
+    } catch (const std::system_error&) {
+        background_.reset();
+    }
+}
+
 std::expected<void, std::string> CodexApi::performRequest(const std::string& request_body,
                                                           const std::stop_token stop_token,
                                                           const std::string_view turn_id, const bool emit_events,
                                                           ModelResponse& received) {
-    std::vector<std::string> headers{
-        "Authorization: Bearer " + config_.access_token,
-        "Content-Type: application/json",
-        "Accept: text/event-stream",
-        "originator: codex_cli_rs",
-        "session-id: " + session_id_,
-        "thread-id: " + session_id_,
-        "x-client-request-id: " + session_id_,
-        concat({"x-codex-window-id: ", session_id_, ":", std::to_string(context_.turn_number - 1)}),
-    };
-    if (!config_.account_id.empty()) headers.push_back("ChatGPT-Account-ID: " + config_.account_id);
-    if (emit_events && !context_.turn_state.empty()) headers.push_back("x-codex-turn-state: " + context_.turn_state);
+    std::vector<std::string> headers = requestHeaders();
 
     const HttpRequest request{
         .method = HttpMethod::Post,

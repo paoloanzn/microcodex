@@ -40,7 +40,7 @@ std::expected<std::string, std::string> git(const std::initializer_list<std::str
                                             std::string variable, const std::stop_token stop_token) {
     std::vector<std::string> command{"git"};
     for (const std::string_view argument : arguments) command.emplace_back(argument);
-    TRY(result, runProgram(command, std::move(variable), stop_token));
+    TRY(result, runProgram(command, stop_token, {&variable, 1}));
     if (result.error_code != 0) {
         result.errors.resize(std::min(result.errors.find('\n'), result.errors.size()));
         return std::unexpected(std::move(result.errors));
