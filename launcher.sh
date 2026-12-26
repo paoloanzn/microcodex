@@ -6,6 +6,7 @@ REPOSITORY="paoloanzn/microcodex"
 # The release that updates come from: latest or nightly. install.sh rewrites
 # this line in the launcher that it installs with a nightly.
 RELEASE_CHANNEL="latest"
+APP_DIGEST=""
 if [ "$RELEASE_CHANNEL" = "nightly" ]; then
   RELEASES_BASE_URL="https://github.com/${REPOSITORY}/releases/download/nightly"
 else
@@ -129,7 +130,11 @@ run_update_check() {
   latest_digest="$(expected_digest "$latest_checksum")"
   [ -n "$latest_digest" ] || return
   installed_digest="$(file_sha256 "$REAL_BINARY")" || return
-  [ "$installed_digest" = "$latest_digest" ] && return
+  if [ "$installed_digest" = "$latest_digest" ]; then
+    [ -n "$APP_DIGEST" ] || return
+    latest_app=$(awk '$2 == "MicroCodex.zip" && length($1) == 64 && $1 !~ /[^0-9a-f]/ {print $1}' "$latest_checksum")
+    [ -n "$latest_app" ] && [ "$latest_app" != "$APP_DIGEST" ] || return
+  fi
 
   prompt_for_update || return
 

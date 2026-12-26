@@ -90,7 +90,7 @@ public:
     struct Status {
         std::string model;
         std::string effort;
-        std::size_t context_percent = 0;
+        CodexApi::ContextUsage context{};
         std::size_t background_commands = 0;
     };
     // Also callable during a turn, from any thread.

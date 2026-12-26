@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <expected>
 #include <memory>
 #include <string>
 #include <vector>
@@ -10,6 +11,9 @@
 #include "api.h"
 
 namespace microcodex {
+
+// Start sub-agents and the macOS app with this build, skipping the launcher.
+std::expected<std::string, std::string> executablePath();
 
 // Whether the agent tool of another MicroCodex started this process.
 bool isSubAgent();

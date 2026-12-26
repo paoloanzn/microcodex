@@ -1,7 +1,5 @@
 # Publishes the newest commit of the default branch as the pre-release
-# "nightly", replacing the previous one. Unlike the release workflow, it builds
-# and tests first and publishes last, so a failed night keeps the last good
-# nightly.
+# "nightly" only after all checks pass, keeping the previous build on failure.
 name: Nightly
 
 on:
@@ -67,6 +65,13 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.check.outputs.commit }}
+      release_tag: nightly
+    secrets:
+      DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+      DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
 
   publish:
     name: Replace the nightly release
@@ -93,6 +98,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Old launchers read just the first (CLI) digest. New ones also
+          # detect app-only updates without a second network request.
+          (cd dist && sha256sum --check MicroCodex.zip.sha256)
+          for manifest in dist/microcodex-*-apple-darwin.sha256; do
+            cat dist/MicroCodex.zip.sha256 >> "$manifest"
+          done
           cp install.sh launcher.sh dist/
           cd dist
           sha256sum install.sh > install.sh.sha256

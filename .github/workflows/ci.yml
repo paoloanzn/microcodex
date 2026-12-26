@@ -17,12 +17,31 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      verify_signing:
+        description: Check Developer ID and Apple notarization credentials on the default branch
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       ref:
         description: Git ref or commit to verify and package
         required: false
         type: string
+      release_tag:
+        description: Tag for a signed app build (nightly or a version)
+        type: string
+    secrets:
+      DEVELOPER_ID_P12_BASE64:
+        required: true
+      DEVELOPER_ID_P12_PASSWORD:
+        required: true
+      APPLE_ID:
+        required: true
+      APPLE_TEAM_ID:
+        required: true
+      APPLE_APP_SPECIFIC_PASSWORD:
+        required: true
 
 permissions:
   contents: read
@@ -155,7 +174,7 @@ jobs:
           persist-credentials: false
 
       - name: Check shell scripts
-        run: shellcheck install.sh launcher.sh tests/*.sh
+        run: shellcheck install.sh launcher.sh macos/build-app.sh tests/*.sh
 
       # ruby -wc exits successfully even when it prints warnings.
       - name: Check Ruby test fixtures
@@ -661,6 +680,9 @@ jobs:
       - name: Test
         run: make test
 
+      - name: Test the macOS app with this CLI
+        run: MICROCODEX_INTEGRATION=1 swift test --package-path macos
+
       - name: Package release artifact
         env:
           TARGET: ${{ matrix.target }}
@@ -710,3 +732,113 @@ jobs:
             ~/.cache/ccache-download
             build/test-durations
           key: ccache-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  # This runner never restores caches or downloads a PR build for signing.
+  macos-app:
+    name: Build MicroCodex.app
+    needs: macos-build-and-test
+    runs-on: macos-26
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+
+      - name: Build a universal app
+        env:
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          version=0.1.0
+          if [[ $TAG =~ ^v([0-9]+\.[0-9]+\.[0-9]+) ]]; then version=${BASH_REMATCH[1]}; fi
+          UNIVERSAL=1 APP_VERSION="$version" APP_BUILD="$GITHUB_RUN_NUMBER" macos/build-app.sh
+
+      - name: Sign with Developer ID and check the team
+        if: inputs.release_tag != '' || inputs.verify_signing
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CERTIFICATE: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_REF == "refs/heads/$DEFAULT_BRANCH" ]]
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          certificate="$RUNNER_TEMP/signing.p12"
+          pass=$(openssl rand -hex 32)
+          security create-keychain -p "$pass" "$keychain"
+          trap 'rm -f "$certificate"; security delete-keychain "$keychain"' EXIT
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+          printf '%s' "${CERTIFICATE:?Missing Developer ID certificate}" | base64 -D > "$certificate"
+          security import "$certificate" -k "$keychain" -P "${PASSWORD:?Missing certificate password}" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$keychain" >/dev/null
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application:/ {print $2}')
+          [[ $identity =~ ^[A-Fa-f0-9]{40}$ ]]
+          app=macos/.build/MicroCodex.app
+          codesign --force --options runtime --timestamp --sign "$identity" "$app"
+          codesign --verify --strict "$app"
+          codesign -dv "$app" 2>&1 | grep -Fx "TeamIdentifier=${TEAM:?Missing Apple team ID}"
+
+      - name: Check notarization access or notarize and staple the app
+        if: inputs.release_tag != '' || inputs.verify_signing
+        env:
+          VERIFY_ONLY: ${{ inputs.verify_signing }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          credentials=(--apple-id "${APPLE_ID:?}" --team-id "${TEAM:?}" --password "${PASSWORD:?}")
+          if [[ $VERIFY_ONLY == true ]]; then
+            xcrun notarytool history "${credentials[@]}" --output-format json >/dev/null
+            exit 0
+          fi
+          app=macos/.build/MicroCodex.app
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/submit.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/submit.zip" --wait "${credentials[@]}" --output-format json | jq -e '.status == "Accepted"'
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          codesign --verify --strict "$app"
+          spctl --assess --type execute "$app"
+
+      - name: Archive the stapled app
+        if: inputs.release_tag != ''
+        run: |
+          mkdir -p dist
+          ditto -c -k --keepParent macos/.build/MicroCodex.app dist/MicroCodex.zip
+          cd dist
+          shasum -a 256 MicroCodex.zip > MicroCodex.zip.sha256
+
+      - name: Download the tested Apple Silicon CLI
+        if: inputs.release_tag != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: release-aarch64-apple-darwin
+          path: dist
+
+      - name: Test installation and replacement of the notarized app
+        if: inputs.release_tag != ''
+        env:
+          MICROCODEX_INSTALL_DIR: ${{ runner.temp }}/bin
+          MICROCODEX_APP_DIR: ${{ runner.temp }}/Applications
+        run: |
+          set -euo pipefail
+          cp launcher.sh dist/
+          (cd dist && shasum -a 256 launcher.sh > launcher.sh.sha256)
+          cat dist/MicroCodex.zip.sha256 >> dist/microcodex-aarch64-apple-darwin.sha256
+          export MICROCODEX_RELEASES_URL="file://$PWD/dist" PATH="$MICROCODEX_INSTALL_DIR:$PATH"
+          ./install.sh --release nightly
+          ./install.sh
+          MICROCODEX_NO_UPDATE_CHECK=1 microcodex --help
+          xcrun stapler validate "$MICROCODEX_APP_DIR/MicroCodex.app"
+
+      - uses: actions/upload-artifact@v7
+        if: inputs.release_tag != ''
+        with:
+          name: release-macos-app
+          path: dist/MicroCodex.zip*
+          if-no-files-found: error
+          retention-days: 7

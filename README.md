@@ -52,6 +52,8 @@ curl -fsSL https://github.com/paoloanzn/microcodex/releases/download/nightly/ins
 
 It then updates to newer nightlies. To go back to the stable release, run the first install command again.
 
+On macOS 15 or later, the nightly installer also installs [MicroCodex for Mac](macos/README.md) in `~/Applications`. Open it from Finder or run `microcodex --ui`. Run `microcodex` as usual for the terminal UI.
+
 ### Using MicroCodex with your ChatGPT plan
 
 Run `microcodex login` and open the displayed URL in your browser. On a remote or headless machine, run `microcodex login --device-auth` and enter the displayed one-time code at the verification URL. MicroCodex stores the resulting OAuth credentials under `$CODEX_HOME`, or `~/.codex` when `CODEX_HOME` is unset.

@@ -10,6 +10,10 @@ REAL_BIN_PATH="$BIN_DIR/microcodex-bin"
 tmp_dir=""
 staged_binary=""
 staged_launcher=""
+app_stage=""
+app_dir="${MICROCODEX_APP_DIR:-$HOME/Applications}"
+app_path="$app_dir/MicroCodex.app"
+app_digest=""
 path_action="already"
 path_profile=""
 
@@ -30,7 +34,8 @@ Options:
 
 Environment:
   MICROCODEX_RELEASE      Release tag to install (default: latest).
-  MICROCODEX_INSTALL_DIR  Destination directory (default: ~/.local/bin).
+  MICROCODEX_INSTALL_DIR  CLI directory (default: ~/.local/bin).
+  MICROCODEX_APP_DIR      macOS app directory (default: ~/Applications).
 EOF
 }
 
@@ -142,7 +147,46 @@ add_to_path() {
   path_action="added"
 }
 
+# Old releases have just the executable in the Darwin checksum file.
+# Verify the complete bundle before replacing either installed program.
+stage_app() {
+  [ "$os" = darwin ] || return 0
+  app_digest=$(awk '$2 == "MicroCodex.zip" { print $1 }' "$binary_checksum_path")
+  [ -n "$app_digest" ] || return 0
+  if [ "$(sw_vers -productVersion | cut -d. -f1)" -lt 15 ]; then
+    app_digest=""
+    return 0
+  fi
+  if [ -L "$app_path" ] || { [ -e "$app_path" ] &&
+    [ "$(plutil -extract CFBundleIdentifier raw "$app_path/Contents/Info.plist" 2>/dev/null)" != com.microcodex.desktop ]; }; then
+    echo "Refusing to replace an unrelated app or symlink: $app_path" >&2
+    exit 1
+  fi
+  step "Downloading MicroCodex.zip"
+  download_file "$base_url/MicroCodex.zip" "$tmp_dir/MicroCodex.zip"
+  if [ "$(file_sha256 "$tmp_dir/MicroCodex.zip")" != "$app_digest" ]; then
+    echo "Downloaded MicroCodex app checksum did not match." >&2
+    exit 1
+  fi
+  mkdir -p "$app_dir"
+  app_stage=$(mktemp -d "$app_dir/.microcodex.XXXXXXXX")
+  ditto -x -k "$tmp_dir/MicroCodex.zip" "$app_stage"
+  bundle="$app_stage/MicroCodex.app"
+  if [ -L "$bundle" ] || [ ! -x "$bundle/Contents/MacOS/MicroCodex" ] ||
+    ! codesign --verify --strict -R='anchor apple generic and identifier "com.microcodex.desktop" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$bundle" ||
+    ! spctl --assess --type execute "$bundle"; then
+    echo "MicroCodex.app failed signature or Gatekeeper verification." >&2
+    exit 1
+  fi
+}
+
 cleanup() {
+  if [ -n "$app_stage" ]; then
+    if [ -d "$app_stage/previous" ] && [ ! -e "$app_path" ]; then
+      mv "$app_stage/previous" "$app_path" || return 1
+    fi
+    rm -r "$app_stage"
+  fi
   if [ -n "$tmp_dir" ] && [ -d "$tmp_dir" ]; then
     rm -rf "$tmp_dir"
   fi
@@ -217,7 +261,8 @@ require_command tar
 require_command install
 
 tmp_dir="$(mktemp -d)"
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 archive_path="$tmp_dir/$archive"
 archive_checksum_path="$tmp_dir/$archive_checksum"
 binary_checksum_path="$tmp_dir/$binary_checksum"
@@ -274,19 +319,26 @@ if [ -z "$expected_binary_digest" ] || [ "$actual_binary_digest" != "$expected_b
   exit 1
 fi
 
-# A nightly's launcher must look for updates in the nightly release. The
-# latest stable release would otherwise show up as an update.
-if [ "$RELEASE" = "nightly" ]; then
-  sed 's/^RELEASE_CHANNEL=.*/RELEASE_CHANNEL="nightly"/' "$launcher_path" > "$launcher_path.nightly"
-  launcher_path="$launcher_path.nightly"
-fi
+stage_app
+
+# Record both the update channel and the installed app digest. CLI-only
+# installations leave the digest empty and skip app update checks.
+channel=latest
+if [ "$RELEASE" = nightly ]; then channel=nightly; fi
+sed -e "s/^RELEASE_CHANNEL=.*/RELEASE_CHANNEL=\"$channel\"/" \
+    -e "s/^APP_DIGEST=.*/APP_DIGEST=\"$app_digest\"/" "$launcher_path" > "$launcher_path.configured"
 
 step "Installing launcher to $BIN_PATH"
 mkdir -p "$BIN_DIR"
 staged_binary="$BIN_DIR/.microcodex-bin.$$"
 staged_launcher="$BIN_DIR/.microcodex-launcher.$$"
 install -m 755 "$tmp_dir/$binary" "$staged_binary"
-install -m 755 "$launcher_path" "$staged_launcher"
+install -m 755 "$launcher_path.configured" "$staged_launcher"
+if [ -n "$app_stage" ]; then
+  step "Installing app to $app_path"
+  if [ -d "$app_path" ]; then mv "$app_path" "$app_stage/previous"; fi
+  mv "$app_stage/MicroCodex.app" "$app_path"
+fi
 mv -f "$staged_binary" "$REAL_BIN_PATH"
 staged_binary=""
 mv -f "$staged_launcher" "$BIN_PATH"

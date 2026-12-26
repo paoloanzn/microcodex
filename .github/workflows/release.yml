@@ -21,11 +21,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  create-release:
-    name: Create release from the default branch
+  prepare-release:
+    name: Select the default branch commit
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
     outputs:
       commit: ${{ steps.release.outputs.commit }}
       tag: ${{ steps.release.outputs.tag }}
@@ -37,12 +37,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Create GitHub release
+      - name: Validate the release tag
         id: release
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
-          RELEASE_NAME: ${{ inputs.name }}
           RELEASE_TAG: ${{ inputs.tag }}
         shell: bash
         run: |
@@ -69,33 +68,28 @@ jobs:
           fi
 
           release_commit="$(git rev-parse HEAD)"
-          release_name="${RELEASE_NAME:-${RELEASE_TAG}}"
-          # The notes start at the last stable release. Without a start tag,
-          # GitHub could pick the nightly tag and leave most changes out.
-          previous_tag="$(gh release view --repo "${GITHUB_REPOSITORY}" --json tagName --jq .tagName)"
-          gh release create "${RELEASE_TAG}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --target "${release_commit}" \
-            --title "${release_name}" \
-            --generate-notes \
-            --notes-start-tag "${previous_tag}" \
-            --latest
-
           echo "commit=${release_commit}" >> "${GITHUB_OUTPUT}"
           echo "tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
 
   ci:
     name: Verify and build release artifacts
-    needs: create-release
+    needs: prepare-release
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
     with:
-      ref: ${{ needs.create-release.outputs.commit }}
+      ref: ${{ needs.prepare-release.outputs.commit }}
+      release_tag: ${{ needs.prepare-release.outputs.tag }}
+    secrets:
+      DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+      DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
 
   publish-artifacts:
-    name: Update release artifacts
-    needs: [create-release, ci]
+    name: Publish the verified release
+    needs: [prepare-release, ci]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -103,7 +97,7 @@ jobs:
       - name: Check out the released commit
         uses: actions/checkout@v6
         with:
-          ref: ${{ needs.create-release.outputs.commit }}
+          ref: ${{ needs.prepare-release.outputs.commit }}
           persist-credentials: false
 
       - name: Download verified build artifacts
@@ -117,6 +111,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Old launchers read just the first (CLI) digest. New ones also
+          # detect app-only updates without a second network request.
+          (cd dist && sha256sum --check MicroCodex.zip.sha256)
+          for manifest in dist/microcodex-*-apple-darwin.sha256; do
+            cat dist/MicroCodex.zip.sha256 >> "$manifest"
+          done
           cp install.sh launcher.sh dist/
           if command -v sha256sum >/dev/null 2>&1; then
             (cd dist && sha256sum install.sh > install.sh.sha256)
@@ -126,13 +126,23 @@ jobs:
             (cd dist && shasum -a 256 launcher.sh > launcher.sh.sha256)
           fi
 
-      - name: Upload assets to the release
+      - name: Publish the release with its assets
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.create-release.outputs.tag }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+          RELEASE_NAME: ${{ inputs.name }}
+          RELEASE_COMMIT: ${{ needs.prepare-release.outputs.commit }}
         shell: bash
         run: |
           set -euo pipefail
-          gh release upload "${RELEASE_TAG}" dist/* \
+          release_name="${RELEASE_NAME:-${RELEASE_TAG}}"
+          # The notes start at the last stable release. Without a start tag,
+          # GitHub could pick the nightly tag and leave most changes out.
+          previous_tag="$(gh release view --repo "${GITHUB_REPOSITORY}" --json tagName --jq .tagName)"
+          gh release create "${RELEASE_TAG}" dist/* \
             --repo "${GITHUB_REPOSITORY}" \
-            --clobber
+            --target "${RELEASE_COMMIT}" \
+            --title "${release_name}" \
+            --generate-notes \
+            --notes-start-tag "${previous_tag}" \
+            --latest

@@ -18,9 +18,10 @@
 #include <system_error>
 #include <thread>
 #include <utility>
-#ifdef MICROCODEX_STATIC_RUNTIME
+#if defined(__APPLE__) || defined(MICROCODEX_STATIC_RUNTIME)
 #include <unistd.h>
-
+#endif
+#ifdef MICROCODEX_STATIC_RUNTIME
 #include <exception>
 #include <new>
 #endif
@@ -54,6 +55,7 @@ void printUsage(const std::string_view executable) {
     for (const std::string_view arguments : {
              "login [--device-auth]",
              "logout",
+             "--ui (macOS)",
              "list",
              "show ID",
              "[--model MODEL] [--effort EFFORT] resume ID [PROMPT]",
@@ -415,6 +417,28 @@ std::expected<CodexApiConfig, std::string> configureAgent(AgentRequest& request,
     return config;
 }
 
+#ifdef __APPLE__
+Status openMacApp() {
+    const auto directory = io::environmentValue("MICROCODEX_APP_DIR");
+    const auto user_directory = io::environmentValue("HOME");
+    std::filesystem::path app = directory;
+    std::error_code error;
+    if (directory.empty()) {
+        app = std::filesystem::path(user_directory) / "Applications";
+        if (user_directory.empty() || !std::filesystem::is_directory(app / "MicroCodex.app", error))
+            app = "/Applications";
+    }
+    app /= "MicroCodex.app";
+    if (!std::filesystem::is_directory(app, error)) {
+        return std::unexpected("MicroCodex.app not found. Run the MicroCodex installer on macOS 15 or later.");
+    }
+    TRY(binary, executablePath());
+    const std::string environment = "MICROCODEX_BIN=" + binary;
+    ::execl("/usr/bin/open", "open", "--env", environment.c_str(), app.c_str(), nullptr);
+    return std::unexpected("Could not start /usr/bin/open");
+}
+#endif
+
 // Runs the command line and returns the exit status. An error is one line for
 // the user.
 std::expected<int, std::string> run(Arguments arguments, const std::string_view executable) {
@@ -426,6 +450,14 @@ std::expected<int, std::string> run(Arguments arguments, const std::string_view 
     if (command.take("--help") || command.take("-h")) {
         printUsage(executable);
         return 0;
+    }
+    if (command.take("--ui")) {
+        if (command.size() != 0) return std::unexpected("--ui takes no arguments");
+#ifdef __APPLE__
+        return done(openMacApp());
+#else
+        return std::unexpected("--ui requires macOS 15 or later");
+#endif
     }
     if (command.take("login")) {
         if (command.size() == 0) return done(browserLogin());

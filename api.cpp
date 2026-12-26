@@ -572,10 +572,16 @@ void CodexApi::shutdown() noexcept {
     }
 }
 
-std::size_t CodexApi::contextPercent() {
+CodexApi::ContextUsage CodexApi::contextUsage() {
     const std::lock_guard lock(turn_mutex_);
     if (!turn_running_) context_tokens_ = contextTokens();
-    return context_tokens_ * 100 / std::max<std::size_t>(config_.compaction.context_limit_tokens, 1);
+    const std::size_t tokens = context_tokens_;
+    const std::size_t limit = config_.compaction.context_limit_tokens;
+    const ModelContextLimits* model = findModelContextLimits(config_.models, config_.model);
+    return {.tokens = tokens,
+            .limit = limit,
+            .window = model ? model->window(config_.context_window_tokens) : 0,
+            .percent = tokens * 100 / std::max<std::size_t>(limit, 1)};
 }
 
 std::expected<CodexApiStatus, std::string> CodexApi::status() const {
