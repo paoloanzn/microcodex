@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: Apache-2.0
+import Foundation
+import Testing
+@testable import MicroCodex
+
+@MainActor
+struct SessionTests {
+    private func replay(_ lines: String) -> Session {
+        var reader = EventReader()
+        let session = Session()
+        for byte in (lines + "\n").utf8 {
+            for event in reader.read(Data([byte])) { session.apply(event) }
+        }
+        return session
+    }
+
+    @Test func streamAndReplay() {
+        let session = replay(#"""
+        {"event":"conversation","id":"first"}
+        {"event":"user_message","text":"Hello"}
+        {"event":"turn_started"}
+        {"event":"text_delta","text":"Café"}
+        {"event":"text_delta","text":" ☕"}
+        {"event":"turn_completed","text":"Café ☕"}
+        """#)
+        #expect(session.entries.count == 2)
+        #expect(session.entries.last?.text == "Café ☕")
+        #expect(!session.runningTurn)
+        session.apply(.conversation("second"))
+        session.apply(.delta("Saved"))
+        session.apply(.completed)
+        #expect(session.entries.count == 1)
+        #expect(session.entries.last?.streaming == false)
+    }
+
+    @Test func sidebarKeepsSelectionInPlaceDuringReplay() {
+        let session = Session()
+        session.apply(.conversation("a"))
+        session.apply(.user("First"))
+        let first = Choices.Option(label: "A", description: "First", command: "/resume a")
+        let second = Choices.Option(label: "B", description: "Second", command: "/resume b")
+        let third = Choices.Option(label: "C", description: "Third", command: "/resume c")
+        session.apply(.picker(Choices(title: "Resume", selected: 0, options: [second, third])))
+        let original = session.chats.map(\.command)
+        session.apply(.conversation("c"))
+        #expect(session.chats.map(\.command) == original)
+        session.apply(.user("Third"))
+        session.apply(.picker(Choices(title: "Resume", selected: 0, options: [first, second])))
+        #expect(session.chats.map(\.command) == original)
+        #expect(session.chats[2].command == session.currentChat)
+        #expect(session.chats[2].description == "Third")
+        session.apply(.conversation("new"))
+        #expect(session.chats.first?.command == "/resume new")
+    }
+
+    @Test func toolResultsCanArriveOutOfOrder() {
+        let session = replay(#"""
+        {"event":"tool_started","call":"a","tool":"read"}
+        {"event":"tool_started","call":"b","tool":"edit"}
+        {"event":"tool_finished","call":"b","ok":true,"edit":{"path":"file","hunks":[{"old_start":1,"new_start":2,"lines":["-a","+b"]}]}}
+        {"event":"tool_finished","call":"a","ok":false,"output":"Error"}
+        """#)
+        #expect(session.entries.first?.output == "Error")
+        #expect(session.entries.last?.edit?.hunks.first?.newStart == 2)
+        #expect(session.entries.last?.ok == true)
+    }
+
+    @Test func commandsAndSteering() throws {
+        let session = replay(#"""
+        {"event":"commands","commands":[{"name":"new","description":"New","during_turn":false},{"name":"ps","description":"Stop","during_turn":true}]}
+        {"event":"status","busy":true,"model":"test","effort":"medium","context_percent":12,"background_commands":1}
+        {"event":"turn_started"}
+        """#)
+        let ps = try #require(session.command(for: "/ps stop 24"))
+        let new = try #require(session.command(for: "/new"))
+        #expect(session.available(ps))
+        #expect(!session.available(new))
+        #expect(session.command(for: "/etc/hosts") == nil)
+        #expect(session.canChat)
+        session.apply(.interrupted("Stopped"))
+        #expect(!session.canChat)
+        #expect(session.entries.last?.text == "Stopped")
+    }
+
+    @Test func questionOrderAndCustomInput() throws {
+        let session = replay(#"""
+        {"event":"questions","questions":[{"question":"Which?","multi_select":true,"options":[{"label":"Swift"},{"label":"C++"}]},{"question":"When?","multi_select":false,"options":[{"label":"Today"}]}]}
+        """#)
+        let first = try #require(session.questions.first)
+        let last = try #require(session.questions.last)
+        #expect(Answer(selected: [1, 0], other: "Ruby").text(for: first) == "Swift, C++, Ruby")
+        #expect(Answer(selected: [0], other: "Tomorrow").text(for: last) == "Tomorrow")
+    }
+
+    @Test func malformedLineDoesNotLoseNextEvent() {
+        var reader = EventReader()
+        let events = reader.read(Data("oops\n{\"event\":\"draft\",\"text\":\"edit me\"}\n".utf8))
+        let session = Session()
+        events.forEach { session.apply($0) }
+        #expect(session.entries.first?.kind == .error)
+        #expect(session.draft == "edit me")
+    }
+}
+
+// Exercise the real child process and the repository's existing HTTP fixture.
+// This stays opt-in so the Swift package also builds and tests independently.
+@MainActor
+@Test(.enabled(if: ProcessInfo.processInfo.environment["MICROCODEX_INTEGRATION"] == "1"),
+      arguments: ["tool-edit", "interrupt-output"])
+func serveRoundTrip(scenario: String) async throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../..")
+        .standardizedFileURL
+    let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let folder = temp.appendingPathComponent("project")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: temp) }
+    let credentials = #"{"auth_mode":"chatgpt","tokens":{"id_token":"test-id-token","access_token":"test-access-token","refresh_token":"test-refresh-token","account_id":"test-account"}}"#
+    try credentials.write(to: temp.appendingPathComponent("auth.json"), atomically: true, encoding: .utf8)
+    let target = folder.appendingPathComponent("edit-target.txt")
+    try "line one\nline two\nline three\n".write(to: target, atomically: true, encoding: .utf8)
+    let portFile = temp.appendingPathComponent("port")
+    let mock = Process()
+    mock.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    // The Ruby shipped with macOS predates Enumerable.filter_map.
+    mock.arguments = ["ruby", "-e", "module Enumerable; def filter_map(&b); map(&b).compact; end unless method_defined?(:filter_map); end; load ARGV.shift",
+                      root.appendingPathComponent("tests/mock-server.rb").path, scenario, portFile.path, temp.path]
+    try mock.run()
+    defer { if mock.isRunning { mock.terminate() } }
+    func untilReady(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition() {
+            try #require(ContinuousClock.now < deadline, "Timed out waiting for the server")
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+    try await untilReady { FileManager.default.fileExists(atPath: portFile.path) }
+    let port = try #require(String(contentsOf: portFile, encoding: .utf8).split(separator: "\n").first)
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let session = Session(defaults: defaults)
+    session.start(folder: folder, executable: root.appendingPathComponent("build/microcodex").path,
+                  environment: ["CODEX_HOME": temp.path, "MICROCODEX_API_ENDPOINT": "http://127.0.0.1:\(port)/responses"])
+    defer { session.stop() }
+    try await untilReady { (session.ready && !session.busy) || session.failure != nil }
+    try #require(session.ready)
+    if scenario == "interrupt-output" {
+        session.draft = "Start interrupt test"
+        session.submit()
+        try await untilReady { session.entries.last?.text == "Partial answer" }
+        #expect(session.runningTurn)
+        session.draft = "continue"
+        session.submit()
+        session.interrupt()
+        try await untilReady { !session.busy && session.entries.last?.text == "Continued partial answer" }
+        #expect(session.entries.contains { $0.text == "Codex turn was interrupted" })
+    } else {
+        let id = session.conversation
+        session.draft = "Edit the requested file"
+        session.submit()
+        try await untilReady { !session.busy && session.entries.contains { $0.kind == .assistant || $0.kind == .error } }
+        #expect(session.entries.contains { $0.edit?.path == "edit-target.txt" })
+        #expect(try String(contentsOf: target, encoding: .utf8).contains("line two changed"))
+        session.draft = "Follow-up"
+        session.run("/new")
+        try await untilReady { !session.busy && !session.history.isEmpty }
+        let command = try #require(session.history.first?.command)
+        #expect(command == "/resume " + id)
+        #expect(session.picker == nil)
+        session.run(command)
+        try await untilReady { !session.busy && session.conversation == id && session.entries.contains { $0.kind == .assistant } }
+        #expect(session.entries.contains { $0.text == "Edited edit-target.txt" })
+        #expect(session.draft == "Follow-up")
+        session.run("/fork")
+        try await untilReady { session.picker != nil }
+        let fork = try #require(session.picker?.options.first?.command)
+        session.picker = nil
+        session.run(fork)
+        try await untilReady { session.picker != nil || session.conversation != id }
+        if let files = session.picker {
+            #expect(files.title == "Files")
+            let chatOnly = try #require(files.options.first { $0.command.hasSuffix(" chat") })
+            session.picker = nil
+            session.run(chatOnly.command)
+        }
+        try await untilReady { !session.busy && session.conversation != id && session.draft == "Edit the requested file" }
+        #expect(try String(contentsOf: target, encoding: .utf8).contains("line two changed"))
+    }
+    session.run("/quit")
+    try await untilReady { session.failure != nil }
+    #expect(session.failure == "Session closed")
+}
