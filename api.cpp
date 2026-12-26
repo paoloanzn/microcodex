@@ -70,7 +70,6 @@ std::string_view wireReasoningEffort(const std::string_view effort) {
     return effort;
 }
 constexpr std::string_view turn_usage_limit_error = "The Codex response was incomplete: max_output_tokens";
-constexpr std::string_view tool_round_limit_error = "Codex exceeded the maximum number of tool rounds";
 
 std::string makeUuid() {
     std::array<unsigned char, 16> bytes{};
@@ -122,9 +121,8 @@ bool isContextLimitError(const std::string_view error) {
 // marker, and the user can continue from there. Other 4xx responses and
 // terminal stream verdicts stay transactional.
 bool isResumableError(const std::string_view error) {
-    return error == turn_usage_limit_error || error == tool_round_limit_error ||
-           error.starts_with("HTTP request failed: ") || error.starts_with("Codex API returned HTTP 5") ||
-           error.starts_with("Codex API returned HTTP 429");
+    return error == turn_usage_limit_error || error.starts_with("HTTP request failed: ") ||
+           error.starts_with("Codex API returned HTTP 5") || error.starts_with("Codex API returned HTTP 429");
 }
 
 // A turn or manual compaction installs one stop source for its lifetime.
@@ -160,7 +158,6 @@ std::expected<void, std::string> validateRequestConfig(const CodexApiConfig& con
              Check(config.endpoint.empty(), "Codex endpoint cannot be empty"),
              Check(config.reasoning_effort.empty(), "Reasoning effort cannot be empty"),
              Check(config.idle_timeout_seconds <= 0, "Idle timeout must be greater than zero"),
-             Check(config.maximum_tool_rounds == 0, "Maximum tool rounds must be greater than zero"),
              Check(config.maximum_parallel_tool_calls == 0, "Maximum parallel tool calls must be greater than zero"),
              Check(containsNewline(config.access_token) || containsNewline(config.account_id),
                    "Credentials cannot contain a newline"),
@@ -215,18 +212,6 @@ void appendToolDefinitions(std::string& body, const std::span<const std::shared_
         }
         body += tool->toJsonString();
         first = false;
-    }
-}
-
-// Pairs each function call that will not run with an explicit
-// non-execution result, so the saved turn remains valid input for a later
-// continuation.
-void appendUnexecutedToolOutputs(std::vector<std::string>& items, const std::span<const CodexToolCall> calls) {
-    for (const CodexToolCall& call : calls) {
-        items.push_back(toolOutputItem({
-            .call_id = call.call_id,
-            .output = "Error: Tool call was not executed because Codex exceeded the maximum number of tool rounds",
-        }));
     }
 }
 
@@ -746,9 +731,9 @@ std::expected<void, std::string> executeBatch(const CodexApiConfig& config, Hook
 }
 
 // A blocked Stop, an unfinished response and a batch of tool calls all need
-// another model request. Count them together so the turn stays bounded.
+// another model request. Their number is not limited.
 struct TurnRounds {
-    std::size_t used = 0;
+    bool started = false;
     bool stop_active = false;
 
     std::expected<bool, std::string> advance(const CodexApiConfig& config, Hooks& hooks, const HookTurn& turn,
@@ -757,10 +742,7 @@ struct TurnRounds {
             if (!hooks.continueAfterStop(turn, response.text, stop_active, items)) return false;
             stop_active = true;
         }
-        if (++used > config.maximum_tool_rounds) {
-            appendUnexecutedToolOutputs(items, response.tool_calls);
-            return std::unexpected(std::string(tool_round_limit_error));
-        }
+        started = true;
         if (!response.tool_calls.empty()) TRY_VOID(executeBatch(config, hooks, turn, response.tool_calls, items));
         return true;
     }
@@ -792,7 +774,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(
         }
         auto response = request(stop_token, turn_id);
         if (!response && !retried_context_limit && isContextLimitError(response.error())) {
-            const std::size_t cut = rounds.used == 0 ? turn_start : context_.items.size();
+            const std::size_t cut = rounds.started ? context_.items.size() : turn_start;
             TRY_VOID(compactContext(stop_token, turn_start, cut, Compaction::Overflow));
             retried_context_limit = true;
             continue;
