@@ -92,6 +92,7 @@ flowchart TB
 | `serve.cpp` | [`microcodex serve`](../reference/cli.md#serve): a `SessionView` that prints JSON lines, and the commands it reads. |
 | `ui.cpp` | The terminal UI: a `SessionView` with a transcript, key routing and drawing. See [terminal UI](terminal-ui.md#state-events-and-a-reducer). |
 | `composer.cpp` | UTF-8 editing, cursor movement, and bracketed paste. Only `Composer` edits the buffer and hidden paste contents. |
+| `dictation.cpp` | `Dictation`: records from the microphone with the system's own programs and has the ChatGPT backend transcribe it. See [dictation](terminal-ui.md#dictation). |
 | `slash-command.h`, `slash-command.cpp` | Public command and effect types, validation, parsing, dispatch and completions. |
 | `builtin-commands.cpp` | Built-in [slash commands](terminal-ui.md#slash-commands), their menu order and their effects. |
 | `api.cpp`, `api.h` | `CodexApi`: request construction, conversation state, tool rounds, compaction and persistence. See [turn lifecycle](turn-lifecycle.md). |
