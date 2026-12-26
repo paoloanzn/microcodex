@@ -86,13 +86,18 @@ PTY.spawn(ARGV.fetch(0)) do |reader, writer, pid|
   sleep 0.5
 
   recordings = File.join(ENV.fetch("PATH").split(":").first, "recordings")
+  wait_for = lambda do |text|
+    Timeout.timeout(5) { sleep 0.02 until mutex.synchronize { output.include?(text) } }
+  rescue Timeout::Error
+    abort "#{text.inspect} did not appear after #{mutex.synchronize { output[-600..] }.inspect}"
+  end
   start_recording = lambda do |number|
     writer.write("\x07")
     writer.flush
     Timeout.timeout(5) { sleep 0.02 until File.exist?(recordings) && File.readlines(recordings).length == number }
   end
   start_recording.call(1)      # Its recorder fails, which must end the dictation.
-  Timeout.timeout(5) { sleep 0.02 until mutex.synchronize { output.include?("arecord") } }
+  wait_for.call("arecord")
   writer.write("say:")
   start_recording.call(2)
   writer.write("\x1b")         # Esc discards the recording and keeps the text.
@@ -101,7 +106,7 @@ PTY.spawn(ARGV.fetch(0)) do |reader, writer, pid|
   start_recording.call(3)
   writer.write("\x07")
   writer.flush
-  Timeout.timeout(5) { sleep 0.02 until mutex.synchronize { output.include?("speech") } }
+  wait_for.call("speech")
   writer.write("\r")
   writer.flush
   sleep 0.5

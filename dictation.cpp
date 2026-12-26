@@ -151,10 +151,16 @@ std::optional<std::expected<std::string, std::string>> Dictation::update() {
 std::expected<std::string, std::string> Dictation::transcribe(const std::stop_token& stop) {
     if (recorder_ != nullptr) {
         // The recorder may be gone, which must not kill the UI.
+#ifdef __APPLE__
+        // The signal goes to the whole process, so blocking it here is no help.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): POSIX fcntl is variadic.
+        static_cast<void>(fcntl(fileno(recorder_), F_SETNOSIGPIPE, 1));
+#else
         sigset_t broken_pipe;
         sigemptyset(&broken_pipe);
         sigaddset(&broken_pipe, SIGPIPE);
         pthread_sigmask(SIG_BLOCK, &broken_pipe, nullptr);
+#endif
         // Closing the pipe is not enough: a command that the agent started
         // during the recording has inherited it.
         static_cast<void>(std::fputc('\n', recorder_));
