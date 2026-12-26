@@ -5,6 +5,7 @@
 
 #include <stdio.h>  // NOLINT(modernize-deprecated-headers): POSIX declares popen here.
 
+#include <fcntl.h>
 #include <signal.h>  // NOLINT(modernize-deprecated-headers): POSIX declares pthread_sigmask here.
 
 #include <algorithm>
@@ -114,6 +115,12 @@ Dictation::Dictation(std::string responses_endpoint)
         concat({"exec 2>/dev/null >/dev/fd/", std::to_string(fileno(audio_)), "; ", record_command});
     // NOLINTNEXTLINE(cert-env33-c): runs a fixed command, never user input.
     recorder_ = popen(command.c_str(), "w");
+    // Only the recorder inherits these. A command that the agent starts would
+    // keep the recording on disk, and the recorder running if the UI crashed.
+    for (std::FILE* file : {audio_, recorder_}) {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): POSIX fcntl is variadic.
+        if (file != nullptr) static_cast<void>(fcntl(fileno(file), F_SETFD, FD_CLOEXEC));
+    }
 }
 
 Dictation::~Dictation() {
@@ -161,8 +168,8 @@ std::expected<std::string, std::string> Dictation::transcribe(const std::stop_to
         sigaddset(&broken_pipe, SIGPIPE);
         pthread_sigmask(SIG_BLOCK, &broken_pipe, nullptr);
 #endif
-        // Closing the pipe is not enough: a command that the agent started
-        // during the recording has inherited it.
+        // Closing the pipe is not enough: a command that the agent started just
+        // before the pipe was marked close-on-exec has inherited it.
         static_cast<void>(std::fputc('\n', recorder_));
         pclose(recorder_);
     }
