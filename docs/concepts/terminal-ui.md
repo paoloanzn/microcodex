@@ -220,6 +220,16 @@ such as `[Pasted Content 1200 chars]`, and the real text is kept in
 `Composer::pending_pastes_`. The label is edited as one unit: erasing any part
 of it removes the whole paste. `Composer::message()` replaces each label with its text on submission.
 
+### Dictation
+
+Ctrl-G creates `TerminalUi::dictation_`, a `Dictation` (`dictation.cpp`), and
+the main loop asks it for its transcript on each pass. To keep the executable
+and its memory small, no audio library is linked: a shell command runs the
+system's recorder, as `copyToClipboard()` does for the clipboard. It writes to
+an unnamed temporary file, and stops when it reads a line. A worker thread then
+sends the file to `/transcribe` on the ChatGPT backend, the endpoint Codex uses.
+Codex's source is its only documentation, so it can change without notice.
+
 ### Selecting and copying text
 
 The UI turns on mouse reporting so the wheel can scroll the transcript. That

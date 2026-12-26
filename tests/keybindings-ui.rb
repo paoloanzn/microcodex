@@ -6,6 +6,8 @@
 # observable without depending on rendered screen escape sequences. Then a
 # mouse drag over the transcript must copy its text through OSC 52. Last, Up
 # and Down recall the messages; the server verifies the two sent that way.
+# Ctrl-G then dictates the end of a message, after a recorder that fails and a
+# recording that is discarded.
 
 require "base64"
 require "io/console"
@@ -79,6 +81,27 @@ PTY.spawn(ARGV.fetch(0)) do |reader, writer, pid|
   writer.write("\x1b[B\x1b[B") # Down returns to "draft", then to nothing.
   writer.write("\x1b[A\x1b[A!") # Edit the older message.
   writer.write("\x1b[A\x1b[A\x1b[A\x05?") # Edited, so Up only moves to its first line.
+  writer.write("\r")
+  writer.flush
+  sleep 0.5
+
+  recordings = File.join(ENV.fetch("PATH").split(":").first, "recordings")
+  start_recording = lambda do |number|
+    writer.write("\x07")
+    writer.flush
+    Timeout.timeout(5) { sleep 0.02 until File.exist?(recordings) && File.readlines(recordings).length == number }
+  end
+  start_recording.call(1)      # Its recorder fails, which ends the dictation.
+  sleep 0.6
+  writer.write("say:")
+  start_recording.call(2)
+  writer.write("\x1b")         # Esc discards the recording and keeps the text.
+  writer.flush
+  sleep 0.6
+  start_recording.call(3)
+  writer.write("\x07")
+  writer.flush
+  Timeout.timeout(5) { sleep 0.02 until mutex.synchronize { output.include?("speech") } }
   writer.write("\r")
   writer.flush
   sleep 0.5

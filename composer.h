@@ -25,6 +25,8 @@ public:
     [[nodiscard]] std::string message() const;
     [[nodiscard]] bool empty() const { return input_.empty() && pending_pastes_.empty(); }
     void setText(std::string text);
+    // Inserts text at the cursor, as if it was typed.
+    void insertText(std::string_view text);
     void clear();
 
     // Bracketed paste takes precedence even over modal keyboard handlers.

@@ -32,8 +32,32 @@ def read_request(socket)
   body = socket.read(length)
   raise "request body ended early" unless body&.bytesize == length
 
-  payload = body.empty? ? nil : JSON.parse(body)
+  payload = JSON.parse(body) if headers.downcase.include?("json") && !body.empty?
   [request_line, header_map, body, payload]
+end
+
+# Refuses the saved token, renews it, and then transcribes the recording once.
+def dictation_response(request_line, headers, body)
+  if request_line == "POST /oauth/token HTTP/1.1"
+    return [200, "OK", "application/json", JSON.generate(access_token: "renewed", refresh_token: "test-refresh-token")]
+  end
+  assert(request_line == "POST /transcribe HTTP/1.1", "unexpected request #{request_line}")
+  return [401, "Unauthorized", "application/json", "{}"] if headers["authorization"] == "Bearer test-access-token"
+
+  assert(headers["authorization"] == "Bearer renewed", "the recording was sent without the renewed token")
+  assert(headers["chatgpt-account-id"] == "test-account", "the recording was sent without the account ID")
+  boundary = headers["content-type"][/\Amultipart\/form-data; boundary=(.+)\z/, 1]
+  part, audio = body.split("\r\n\r\n", 2)
+  extension, type = RUBY_PLATFORM.include?("darwin") ? %w[m4a audio/mp4] : %w[wav audio/wav]
+  assert(part == "--#{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.#{extension}\"\r\n" \
+                 "Content-Type: #{type}", "wrong form field: #{part}")
+  expected = "spoken audio".b
+  if extension == "wav"
+    expected = ["RIFF", expected.bytesize + 36, "WAVEfmt ", 16, 1, 1, 16_000, 32_000, 2, 16, "data", expected.bytesize]
+               .pack("a4Va8VvvVVvva4V") + expected
+  end
+  assert(audio == "#{expected}\r\n--#{boundary}--\r\n".b, "wrong recording: #{audio.inspect}")
+  [200, "OK", "application/json", JSON.generate(text: " Hello from speech\n")]
 end
 
 def validate_models_request!(request_line, headers)
@@ -461,7 +485,8 @@ def validate_scenario!(scenario, request_number, payload)
            "edited paste label left a partial marker in the prompt")
   when "keybindings"
     validate_coding_tools!(payload)
-    expected = ["alpha t1op\nmiddle2D\nbottom3", "draft", "alpha t1op?\nmiddle2D\nbottom3!"].fetch(request_number)
+    expected = ["alpha t1op\nmiddle2D\nbottom3", "draft", "alpha t1op?\nmiddle2D\nbottom3!",
+                "say: Hello from speech"].fetch(request_number)
     assert(last_user_text(payload) == expected,
            "composer keybindings sent #{last_user_text(payload).inspect}, not #{expected.inspect}")
   when "slash-commands"
@@ -1278,9 +1303,9 @@ abort "usage: mock-server.rb SCENARIO PORT_FILE REQUEST_DIR" unless ARGV.length 
 scenario, port_file, request_directory = ARGV
 expected_requests = if COMPACTION_STEPS.key?(scenario)
                       COMPACTION_STEPS.fetch(scenario).length
-                    elsif %w[context-error-retry compaction-resume hooks keybindings steer background-serve rate-limit crash].include?(scenario)
+                    elsif %w[context-error-retry compaction-resume hooks steer background-serve rate-limit crash].include?(scenario)
                       3
-                    elsif %w[remote-503 tool-write-retry].include?(scenario)
+                    elsif %w[remote-503 tool-write-retry keybindings].include?(scenario)
                       4
                     elsif %w[interrupt-retry hook-deny hook-steer hook-timeout hook-safety hook-free-read].include?(scenario)
                       2
@@ -1389,6 +1414,11 @@ while request_number < expected_requests
           send_response(socket, 200, "OK", "application/json", models_response(scenario))
         end
         expected_requests = 0 if scenario == "hooks-models-only"
+        next
+      end
+
+      if scenario == "keybindings" && request_line != "POST /responses HTTP/1.1"
+        send_response(socket, *dictation_response(request_line, headers, body))
         next
       end
 
