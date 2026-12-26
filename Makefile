@@ -78,14 +78,15 @@ endif
 
 # TLS comes from BearSSL, built from vendor/bearssl with the other sources, so
 # the executable links only the C and C++ runtime libraries.
-CXXFLAGS := -std=c++23 $(OPTIMIZATION) $(WARNINGS) -pthread $(PLATFORM_FLAGS) -isystem vendor/termbox2 \
+# The sources include each other by their path from the repository's root.
+CXXFLAGS := -std=c++23 -iquote . $(OPTIMIZATION) $(WARNINGS) -pthread $(PLATFORM_FLAGS) -isystem vendor/termbox2 \
 	-isystem vendor/md4c/src -isystem vendor/bearssl/inc
 CFLAGS   := -std=c17 $(OPTIMIZATION) -Wall -Wextra $(PLATFORM_FLAGS) -Ivendor/bearssl/inc -Ivendor/bearssl/src
 LDFLAGS  := $(OPTIMIZATION) $(DEAD_STRIP) -pthread $(PLATFORM_FLAGS)
 LDLIBS   :=
 ifeq ($(STATIC),1)
 # libc++ 19 still marks std::jthread and std::stop_token experimental.
-# MICROCODEX_STATIC_RUNTIME enables size work in main.cpp that only applies when
+# MICROCODEX_STATIC_RUNTIME enables size work in app/main.cpp that only applies when
 # libc++abi is linked statically. A lower inlining threshold than -Os's 50
 # saves another 11 KiB.
 CXXFLAGS += -fexperimental-library -DMICROCODEX_STATIC_RUNTIME -mllvm -inline-threshold=25
@@ -102,12 +103,16 @@ STRIP ?= strip
 # interactive session goes last, next to the Markdown and TLS libraries, so that
 # a one-shot prompt or a sub-agent, which runs none of it, does not load it
 # along with code it needs.
-UI_SOURCES  := serve.cpp session.cpp builtin-commands.cpp slash-command.cpp composer.cpp shell-highlight.cpp styled-text.cpp \
-	termbox.cpp ui.cpp dictation.cpp markdown.cpp
-CPP_SOURCES := $(filter-out $(UI_SOURCES),$(wildcard *.cpp)) $(UI_SOURCES)
-HEADERS     := $(wildcard *.h)
+UI_SOURCES  := app/serve.cpp \
+	$(addprefix libmicrocodex/sessions/,session.cpp builtin-commands.cpp slash-command.cpp) \
+	$(addprefix app/terminal/,composer.cpp shell-highlight.cpp styled-text.cpp termbox.cpp ui.cpp dictation.cpp markdown.cpp)
+# libmicrocodex/ is everything but the front ends, which are in app/. The
+# library never includes a file of the app.
+CPP_SOURCES := $(filter-out $(UI_SOURCES),$(wildcard app/*.cpp app/*/*.cpp libmicrocodex/*.cpp libmicrocodex/*/*.cpp)) \
+	$(UI_SOURCES)
+HEADERS     := $(wildcard app/*.h app/*/*.h libmicrocodex/*.h libmicrocodex/*/*.h)
 BEARSSL_SOURCES := $(wildcard vendor/bearssl/src/*.c vendor/bearssl/src/*/*.c)
-C_SOURCES   := $(wildcard *.c) vendor/md4c/src/md4c.c $(BEARSSL_SOURCES)
+C_SOURCES   := vendor/md4c/src/md4c.c $(BEARSSL_SOURCES)
 
 CPP_OBJECTS := $(patsubst %.cpp,$(BUILD_DIR)/%.cpp.o,$(CPP_SOURCES))
 C_OBJECTS   := $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(C_SOURCES))
@@ -121,7 +126,7 @@ $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(BEARSSL_SOURCES)): CFLAGS += -D_DEFAULT_SOUR
 # and runtime libraries. Drop only the probe input and output arguments.
 # --icf=safe keeps one copy of functions that compile to the same code. Its
 # warning that it leaves the startup object alone is expected.
-HOOK_OBJECT := $(BUILD_DIR)/hooks.cpp.o
+HOOK_OBJECT := $(BUILD_DIR)/libmicrocodex/hooks/command-hooks.cpp.o
 ifeq ($(STATIC),1)
 $(HOOK_OBJECT): CXXFLAGS += -Oz
 ZIG_LINK_DRIVER := $(CXX) $(LDFLAGS)
@@ -173,8 +178,8 @@ $(TARGET): $(UNSTRIPPED_TARGET)
 	$(STRIP) -o $@ $<
 
 # Use termbox's own Unicode data for both builds. Only the initializer
-# rows are needed; termbox.cpp validates and packs them at compile time.
-$(BUILD_DIR)/termbox.cpp.o build/lint/termbox.cpp.tidy: build/termbox-widths.h
+# rows are needed; app/terminal/termbox.cpp validates and packs them at compile time.
+$(BUILD_DIR)/app/terminal/termbox.cpp.o build/lint/app/terminal/termbox.cpp.tidy: build/termbox-widths.h
 
 build/termbox-widths.h: vendor/termbox2/termbox2.h
 	@mkdir -p $(@D)
