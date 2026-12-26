@@ -35,6 +35,7 @@
 #include "ask-user-question.h"
 #include "composer.h"
 #include "concat.h"
+#include "dictation.h"
 #include "edit.h"
 #include "event-emitter.h"
 #include "markdown.h"
@@ -855,7 +856,7 @@ std::expected<void, std::string> configureTerminal() {
 class TerminalUi final : public SessionView {
 public:
     TerminalUi(CodexApiConfig config, const SlashCommandRegistry& commands)
-        : session_(std::move(config), commands, *this) {}
+        : endpoint_(config.endpoint), session_(std::move(config), commands, *this) {}
 
     // Runs the UI until the user quits.
     std::expected<void, std::string> run();
@@ -873,6 +874,7 @@ private:
     void addNoticeOnce(EntryKind kind, std::string_view text);
     void applyPendingEvents();
     void refreshAgentStatus();
+    void updateDictation();
 
     // Drawing. The parts return lines; render() puts them on screen.
     [[nodiscard]] StyledLine workingLine() const;
@@ -926,6 +928,10 @@ private:
     std::optional<OpenPicker> picker_;
     // The open ask_user_question panel. While it is set it takes the keys.
     std::optional<OpenQuestions> question_;
+
+    // The recording or transcription that runs. Its text goes to the composer.
+    std::optional<Dictation> dictation_;
+    std::string endpoint_;
 
     // What the footer shows.
     std::string status_ = "Ready";
@@ -1046,6 +1052,27 @@ void TerminalUi::applyPendingEvents() {
 // each event that can change it.
 void TerminalUi::refreshAgentStatus() { agent_ = session_.status(); }
 
+// Puts a finished transcript in the composer, for the user to edit and send.
+void TerminalUi::updateDictation() {
+    if (!dictation_) return;
+    const bool recording = dictation_->recording();
+    const auto text = dictation_->update();
+    // A recording can also end on its own.
+    if (dictation_->recording() != recording) dirty_ = true;
+    if (!text) return;
+    dictation_.reset();
+    dirty_ = true;
+    if (!*text) {
+        addMessage(EntryKind::Error, text->error());
+    } else if ((*text)->empty()) {
+        status_ = "No speech heard";
+    } else {
+        const std::string_view before = composer_.text().substr(0, composer_.cursor());
+        if (!before.empty() && !isSpace(before.back())) composer_.insertText(" ");
+        composer_.insertText(**text);
+    }
+}
+
 void TerminalUi::busyChanged() {
     applyPendingEvents();
     if (session_.busy()) {
@@ -1115,10 +1142,17 @@ StyledLine TerminalUi::footerLine(const bool menu_open) const {
         keys = "↑ / ↓ select   enter choose   esc close";
     } else if (menu_open) {
         keys = "↑ / ↓ select   tab complete   enter run";
+    } else if (dictation_) {
+        keys = dictation_->recording() ? "ctrl + g finish   esc discard" : "esc discard";
     }
     if (scroll_ != 0) keys += "   scroll " + std::to_string(scroll_);
 
     StyledLine line;
+    if (dictation_) {
+        const bool recording = dictation_->recording();
+        appendSpan(line, recording ? "  ● Recording" : "  Transcribing...",
+                   recording ? error_foreground : muted_foreground);
+    }
     appendSpan(line, text, muted_foreground);
     if (!pull_request_.empty()) {
         uintattr_t color = muted_foreground;
@@ -1467,6 +1501,13 @@ bool TerminalUi::handleSessionKey(const tb_event& event) {
     switch (event.key) {
         case TB_KEY_CTRL_C:
         case TB_KEY_ESC: interruptOrClearInput(); return true;
+        case TB_KEY_CTRL_G:
+            if (dictation_) {
+                dictation_->finish();
+            } else {
+                dictation_.emplace(endpoint_);
+            }
+            return true;
         case TB_KEY_CTRL_D:
             if (session_.busy() || !composer_.text().empty()) return false;
             [[fallthrough]];
@@ -1500,7 +1541,9 @@ void TerminalUi::handleComposerKey(const tb_event& event) {
 }
 
 void TerminalUi::interruptOrClearInput() {
-    if (session_.busy()) {
+    if (dictation_) {
+        dictation_.reset();
+    } else if (session_.busy()) {
         session_.interrupt();
         status_ = "Interrupting turn...";
     } else if (!composer_.empty()) {
@@ -1532,6 +1575,7 @@ std::expected<void, std::string> TerminalUi::loop() {
     while (!session_.ended()) {
         applyPendingEvents();
         session_.update(!picker_ && !question_);
+        updateDictation();
         if (dirty_) TRY_VOID(checkTerminal(render(), "Could not render terminal UI"));
 
         const bool active = session_.busy();

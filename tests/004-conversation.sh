@@ -161,8 +161,8 @@ case_cwd=$crash_project expect_process "T4.14: --continue resumes a first turn t
         while [ ! -e "$0/crash-ready" ] && kill -0 $!; do sleep 0.02; done
         ls "$CODEX_HOME"/conversations/*.turn | wc -l | tr -d " "
         microcodex --continue 2>&1
-        kill -9 $!
-        wait $! 2>/dev/null
+        # Some shells report the kill before wait runs, so both are silent.
+        { kill -9 $!; wait $!; } 2>/dev/null
         microcodex --continue Go on
         ls "$CODEX_HOME"/conversations | wc -l | tr -d " "' "$TEST_WORKDIR/mock-$((tests_run + 2))" <<'STDOUT' 3<<'STDERR'
 1

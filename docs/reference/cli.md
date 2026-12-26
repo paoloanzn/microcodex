@@ -307,6 +307,7 @@ The footer shows the most common keys. All of them:
 | Ctrl-R | Start a new conversation. Refused while a turn is running. The old conversation stays saved. |
 | Ctrl-T | Show or collapse long tool output. |
 | Ctrl-L | Redraw the screen. |
+| Ctrl-G | Start [dictating](#dictation), and press again to finish. Esc or Ctrl-C discards the recording. |
 | Left, Right | Move by one character. With Alt or Ctrl, move by one word. |
 | Alt-B, Alt-F | Move one word back or forward. |
 | Up, Down | Move between composer lines. With Alt, go to the start or end of the line. Up in an empty composer brings back the last message you sent, and further presses older ones; Down goes back to newer ones. Text you typed or edited is never replaced. |
@@ -320,6 +321,21 @@ The footer shows the most common keys. All of them:
 
 Large pastes appear as a `[Pasted Content N chars]` label; see
 [terminal UI](../concepts/terminal-ui.md#input).
+
+### Dictation
+
+Ctrl-G records from the default microphone, also while a turn runs. When you
+press it again, or after two minutes, the recording goes to ChatGPT's
+transcription service with your login, and the text appears at the cursor for
+you to edit and send. The recording is not kept.
+
+- **Linux** records with `parec` (`pulseaudio-utils`) or `arecord`
+  (`alsa-utils`), whichever is installed.
+- **macOS** records with `osascript`, which is part of the system. It may ask
+  whether the terminal can use the microphone.
+
+The microphone is the one of the machine MicroCodex runs on, so dictation does
+not work over SSH.
 
 ## Slash commands
 

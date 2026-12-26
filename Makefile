@@ -103,7 +103,7 @@ STRIP ?= strip
 # a one-shot prompt or a sub-agent, which runs none of it, does not load it
 # along with code it needs.
 UI_SOURCES  := serve.cpp session.cpp builtin-commands.cpp slash-command.cpp composer.cpp shell-highlight.cpp styled-text.cpp \
-	termbox.cpp ui.cpp markdown.cpp
+	termbox.cpp ui.cpp dictation.cpp markdown.cpp
 CPP_SOURCES := $(filter-out $(UI_SOURCES),$(wildcard *.cpp)) $(UI_SOURCES)
 HEADERS     := $(wildcard *.h)
 BEARSSL_SOURCES := $(wildcard vendor/bearssl/src/*.c vendor/bearssl/src/*/*.c)
