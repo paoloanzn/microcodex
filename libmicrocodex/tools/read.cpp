@@ -12,9 +12,12 @@
 #include <string>
 #include <utility>
 
+#include "libmicrocodex/conversations/history_items.h"
+#include "libmicrocodex/error_return.h"
 #include "libmicrocodex/files_and_output.h"
 #include "libmicrocodex/size_optimization.h"
 #include "libmicrocodex/tools/argument_schema.h"
+#include "libmicrocodex/tools/declaration.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -54,14 +57,22 @@ std::expected<std::string, std::string> read(const std::string& path, size_t off
 namespace builtin {
 namespace {
 
+Result readOrShow(const std::string& path, const std::size_t offset, const std::size_t limit) {
+    TRY(data, read(path, offset, limit));
+    if (offset != 0 || imageType(data).empty()) return ToolResult{.output = std::move(data)};
+    TRY(image, imagePart(path));
+    return ToolResult{.output = "The image at " + path, .image = std::move(image)};
+}
+
 constexpr std::array read_parameters{text("path"), count("offset"), count("limit")};
 
 }  // namespace
 
 constexpr Definition read_tool{
-    .description = "Read up to limit bytes from a file starting at offset.",
+    .description =
+        "Read up to limit bytes from a file starting at offset. Shows you a PNG, JPEG, GIF or WebP file as an image.",
     .parameters = schema<read_parameters>,
-    .execute = execute<read, read_parameters>,
+    .execute = execute<readOrShow, read_parameters>,
 };
 
 }  // namespace builtin

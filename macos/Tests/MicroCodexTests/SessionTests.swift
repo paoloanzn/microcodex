@@ -53,6 +53,15 @@ struct SessionTests {
         #expect(session.chats.first?.command == "/resume new")
     }
 
+    @Test func imagesOfAMessageAreShownAsLabels() {
+        let session = Session()
+        let text = #"<image name=[Image #1] path="/tmp/a.png"></image> Compare"#
+        session.apply(.user(text))
+        #expect(session.title == "[Image #1] Compare")
+        #expect(session.entries.last?.shown == "[Image #1] Compare")
+        #expect(session.entries.last?.text == text)
+    }
+
     @Test func toolResultsCanArriveOutOfOrder() {
         let session = replay(#"""
         {"event":"tool_started","call":"a","tool":"read"}

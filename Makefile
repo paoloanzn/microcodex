@@ -136,7 +136,10 @@ $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(BEARSSL_SOURCES)) $(patsubst %.c,build/lib/%
 # first in link order. Its warning that it leaves the startup object alone is expected.
 HOOK_OBJECT := $(BUILD_DIR)/libmicrocodex/hooks/execution.cpp.o
 ifeq ($(STATIC),1)
-$(HOOK_OBJECT): CXXFLAGS += -Oz
+# -Oz saves 17 KiB over -Os. Zig turns a plain -Oz into -Os, so it is passed
+# around zig's driver. BearSSL's ciphers, hashes and big integers stay at -Os.
+$(CPP_OBJECTS): CXXFLAGS += -Xclang -Oz
+$(filter $(addprefix $(BUILD_DIR)/vendor/,md4c/% bearssl/src/ssl/% bearssl/src/x509/%),$(C_OBJECTS)): CFLAGS += -Xclang -Oz
 ZIG_LINK_DRIVER := $(CXX) $(LDFLAGS)
 zig_link_args = $(shell printf 'int main(){}\n' | $(ZIG_LINK_DRIVER) -v -x c++ - -o /dev/stdout 2>&1 >/dev/null | \
 	sed -n 's|^ld.lld \(.*\) -o /dev/stdout \(.*\) [^ ]*-stdin.o \(.*\)$$|\1 \2 \3|p')

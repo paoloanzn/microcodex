@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "libmicrocodex/conversations/history_items.h"
 #include "libmicrocodex/conversations/jsonl_log.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
@@ -341,6 +342,10 @@ void microcodex_agent_free(microcodex_agent* agent) { const std::unique_ptr<micr
 char* microcodex_agent_send(microcodex_agent* agent, const char* message, char** error) {
     const auto answer = valueOrError(error, [&] { return sendMessage(agent->api, text(message)); });
     return answer ? copyString(*answer) : nullptr;
+}
+char* microcodex_image(const char* path, const unsigned number, char** error) {
+    const auto tag = valueOrError(error, [&] { return imageTag(text(path), number); });
+    return tag ? copyString(*tag) : nullptr;
 }
 bool microcodex_agent_steer(microcodex_agent* agent, const char* message) { return agent->api.steer(text(message)); }
 void microcodex_agent_interrupt(microcodex_agent* agent) { agent->api.interrupt(); }

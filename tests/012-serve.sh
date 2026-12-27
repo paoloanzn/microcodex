@@ -429,3 +429,23 @@ expect_process "T12.13: /context needs the model's limits from the catalog" 0 \
 STDOUT
 Warning: Models API did not return metadata for 'other'. Using built-in context limits.
 STDERR
+
+image_home=$TEST_WORKDIR/image-home
+write_test_credentials "$image_home" || exit 1
+printf 'GIF89a one' > "$serve_project/one.gif"
+printf 'RIFF1234WEBP two' > "$serve_project/two.webp"
+log=$TEST_WORKDIR/serve-images.log
+expect_process "T12.14: serve attaches the images of a message" 0 \
+    run_with_mock image-prompt env CODEX_HOME="$image_home" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -c "case_cwd=\$1; shift; ($serve_session) | sed \"s#\$case_cwd#PROJECT#g\"" serve-session "$serve_project" "$log" \
+        '{"op":"send","text":"No image","images":["edit-target.txt"]}' \
+        '{"op":"send","text":"Compare these","images":["one.gif","two.webp"]}' \
+        "$log turn_completed" <<'STDOUT' 3<<'STDERR'
+{"event":"conversation","id":"ID"}
+{"event":"error","message":"Not a PNG, JPEG, GIF or WebP file: edit-target.txt"}
+{"event":"user_message","text":"<image name=[Image #1] path=\"PROJECT/one.gif\"></image> <image name=[Image #2] path=\"PROJECT/two.webp\"></image> Compare these"}
+{"event":"turn_started","turn":"ID"}
+{"event":"text_delta","turn":"ID","text":"Images received"}
+{"event":"turn_completed","turn":"ID","text":"Images received"}
+STDOUT
+STDERR

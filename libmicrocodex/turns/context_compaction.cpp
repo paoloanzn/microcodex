@@ -74,9 +74,9 @@ std::vector<std::string> retainedMessages(const std::span<const std::string> ite
         const std::string& item = items[index - 1];
         auto message = userMessage(item);
         if (!message) continue;
-        if (item.size() <= budget) {
+        if (const std::size_t size = contextBytes(item); size <= budget) {
             kept.push_back(item);
-            budget -= item.size();
+            budget -= size;
         } else {
             message->text.resize(std::min(message->text.size(), budget));
             kept.push_back(userMessageItem(message->text + "\n[Message shortened]"));
@@ -100,7 +100,7 @@ std::vector<std::string> withoutNewestOutputs(const std::span<const std::string>
 
 std::size_t estimateContextTokens(const std::span<const std::string> items) {
     std::size_t bytes = 0;
-    for (const std::string& item : items) bytes += item.size();
+    for (const std::string& item : items) bytes += contextBytes(item);
     return (bytes + bytes_per_token - 1) / bytes_per_token;
 }
 

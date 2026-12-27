@@ -17,6 +17,7 @@
 #include "app/terminal/markdown.h"
 #include "app/terminal/shell_highlight.h"
 #include "app/terminal/styled_text.h"
+#include "libmicrocodex/conversations/history_items.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/size_optimization.h"
 #include "libmicrocodex/tools/ask_user_question.h"
@@ -343,7 +344,7 @@ std::vector<StyledLine> transcriptLines(Transcript& transcript, const int width,
         after_tool = is_tool;
         switch (entry.kind) {
             case EntryKind::User:
-                appendMessageLines(lines, entry.text,
+                appendMessageLines(lines, shortenImageTags(entry.text),
                                    {.marker = "› ",
                                     .marker_foreground = TB_DEFAULT | TB_BOLD | TB_DIM,
                                     .background = surface_background},

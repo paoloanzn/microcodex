@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -27,6 +28,14 @@ public:
     void insertText(std::string_view text);
     void clear();
 
+    // Attaches an image file at the cursor, shown as "[Image #1]". Returns
+    // false when it is not one.
+    bool attachImage(const std::string& path);
+    // What follows the @ of the word at the cursor, or nothing for another word.
+    [[nodiscard]] std::optional<std::string_view> mention() const;
+    // Replaces that word with the file: the image, or else its path.
+    void completeMention(const std::string& path);
+
     // Bracketed paste takes precedence even over modal keyboard handlers.
     bool handlePaste(const tb_event& event);
     bool handleKey(const tb_event& event);
@@ -43,6 +52,9 @@ private:
     std::string input_;
     std::string paste_;
     std::size_t cursor_ = 0;
+    // Counts through the session, so that steering messages that the turn reads
+    // together do not have two images of the same name.
+    std::size_t images_ = 0;
     bool pasting_ = false;
 };
 

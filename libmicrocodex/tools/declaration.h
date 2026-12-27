@@ -25,6 +25,8 @@ namespace microcodex {
 struct ToolResult {
     std::string output;
     std::shared_ptr<const EditResult> edit = nullptr;
+    // What imagePart() returned, for a tool that shows the model an image.
+    std::string image;
 };
 
 // Parses the flat scalar argument objects used by the built-in file tools.

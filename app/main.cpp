@@ -66,7 +66,7 @@ void printUsage(const std::string_view executable) {
              "[--model MODEL] [--effort EFFORT] --continue [PROMPT]",
              "[--model MODEL] [--effort EFFORT] serve [resume ID]",
              "[--model MODEL] [--effort EFFORT]",
-             "[--model MODEL] [--effort EFFORT] PROMPT",
+             "[--model MODEL] [--effort EFFORT] [--image FILE]... PROMPT",
          }) {
         io::out() << "  " << executable << ' ' << arguments << '\n';
     }
@@ -109,6 +109,8 @@ struct AgentRequest {
 
 std::expected<AgentRequest, std::string> parseAgentRequest(Arguments arguments) {
     AgentRequest request;
+    std::string prompt;
+    std::size_t images = 0;
     for (;;) {
         if (arguments.take("--model")) {
             request.model = arguments.next();
@@ -120,6 +122,9 @@ std::expected<AgentRequest, std::string> parseAgentRequest(Arguments arguments) 
         } else if (arguments.take("--effort")) {
             request.reasoning_effort = arguments.next();
             TRY_VOID(validateReasoningEffort(*request.reasoning_effort, "--effort"));
+        } else if (arguments.take("--image") || arguments.take("-i")) {
+            TRY(tag, imageTag(std::string(arguments.next()), ++images));
+            prompt += tag + ' ';
         } else if (arguments.take("--continue")) {
             request.resume_id.emplace();
         } else {
@@ -133,10 +138,10 @@ std::expected<AgentRequest, std::string> parseAgentRequest(Arguments arguments) 
         if (request.resume_id->empty()) return std::unexpected("resume requires a conversation ID");
     }
 
-    std::string prompt;
+    if (images != 0 && arguments.size() == 0) return std::unexpected("--image requires a prompt");
     while (arguments.size() != 0) {
-        if (!prompt.empty()) prompt += ' ';
         prompt += arguments.next();
+        if (arguments.size() != 0) prompt += ' ';
     }
     if (request.serve && !prompt.empty()) return std::unexpected("serve does not take a prompt");
     if (!prompt.empty()) request.prompt = std::move(prompt);

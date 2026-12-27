@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct Composer: View {
     @Bindable var session: Session
@@ -8,6 +9,7 @@ struct Composer: View {
     @ViewState private var cursor: Int?
     @ViewState private var recalled: Int?
     @ViewState private var dismissed = false
+    @ViewState private var choosingImages = false
 
     private var matches: [Command] {
         guard session.picker == nil, !dismissed, session.draft.hasPrefix("/") else { return [] }
@@ -38,6 +40,7 @@ struct Composer: View {
             }
             if rowCount > 0 { completions }
             VStack(alignment: .leading, spacing: 3) {
+                if !session.images.isEmpty { attachments }
                 TextField(session.runningTurn ? "Steer this turn…" : "Ask anything…", text: $session.draft, axis: .vertical)
                     .lineLimit(1...7).font(.system(size: 15)).textFieldStyle(.plain).focused($focused)
                     .onSubmit { sendSelection() }
@@ -69,6 +72,8 @@ struct Composer: View {
                     .padding(.horizontal, 11).padding(.top, 6)
                     .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                 HStack(spacing: 8) {
+                    Button("Attach images", systemImage: "paperclip") { choosingImages = true }
+                        .labelStyle(.iconOnly).frame(width: 22, height: 30).help("Attach images")
                     if let status = session.status { settings(status) }
                     actions
                 }.padding(.leading, 7)
@@ -76,11 +81,32 @@ struct Composer: View {
             .buttonStyle(.plain)
             .padding(8)
             .floatingSurface(radius: 25)
+            .dropDestination(for: URL.self) { files, _ in
+                session.images += files.filter(\.isFileURL)
+                return true
+            }
+            .fileImporter(isPresented: $choosingImages, allowedContentTypes: [.png, .jpeg, .gif, .webP],
+                          allowsMultipleSelection: true) { result in
+                session.images += (try? result.get()) ?? []
+                focused = true
+            }
             .onAppear { focused = true }
             .onChange(of: session.focusRequest) { focused = true; recalled = nil }
         }
         .onChange(of: session.picker?.id) { cursor = nil }
         .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: rowCount > 0)
+    }
+
+    private var attachments: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                ForEach(Array(session.images.enumerated()), id: \.offset) { index, image in
+                    Button("[Image #\(index + 1)] \(image.lastPathComponent)", systemImage: "xmark") {
+                        session.images.remove(at: index)
+                    }.padding(.horizontal, 8).frame(height: 26).background(.primary.opacity(0.06), in: .capsule).help("Remove")
+                }
+            }
+        }.scrollIndicators(.never).font(.callout).padding(.horizontal, 9).padding(.top, 4)
     }
 
     private func settings(_ status: Status) -> some View {

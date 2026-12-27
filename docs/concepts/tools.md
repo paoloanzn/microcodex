@@ -213,6 +213,9 @@ and try something else:
 | The turn was interrupted | `Error: Tool execution interrupted` |
 | The call ran too long | `Error: Tool execution timed out after N seconds` |
 
+A tool can also return an image, in `ToolResult::image`. The output is then a
+list with the text and the image, and the limit below is only for the text.
+
 Output longer than `maximum_tool_output_bytes` (64 KiB) keeps its beginning
 and end, with a marker in between:
 

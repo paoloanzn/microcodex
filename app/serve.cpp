@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <csignal>
+#include <cstddef>
 #include <expected>
 #include <mutex>
 #include <string>
@@ -13,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "libmicrocodex/conversations/history_items.h"
+#include "libmicrocodex/error_return.h"
 #include "libmicrocodex/files_and_output.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
@@ -188,6 +191,15 @@ std::expected<void, std::string> Server::handle(const std::string_view line) {
     std::string text;
     std::vector<std::string> answers;
     if (op == "send" || op == "command") text = command.string("text");
+    if (op == "send" && command.optionalValue("images")) {
+        std::size_t number = 0;
+        std::string tags;
+        for (const std::string_view element : command.array("images")) {
+            TRY(tag, imageTag(json::string(element).value_or(""), ++number));
+            tags += tag + ' ';
+        }
+        text.insert(0, tags);
+    }
     if (op == "answer") {
         for (const std::string_view element : command.array("answers")) {
             const auto answer = json::string(element);

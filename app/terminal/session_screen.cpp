@@ -34,6 +34,7 @@
 #include "app/terminal/styled_text.h"
 #include "app/terminal/termbox.h"
 #include "app/terminal/transcript.h"
+#include "libmicrocodex/command_execution/child_process.h"
 #include "libmicrocodex/error_return.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/sessions/interactive.h"
@@ -303,6 +304,54 @@ void copyToClipboard(const std::string_view text) {
     sigaction(SIGPIPE, &previous, nullptr);
 }
 
+// Saves the image on the clipboard to a file and returns its path, or an empty
+// one when there is none. The file stays, for the model to look at again.
+std::string clipboardImage() {
+    constexpr const char* paste_command = R"(f=$(mktemp "${TMPDIR:-/tmp}/microcodex-image.XXXXXX") || exit
+{ if command -v osascript; then osascript -e 'set p to the clipboard as «class PNGf»' \
+-e "set f to open for access POSIX file \"$f\" with write permission" -e 'write p to f' -e 'close access f'
+elif [ -n "$WAYLAND_DISPLAY" ] && command -v wl-paste; then wl-paste -t image/png >"$f"
+else xclip -selection clipboard -t image/png -o >"$f"; fi; } >&2
+if [ -s "$f" ]; then printf %s "$f"; else rm "$f"; fi)";
+    const auto result = runProgram({"/bin/sh", "-c", paste_command}, {}, {}, 5);
+    return result ? result->output : std::string{};
+}
+
+// The files an @ can name, one on each line: what git does not ignore, or what
+// is not hidden.
+std::string mentionedFiles() {
+    constexpr const char* list_command =
+        "{ git -c core.quotepath=off ls-files -co --exclude-standard ||"
+        " find . -name '.?*' -prune -o -type f -print | cut -c3-; } | head -n 100000";
+    const auto result = runProgram({"/bin/sh", "-c", list_command}, {}, {}, 3);
+    return result ? result->output : std::string{};
+}
+
+// The first files that match what follows an @: those with it in their name,
+// then those whose path has its letters in that order.
+std::vector<PickerOption> matchingFiles(const std::string_view files, const std::string_view query) {
+    constexpr std::size_t maximum_matches = 50;
+    const auto same = [](const char left, const char right) { return lowercase(left) == lowercase(right); };
+    std::vector<PickerOption> matches;
+    for (const bool by_name : {true, false}) {
+        for (std::size_t start = 0; start < files.size() && matches.size() < maximum_matches;) {
+            const std::string_view path = files.substr(start, files.find('\n', start) - start);
+            start += path.size() + 1;
+            const std::string_view name = path.substr(path.rfind('/') + 1);
+            bool matched = !std::ranges::search(name, query, same).empty() || query.empty();
+            if (!by_name) {
+                std::size_t found = 0;
+                for (const char letter : path) {
+                    if (found < query.size() && same(letter, query[found])) ++found;
+                }
+                matched = !matched && found == query.size();
+            }
+            if (matched) matches.push_back({.label = std::string(path), .description = {}, .command = {}});
+        }
+    }
+    return matches;
+}
+
 bool isScrollKey(const tb_event& event) {
     return event.key == TB_KEY_PGUP || event.key == TB_KEY_PGDN || event.key == TB_KEY_MOUSE_WHEEL_UP ||
            event.key == TB_KEY_MOUSE_WHEEL_DOWN;
@@ -377,6 +426,10 @@ private:
     void answerQuestion(OpenQuestions& open);
     void handlePickerKey(OpenPicker& picker, const tb_event& event);
     bool handleCommandMenuKey(const tb_event& event);
+    bool handleFileMenuKey(const tb_event& event);
+    void updateFileMenu();
+    [[nodiscard]] bool choosing() const { return picker_ || !file_menu_.options.empty(); }
+    void pasteImage();
     bool handleSessionKey(const tb_event& event);
     void handleComposerKey(const tb_event& event);
     void interruptOrClearInput();
@@ -395,6 +448,10 @@ private:
     // Selected row of the command menu. The menu's entries are not stored:
     // they are recomputed from the input, so they always match the composer.
     std::size_t command_selection_ = 0;
+    // The files that match the @ word at the cursor, and what is searched,
+    // which is only kept while there is one.
+    OpenPicker file_menu_{.title = "Files"};
+    std::optional<std::string> files_;
     // The open slash-command picker. While it is set it takes the keys.
     std::optional<OpenPicker> picker_;
     // The open ask_user_question panel. While it is set it takes the keys.
@@ -611,7 +668,7 @@ StyledLine TerminalUi::footerLine(const bool menu_open) const {
         keys = question_->current().multi_select
                    ? "↑ / ↓ select   space toggle   enter confirm   type for other   esc dismiss"
                    : "↑ / ↓ select   enter choose   type for other   esc dismiss";
-    } else if (picker_) {
+    } else if (choosing()) {
         keys = "↑ / ↓ select   enter choose   esc close";
     } else if (menu_open) {
         keys = "↑ / ↓ select   tab complete   enter run";
@@ -644,6 +701,7 @@ StyledLine TerminalUi::footerLine(const bool menu_open) const {
 std::vector<StyledLine> TerminalUi::overlayLines(const int width) const {
     if (question_) return questionLines(*question_, width);
     if (picker_) return pickerLines(*picker_, width);
+    if (!file_menu_.options.empty()) return pickerLines(file_menu_, width);
     const std::vector<const SlashCommand*> matches = session_.commands().completions(composer_.text());
     if (matches.empty()) return {};
     return commandLines(matches, std::min(command_selection_, matches.size() - 1), width);
@@ -753,7 +811,8 @@ void TerminalUi::submitInput() {
 
 // Runs `line` when it names a slash command, which can fill the composer again.
 bool TerminalUi::runCommand(const std::string_view line) {
-    ui::Composer input = std::exchange(composer_, {});
+    ui::Composer input = composer_;
+    composer_.clear();
     if (!session_.runCommand(line)) {
         composer_ = std::move(input);
         return false;
@@ -865,8 +924,9 @@ void TerminalUi::handleKey(const tb_event& event) {
         handleQuestionKey(*question_, event);
     } else if (modal && picker_) {
         handlePickerKey(*picker_, event);
-    } else if (!handleCommandMenuKey(event) && !handleSessionKey(event)) {
-        handleComposerKey(event);
+    } else if (!handleFileMenuKey(event)) {
+        if (!handleCommandMenuKey(event) && !handleSessionKey(event)) handleComposerKey(event);
+        updateFileMenu();
     }
     // Editing the filter starts the command menu from its first entry.
     if (composer_.text().size() != input_size) command_selection_ = 0;
@@ -965,6 +1025,34 @@ bool TerminalUi::handleCommandMenuKey(const tb_event& event) {
     return true;
 }
 
+// Up and Down select a file, and Enter or Tab puts it in the message.
+bool TerminalUi::handleFileMenuKey(const tb_event& event) {
+    // A paste can have ended the @ word since the menu was opened.
+    if (file_menu_.options.empty() || !composer_.mention()) return false;
+    if (moveSelection(file_menu_.selected, file_menu_.options.size(), event)) return true;
+    const bool chosen = event.key == TB_KEY_ENTER || event.key == TB_KEY_TAB;
+    if (!chosen && event.key != TB_KEY_ESC) return false;
+    if (chosen) composer_.completeMention(file_menu_.options[file_menu_.selected].label);
+    file_menu_.options.clear();
+    return true;
+}
+
+void TerminalUi::updateFileMenu() {
+    file_menu_.options.clear();
+    file_menu_.selected = 0;
+    const auto query = composer_.mention();
+    if (!query) {
+        files_.reset();
+        return;
+    }
+    if (!files_) files_ = mentionedFiles();
+    file_menu_.options = matchingFiles(*files_, *query);
+}
+
+void TerminalUi::pasteImage() {
+    if (!composer_.attachImage(clipboardImage())) status_ = "No image on the clipboard";
+}
+
 // Session shortcuts, sending and scrolling run before ordinary composer edits.
 bool TerminalUi::handleSessionKey(const tb_event& event) {
     // Page keys scroll by a screen, the mouse wheel by three rows.
@@ -990,6 +1078,7 @@ bool TerminalUi::handleSessionKey(const tb_event& event) {
             refreshAgentStatus();
             return true;
         case TB_KEY_CTRL_L: tb_invalidate(); return true;
+        case TB_KEY_CTRL_V: pasteImage(); return true;
         case TB_KEY_CTRL_T:
             tool_output_expanded_ = !tool_output_expanded_;
             scroll_ = 0;
@@ -1030,7 +1119,7 @@ void TerminalUi::interruptOrClearInput() {
 // nothing the user typed is lost.
 void TerminalUi::recallMessage(const bool older) {
     const auto& entries = transcript_.entries();
-    const std::string_view text = composer_.text();
+    const std::string text = composer_.message();
     std::size_t index = text.empty() ? entries.size() : recalled_;
     if (!text.empty() && (index >= entries.size() || entries[index].text != text)) return;
     // Going below zero wraps around, which ends the search too.

@@ -69,6 +69,11 @@ saved history, exact replay after resume, which conversation `--continue`
 picks, a turn whose process is killed, compaction checkpoints, compaction by the
 server during a turn, in the background and with a summary as fallback, and the
 invariant that compaction never removes the durable transcript.
+Image scenarios attach files with `--image`, through `serve`, and in the
+terminal UI by dropping, finding and pasting them, and have the model read
+them. The mock server checks the bytes it gets, and refuses the images once.
+Stand-ins on `PATH` take the place of the programs that read the clipboard and
+shrink an image.
 Workspace snapshot scenarios drive `/rewind` and `/fork` through the real UI
 in a scratch git repository: a rewind that restores a file the edit tool
 changed, and a chat-only fork into a new conversation file. Every other case

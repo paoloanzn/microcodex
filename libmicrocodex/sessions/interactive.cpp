@@ -43,7 +43,7 @@ constexpr std::size_t maximum_history_bytes = std::size_t{512} * 1024;
 // The start of a message, as shown in a picker.
 std::string pickerLine(const std::string_view message) {
     constexpr std::size_t maximum_bytes = 100;
-    std::string line(message.substr(0, message.find('\n')));
+    std::string line = shortenImageTags(std::string(message.substr(0, message.find('\n'))));
     if (line.size() > maximum_bytes) line.resize(previousUtf8(line, maximum_bytes));
     return line;
 }

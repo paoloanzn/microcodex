@@ -95,6 +95,10 @@ std::expected<CodexApiResponse, std::string> CodexApi::requestWithToolExecution(
             retried_context_limit = true;
             continue;
         }
+        if (!response && removeRefusedImages(response.error(), context_.items, turn_start)) {
+            emitEvent(CodexEventType::Notice, turn_id, "The server refused an image: " + response.error());
+            continue;
+        }
         if (!response) return std::unexpected(response.error());
 
         complete_response.text += response->text;

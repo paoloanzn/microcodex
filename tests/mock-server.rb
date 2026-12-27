@@ -259,6 +259,48 @@ def compaction_step_response(scenario, payload)
   [200, "OK", "text/event-stream", body, "x-codex-turn-state: sticky\r\n"]
 end
 
+# The content of an item, with the bytes of each image in place of its part, and
+# without the directory of its file, which differs in each run.
+def content_with_images(content)
+  content.map do |part|
+    if part["type"] == "input_text"
+      next part.fetch("text").gsub(%r{path="/[^"]*/}, 'path="').sub(/microcodex-image\.\w+/, "clipboard")
+    end
+
+    assert(part["type"] == "input_image" && part["detail"] == "high", "wrong image part: #{part.keys}")
+    type, data = part.fetch("image_url").match(%r{\Adata:image/(\w+);base64,(.+)\z}m)&.captures
+    [type.to_sym, data.unpack1("m0")]
+  end
+end
+
+def last_user_content(payload)
+  content_with_images(payload.fetch("input").select { |item| item["role"] == "user" }.last.fetch("content"))
+end
+
+IMAGE_REFUSAL = "The image data you provided does not represent a valid image"
+
+# The model reads a small and a large image. The server refuses them, so they
+# are sent again as text, also when the conversation is continued.
+def validate_image_read!(request_number, payload)
+  return if request_number.zero?
+
+  outputs = payload.fetch("input").select { |item| item["type"] == "function_call_output" }
+                   .map { |item| content_with_images(item.fetch("output")) }
+  images = [[:gif, "GIF89a small"], [:jpeg, "\xFF\xD8\xFFshrunk".b]]
+  images = ["[The server refused this image]"] * 2 if request_number > 1
+  assert(outputs == [["The image at small.gif", images[0]], ["The image at large.png", images[1]]],
+         "request #{request_number} had the outputs #{outputs}")
+end
+
+def image_reads_response
+  calls = %w[small.gif large.png].map do |path|
+    {type: "response.output_item.done",
+     item: {type: "function_call", call_id: "call_#{path}", name: "read",
+            arguments: JSON.generate(path: path, offset: 0, limit: 4096)}}
+  end
+  sse(*calls, completed)
+end
+
 def last_user_text(payload)
   payload.fetch("input").select { |item| item["type"] == "message" && item["role"] == "user" }
          .last&.dig("content", 0, "text")
@@ -473,6 +515,20 @@ def validate_scenario!(scenario, request_number, payload)
     expected = "before\n#{"x" * 1001}\nafter"
     assert(input_text(payload) == expected,
            "multiline paste was submitted early or changed before sending")
+  when "image-prompt"
+    assert(last_user_content(payload) ==
+             ['<image name=[Image #1] path="one.gif">', [:gif, "GIF89a one"],
+              '</image> <image name=[Image #2] path="two.webp">', [:webp, "RIFF1234WEBP two"], "</image> Compare these"],
+           "the images were sent as #{last_user_content(payload)}")
+  when "image-read" then validate_image_read!(request_number, payload)
+  when "image-continue" then validate_image_read!(2, payload)
+  when "image-paste"
+    assert(last_user_content(payload) ==
+             ['<image name=[Image #1] path="a dropped.gif">', [:gif, "GIF89a dropped"],
+              '</image>, <image name=[Image #3] path="found.gif">', [:gif, "GIF89a found"],
+              '</image> "docs/with space.txt"  <image name=[Image #4] path="clipboard">',
+              [:png, "\x89PNG\r\n\x1A\nclipboard".b], "</image>"],
+           "the images were sent as #{last_user_content(payload)}")
   when "invisible-paste"
     validate_coding_tools!(payload)
     expected = "before\u200bafter"
@@ -1007,6 +1063,13 @@ def response_for(scenario, request_number)
     body = request_number.zero? ? sub_agent_call_response(task: "Run a long command") : long_command_call_response
     [200, "OK", "text/event-stream", body]
   when "text" then [200, "OK", "text/event-stream", text_response]
+  when "image-prompt", "image-paste" then [200, "OK", "text/event-stream", message_response("Images received")]
+  when "image-continue" then [200, "OK", "text/event-stream", message_response("Still not readable")]
+  when "image-read"
+    return [400, "Bad Request", "application/json", JSON.generate(error: {message: IMAGE_REFUSAL})] if request_number == 1
+
+    body = request_number.zero? ? image_reads_response : message_response("Not readable")
+    [200, "OK", "text/event-stream", body]
   when "ipv6-host" then [200, "OK", "text/event-stream", message_response("Hello over IPv6")]
   when "hostname-v4", "hostname-v6" then [200, "OK", "text/event-stream", message_response("Hello by name")]
   when "effort" then [200, "OK", "text/event-stream", text_response]
@@ -1259,7 +1322,7 @@ abort "usage: mock-server.rb SCENARIO PORT_FILE REQUEST_DIR" unless ARGV.length 
 scenario, port_file, request_directory = ARGV
 expected_requests = if COMPACTION_STEPS.key?(scenario)
                       COMPACTION_STEPS.fetch(scenario).length
-                    elsif %w[context-error-retry compaction-resume hooks steer background-serve rate-limit crash].include?(scenario)
+                    elsif %w[context-error-retry compaction-resume hooks steer background-serve rate-limit crash image-read].include?(scenario)
                       3
                     elsif %w[remote-503 tool-write-retry keybindings].include?(scenario)
                       4

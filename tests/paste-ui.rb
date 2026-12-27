@@ -3,16 +3,27 @@
 
 # Drives a bracketed multiline paste through the real terminal UI. The mock
 # server separately verifies that submission receives the full original text.
+# With "images" it instead attaches images in every way the composer has.
 
 require "io/console"
 require "pty"
 require "timeout"
 
-abort "usage: paste-ui.rb APP" unless ARGV.length == 1
+abort "usage: paste-ui.rb APP [images]" unless [1, 2].include?(ARGV.length)
 
 ENV["TERM"] = "xterm-256color" if ENV["TERM"].to_s.empty?
 paste = "before\n#{"x" * 1001}\nafter"
 placeholder = "[Pasted Content #{paste.length} chars]"
+# What is typed, and what the screen must show then. The terminal can draw a
+# space as a move of the cursor, so these have none.
+steps = if ARGV[1] == "images"
+          dropped = "\x1b[200~#{Dir.pwd}/a\\ dropped.gif \x1b[201~"
+          [[dropped, "#1]"], [", ", nil], [dropped, "#2]"], ["\x7f", nil],
+           ["@DCF", "docs/found.gif"], ["\t", "#3]"],
+           ["@space", "space.txt"], ["\r", "space.txt\""], [" \x16", "#4]"]]
+        else
+          [["\x1b[200~#{paste}\x1b[201~", placeholder]]
+        end
 output = +""
 mutex = Mutex.new
 
@@ -30,10 +41,13 @@ PTY.spawn(ARGV.fetch(0)) do |reader, writer, pid|
   Timeout.timeout(5) do
     sleep 0.02 until mutex.synchronize { output.include?("\x1b[?2004h") }
   end
-  writer.write("\x1b[200~#{paste}\x1b[201~")
-  writer.flush
-  Timeout.timeout(5) do
-    sleep 0.02 until mutex.synchronize { output.include?(placeholder) }
+  steps.each do |keys, shown|
+    mutex.synchronize { output.clear }
+    writer.write(keys)
+    writer.flush
+    Timeout.timeout(5) do
+      sleep 0.02 until mutex.synchronize { shown.nil? || output.include?(shown) }
+    end
   end
 
   writer.write("\r")

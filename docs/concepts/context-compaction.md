@@ -63,7 +63,8 @@ size is the larger of two numbers:
 - an estimate of the current items, plus the
   [AGENTS.md](turn-lifecycle.md#agentsmd-files) message: their
   total bytes divided by 3, rounded up (`estimateContextTokens()`). Code and JSON use more tokens per byte than
-  prose, so this is deliberately cautious, and it needs no tokenizer.
+  prose, so this is deliberately cautious, and it needs no tokenizer. An image
+  counts as 3,000 tokens instead of its data (`contextBytes()`).
 
 The estimate matters because the reported count is one request old. A large
 tool output appended since then is only seen by the estimate.

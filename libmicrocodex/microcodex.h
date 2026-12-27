@@ -175,6 +175,12 @@ MICROCODEX_API void microcodex_agent_free(microcodex_agent* agent);
  * its tool calls. Returns the answer. One thread at a time can send. */
 MICROCODEX_API char* microcodex_agent_send(microcodex_agent* agent, const char* message, char** error);
 
+/* The text that attaches a PNG, JPEG, GIF or WebP file, to put anywhere in a
+ * message for microcodex_agent_send() or microcodex_agent_steer(). `number` is
+ * what the message can call it: 1 is "[Image #1]". The file is read when the
+ * message is. */
+MICROCODEX_API char* microcodex_image(const char* path, unsigned number, char** error);
+
 /* These two are for other threads, while microcodex_agent_send() runs. */
 
 /* Gives the model another message after its current tool calls. Returns false

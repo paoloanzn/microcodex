@@ -383,7 +383,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
     context_before_turn_.reset();
     context_.turn_state.clear();
     ++context_.turn_number;
-    context_.items.push_back(userMessageItem(message));
+    context_.items.push_back(promptItem(message));
     const auto roll_back = [&](std::string error) {
         restoreContext(turn_start);
         if (conversation_file_) conversation_file_->dropRunningTurn();
@@ -467,7 +467,7 @@ void CodexApi::readSteer(const HookTurn& turn) {
     if (message.empty()) return;
     const std::string reason = hooks_.run(turn, {.name = HookKind::UserPromptSubmit, .text = message});
     if (reason.empty()) {
-        context_.items.push_back(userMessageItem(message));
+        context_.items.push_back(promptItem(message));
     } else {
         emitEvent(CodexEventType::HookMessage, turn.turn, reason);
     }
