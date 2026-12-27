@@ -222,7 +222,8 @@ on disk are not undone.
 
 ## Events
 
-A front end sees a turn as a sequence of `CodexEvent` values (`progress_events.h`).
+A turn is a sequence of `CodexEvent` values (`progress_events.h`). A front end
+gets each as the `microcodex_event` of the same name.
 A successful turn with one tool call emits:
 
 ```text

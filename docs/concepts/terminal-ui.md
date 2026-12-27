@@ -2,7 +2,7 @@
 
 `microcodex` with no prompt starts an interactive session, implemented in
 `session_screen.cpp` by `runInteractive()`. What the session does, as opposed to how it
-looks, is in `interactive.cpp`, which
+looks, is in the library, and
 [`serve` uses too](architecture.md#one-session-several-front-ends). This page explains the state-and-events model
 the UI is built on, how the UI talks to the agent, how its main loop works,
 how a transcript becomes terminal rows, and how slash commands run. The keys
@@ -18,23 +18,23 @@ pattern known as a state reducer (or event/reducer architecture).
 - **State**: one class, `TerminalUi` in `session_screen.cpp`, holds everything the screen
   shows: the transcript, the composer text and cursor, the status line, the
   scroll offset, and a `dirty_` flag that says the screen is out of date.
-- **Events**: there are two sources. The agent produces `CodexEvent`s (text
+- **Events**: there are two sources. The session produces `microcodex_event`s (text
   arrived, a tool started, the turn ended). The terminal produces `tb_event`s
   (a key, a mouse wheel step or drag, a resize).
 - **Reducers**: each kind of event has one member function that takes a single
-  event and updates the state. `show(const CodexEvent&)` handles agent
-  events. `handleEvent(const tb_event&)` handles terminal events.
+  event and updates the state. `handleSessionEvent()` handles agent
+  events, most of them with `show()`. `handleEvent(const tb_event&)` handles terminal events.
 - **View**: `render()` draws the whole screen from the state. It
   never looks at events.
 
 ```mermaid
 flowchart LR
-    agent["agent events<br/>CodexEvent"] --> apply["show()"]
+    agent["agent events<br/>microcodex_event"] --> apply["show()"]
     terminal["terminal events<br/>tb_event"] --> handle["handleEvent()"]
     apply --> state[("TerminalUi")]
     handle --> state
     state --> render["render()"] --> screen["terminal screen"]
-    handle -. "commands: start a turn,<br/>interrupt, reset" .-> api["Session"]
+    handle -. "commands: start a turn,<br/>interrupt, reset" .-> api["microcodex_session"]
 ```
 
 Streaming text shows how little each piece has to know. When a `TextDelta`
@@ -174,7 +174,7 @@ width:
 |---|---|
 | Assistant text | `renderMarkdown()` (`markdown.cpp`), which walks md4c's parser callbacks. |
 | `bash` commands | `highlightShell()` (`shell_highlight.cpp`), a lexer that colors command names, keywords, options, strings, variables, operators and comments. |
-| `edit` results | `appendEditLines()` in `transcript.cpp`, which draws the hunks of the `EditResult` with line numbers and colored backgrounds. |
+| `edit` results | `appendEditLines()` in `transcript.cpp`, which draws the hunks of the `microcodex_edit` with line numbers and colored backgrounds. |
 | Everything else, and the composer | `wrapStyledText()`, which also says where the cursor lands. |
 
 `transcriptLines()` concatenates the lines of every entry. `render()` then
@@ -222,8 +222,9 @@ of it removes the whole paste. `Composer::message()` replaces each label with it
 
 ### Dictation
 
-Ctrl-G creates `TerminalUi::dictation_`, a `Dictation` (`dictation.cpp`), and
-the main loop asks it for its transcript on each pass. To keep the executable
+Ctrl-G starts `TerminalUi::dictation_`, a `microcodex_dictation`, and the main
+loop asks it for its transcript on each pass. In the library that is a
+`Dictation` (`dictation/recording.cpp`). To keep the executable
 and its memory small, no audio library is linked: a shell command runs the
 system's recorder, as `copyToClipboard()` does for the clipboard. It writes to
 an unnamed temporary file, and stops when it reads a line. A worker thread then
@@ -274,8 +275,8 @@ The code is split in three:
 - `interactive.cpp` has what the commands do to a session. `session_screen.cpp`
   shows the menu and the picker, and `serve.cpp` prints them as JSON.
 
-`main.cpp` builds the registry with `makeBuiltinSlashCommands()` and passes it
-to the front end.
+`microcodex_session_new()` builds the registry with `makeBuiltinSlashCommands()`,
+and `microcodex_session_commands()` lists it for a menu.
 
 ### A command
 
@@ -341,7 +342,7 @@ flowchart LR
     run -->|"agent(), openPicker(), rewind(), …"| session["Session"]
     run --> result
     result -->|"notice or error"| state[("TerminalUi")]
-    session -->|"SessionView"| state
+    session -->|"events"| state
 ```
 
 `SlashCommandRegistry::dispatch()` reads the name up to the first whitespace.
@@ -363,8 +364,7 @@ changes.
 
 The menu adds a single member to `TerminalUi`: `command_selection_`. The matching
 commands are not stored. `render()` and the key handler both call
-`SlashCommandRegistry::completions(composer_.text())`, so they always agree with
-the composer. The selection returns to the first entry whenever a key changes
+`matchingCommands()`, so they always agree with the composer. The selection returns to the first entry whenever a key changes
 the input.
 
 The open picker is `TerminalUi::picker_`. While it is set, it takes every key

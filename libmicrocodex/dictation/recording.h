@@ -7,10 +7,12 @@
 #include <chrono>
 #include <cstdio>
 #include <expected>
-#include <optional>
 #include <stop_token>
 #include <string>
 #include <thread>
+#include <utility>
+
+#include "libmicrocodex/login/saved_credentials.h"
 
 namespace microcodex {
 
@@ -18,8 +20,9 @@ namespace microcodex {
 // backend. Destroying it discards both. All calls come from one thread.
 class Dictation {
 public:
-    // Starts recording. `responses_endpoint` is CodexApiConfig::endpoint.
-    explicit Dictation(std::string responses_endpoint);
+    // Starts recording. `responses_endpoint` is CodexApiConfig::endpoint. Without
+    // an access token it uses the saved login.
+    Dictation(std::string responses_endpoint, OAuthCredentials credentials);
     ~Dictation();
     Dictation(const Dictation&) = delete;
     Dictation& operator=(const Dictation&) = delete;
@@ -29,14 +32,17 @@ public:
     [[nodiscard]] bool recording() const { return !worker_.joinable(); }
     // Ends the recording and starts transcribing it.
     void finish();
-    // The transcript or an error, once. Also finishes a recording that is too
-    // long or whose recorder ended, so the main loop calls this over and over.
-    std::optional<std::expected<std::string, std::string>> update();
+    // Whether there is a result. Also finishes a recording that is too long or
+    // whose recorder ended, so the main loop calls this over and over.
+    bool done();
+    // The transcript or an error, once done.
+    std::expected<std::string, std::string> result() { return std::move(result_); }
 
 private:
     std::expected<std::string, std::string> transcribe(const std::stop_token& stop);
 
     std::string endpoint_;
+    OAuthCredentials credentials_;
     std::chrono::steady_clock::time_point started_at_ = std::chrono::steady_clock::now();
     // An unnamed file, so no recording is left behind.
     std::FILE* audio_;

@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "app/terminal/styled_text.h"
-#include "libmicrocodex/tools/edit.h"
+#include "libmicrocodex/microcodex.h"
 
 namespace microcodex {
 
@@ -32,6 +32,20 @@ struct MarkdownRenderCache {
     int width = -1;
 };
 
+// A copy of a microcodex_edit, with a number for each line.
+struct ShownLine {
+    std::size_t number;
+    // Starts with '-', '+' or ' '.
+    std::string text;
+};
+
+struct ShownEdit {
+    explicit ShownEdit(const microcodex_edit& edit);
+
+    std::string path;
+    std::vector<std::vector<ShownLine>> hunks;
+};
+
 struct UiEntry {
     EntryKind kind;
     std::string turn_id;
@@ -43,7 +57,7 @@ struct UiEntry {
     MarkdownRenderCache markdown_cache;
     bool finished = true;
     bool succeeded = true;
-    std::shared_ptr<const EditResult> edit;
+    std::shared_ptr<const ShownEdit> edit;
 };
 
 // The entries on screen and above it, oldest first. Every change to an
@@ -60,7 +74,7 @@ public:
     // Adds streamed text to the turn's unfinished answer, or starts one.
     void appendAnswer(const std::string& turn_id, std::string_view text);
     UiEntry* findTool(std::string_view call_id);
-    void finishTool(UiEntry& entry, std::string output, std::shared_ptr<const EditResult> edit, bool succeeded);
+    void finishTool(UiEntry& entry, std::string output, std::shared_ptr<const ShownEdit> edit, bool succeeded);
     void finishAnswers(std::string_view turn_id);
 
     // Drops the oldest entries above the limit. Returns whether it did, which

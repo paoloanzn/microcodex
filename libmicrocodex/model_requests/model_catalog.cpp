@@ -144,7 +144,7 @@ std::expected<std::vector<ModelContextLimits>, std::string> parseModelContextLim
 }
 
 std::expected<std::vector<ModelContextLimits>, std::string> fetchModelContextLimits(
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): distinct values named at the one call site in main.cpp.
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): distinct values named at the one call site.
     const std::string_view responses_endpoint, const std::string_view access_token, const std::string_view account_id) {
     TRY(endpoint, modelsEndpoint(responses_endpoint));
 

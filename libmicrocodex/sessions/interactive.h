@@ -21,7 +21,7 @@
 
 namespace microcodex {
 
-// Shows a session to its user: the terminal UI, or the JSON lines of `serve`.
+// Shows a session to its user. The C API passes it on to the front ends.
 class SessionView {
 public:
     SessionView() = default;
@@ -83,8 +83,6 @@ public:
     [[nodiscard]] Work work() const { return work_; }
     // The user quit.
     [[nodiscard]] bool ended() const { return quit_; }
-
-    [[nodiscard]] const SlashCommandRegistry& commands() const { return commands_; }
 
     struct Status {
         std::string model;

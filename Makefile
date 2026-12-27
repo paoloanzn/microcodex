@@ -109,20 +109,20 @@ STRIP ?= strip
 SELDOM_RUN_SOURCES := $(addprefix libmicrocodex/,login/oauth_sign_in.cpp \
 	$(addprefix tools/,ask_user_question.cpp edit.cpp glob.cpp read.cpp sub_agent.cpp write.cpp))
 UI_SOURCES  := app/serve.cpp \
-	$(addprefix libmicrocodex/sessions/,interactive.cpp builtin_commands.cpp slash_commands.cpp) \
-	$(addprefix app/terminal/,composer.cpp shell_highlight.cpp styled_text.cpp termbox.cpp session_screen.cpp transcript.cpp choice_lists.cpp dictation.cpp markdown.cpp)
+	$(addprefix libmicrocodex/,sessions/interactive.cpp sessions/builtin_commands.cpp sessions/slash_commands.cpp dictation/recording.cpp) \
+	$(addprefix app/terminal/,composer.cpp shell_highlight.cpp styled_text.cpp termbox.cpp session_screen.cpp transcript.cpp choice_lists.cpp markdown.cpp)
 # libmicrocodex/ is everything but the front ends, which are in app/. The
 # library never includes a file of the app.
 CPP_SOURCES := $(filter-out $(SELDOM_RUN_SOURCES) $(UI_SOURCES),$(wildcard app/*.cpp app/*/*.cpp libmicrocodex/*.cpp libmicrocodex/*/*.cpp)) \
 	$(SELDOM_RUN_SOURCES) $(UI_SOURCES)
-# The app uses the C++ headers, so the C API is only part of `make lib`.
-C_API_SOURCE := libmicrocodex/c_api.cpp
-APP_SOURCES  := $(filter-out $(C_API_SOURCE),$(CPP_SOURCES))
+# The app can use the library only through its API, like any other program. The
+# other headers here are small tools for text, files and errors.
+APP_MAY_INCLUDE := microcodex error_return files_and_output join_and_trim json size_optimization text_encoding
 HEADERS     := $(wildcard app/*.h app/*/*.h libmicrocodex/*.h libmicrocodex/*/*.h)
 BEARSSL_SOURCES := $(wildcard vendor/bearssl/src/*.c vendor/bearssl/src/*/*.c)
 C_SOURCES   := vendor/md4c/src/md4c.c $(BEARSSL_SOURCES)
 
-CPP_OBJECTS := $(patsubst %.cpp,$(BUILD_DIR)/%.cpp.o,$(APP_SOURCES))
+CPP_OBJECTS := $(patsubst %.cpp,$(BUILD_DIR)/%.cpp.o,$(CPP_SOURCES))
 C_OBJECTS   := $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(C_SOURCES))
 # BearSSL seeds its random generator with getentropy(), which strict C17 hides.
 # No exception passes through it, so it needs no unwind tables, which take 6 KiB.
@@ -262,7 +262,12 @@ $(COMPILE_DB): FORCE
 
 # Lints every source with .clang-tidy, warnings as errors. Headers are checked
 # through the sources that include them.
-lint: $(LINT_STAMPS)
+lint: $(LINT_STAMPS) check-app-includes
+
+check-app-includes:
+	@! grep -rn '#include "libmicrocodex/' app | \
+		grep -v $(foreach header,$(APP_MAY_INCLUDE),-e '"libmicrocodex/$(header)\.h"') || \
+		{ echo 'The app must use the library through libmicrocodex/microcodex.h.'; exit 1; }
 
 build/lint/%.cpp.tidy: %.cpp $(HEADERS) .clang-tidy $(COMPILE_DB)
 	@mkdir -p $(dir $@)
@@ -322,4 +327,4 @@ FORCE:
 
 -include $(DEPENDENCIES) $(LIB_OBJECTS:.o=.d)
 
-.PHONY: all lib static clean test test-static footprint lint format format-check FORCE
+.PHONY: all lib static clean test test-static footprint lint check-app-includes format format-check FORCE
