@@ -8,10 +8,10 @@
 #include <string>
 #include <string_view>
 
-#include "libmicrocodex/concat.h"
-#include "libmicrocodex/io.h"
-#include "libmicrocodex/size-policy.h"
-#include "libmicrocodex/tools/builtin-tool.h"
+#include "libmicrocodex/files_and_output.h"
+#include "libmicrocodex/join_and_trim.h"
+#include "libmicrocodex/size_optimization.h"
+#include "libmicrocodex/tools/argument_schema.h"
 
 MICROCODEX_SIZE_BEGIN
 

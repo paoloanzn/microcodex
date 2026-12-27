@@ -13,16 +13,16 @@
 #include <utility>
 #include <vector>
 
-#include "libmicrocodex/concat.h"
-#include "libmicrocodex/io.h"
+#include "libmicrocodex/files_and_output.h"
+#include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
-#include "libmicrocodex/sessions/session.h"
-#include "libmicrocodex/sessions/slash-command.h"
-#include "libmicrocodex/size-policy.h"
-#include "libmicrocodex/tools/ask-user-question.h"
+#include "libmicrocodex/sessions/interactive.h"
+#include "libmicrocodex/sessions/slash_commands.h"
+#include "libmicrocodex/size_optimization.h"
+#include "libmicrocodex/tools/ask_user_question.h"
 #include "libmicrocodex/tools/edit.h"
-#include "libmicrocodex/turns/api.h"
-#include "libmicrocodex/turns/event-emitter.h"
+#include "libmicrocodex/turns/codex_api.h"
+#include "libmicrocodex/turns/progress_events.h"
 
 MICROCODEX_SIZE_BEGIN
 

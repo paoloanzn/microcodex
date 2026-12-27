@@ -104,14 +104,14 @@ STRIP ?= strip
 # a one-shot prompt or a sub-agent, which runs none of it, does not load it
 # along with code it needs.
 UI_SOURCES  := app/serve.cpp \
-	$(addprefix libmicrocodex/sessions/,session.cpp builtin-commands.cpp slash-command.cpp) \
-	$(addprefix app/terminal/,composer.cpp shell-highlight.cpp styled-text.cpp termbox.cpp ui.cpp dictation.cpp markdown.cpp)
+	$(addprefix libmicrocodex/sessions/,interactive.cpp builtin_commands.cpp slash_commands.cpp) \
+	$(addprefix app/terminal/,composer.cpp shell_highlight.cpp styled_text.cpp termbox.cpp session_screen.cpp dictation.cpp markdown.cpp)
 # libmicrocodex/ is everything but the front ends, which are in app/. The
 # library never includes a file of the app.
 CPP_SOURCES := $(filter-out $(UI_SOURCES),$(wildcard app/*.cpp app/*/*.cpp libmicrocodex/*.cpp libmicrocodex/*/*.cpp)) \
 	$(UI_SOURCES)
 # The app uses the C++ headers, so the C API is only part of `make lib`.
-C_API_SOURCE := libmicrocodex/c-api.cpp
+C_API_SOURCE := libmicrocodex/c_api.cpp
 APP_SOURCES  := $(filter-out $(C_API_SOURCE),$(CPP_SOURCES))
 HEADERS     := $(wildcard app/*.h app/*/*.h libmicrocodex/*.h libmicrocodex/*/*.h)
 BEARSSL_SOURCES := $(wildcard vendor/bearssl/src/*.c vendor/bearssl/src/*/*.c)
@@ -129,7 +129,7 @@ $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(BEARSSL_SOURCES)) $(patsubst %.c,build/lib/%
 # and runtime libraries. Drop only the probe input and output arguments.
 # --icf=safe keeps one copy of functions that compile to the same code. Its
 # warning that it leaves the startup object alone is expected.
-HOOK_OBJECT := $(BUILD_DIR)/libmicrocodex/hooks/command-hooks.cpp.o
+HOOK_OBJECT := $(BUILD_DIR)/libmicrocodex/hooks/execution.cpp.o
 ifeq ($(STATIC),1)
 $(HOOK_OBJECT): CXXFLAGS += -Oz
 ZIG_LINK_DRIVER := $(CXX) $(LDFLAGS)
@@ -221,9 +221,9 @@ $(TARGET): $(UNSTRIPPED_TARGET)
 
 # Use termbox's own Unicode data for both builds. Only the initializer
 # rows are needed; app/terminal/termbox.cpp validates and packs them at compile time.
-$(BUILD_DIR)/app/terminal/termbox.cpp.o build/lint/app/terminal/termbox.cpp.tidy: build/termbox-widths.h
+$(BUILD_DIR)/app/terminal/termbox.cpp.o build/lint/app/terminal/termbox.cpp.tidy: build/termbox_widths.h
 
-build/termbox-widths.h: vendor/termbox2/termbox2.h
+build/termbox_widths.h: vendor/termbox2/termbox2.h
 	@mkdir -p $(@D)
 	@{ while read -r line && [ "$$line" != '} wcwidth_table[] = {' ]; do :; done; \
 	   while read -r line && [ "$$line" != '};' ]; do printf '%s\n' "$$line"; done; \

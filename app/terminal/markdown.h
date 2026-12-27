@@ -6,7 +6,7 @@
 #include <string_view>
 #include <vector>
 
-#include "app/terminal/styled-text.h"
+#include "app/terminal/styled_text.h"
 
 namespace microcodex::ui {
 

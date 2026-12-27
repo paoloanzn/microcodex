@@ -5,6 +5,8 @@
 // exactly one translation unit, and the header must precede system headers so
 // its POSIX feature-test macros take effect.
 #define TB_OPT_LIBC_WCHAR
+#include "app/terminal/termbox.h"
+
 #include <termbox2.h>
 
 #include <sys/select.h>
@@ -16,8 +18,6 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
-
-#include "app/terminal/terminal.h"
 
 namespace termbox {
 namespace {
@@ -32,7 +32,7 @@ constexpr int page_count = unicode_limit / page_size;
 
 consteval auto packWidths() {
     constexpr auto ranges = std::to_array<WidthRange>({
-#include "build/termbox-widths.h"
+#include "build/termbox_widths.h"
     });
     // Each page boundary splits at most one range.
     constexpr std::size_t capacity = ranges.size() + page_count - 1;

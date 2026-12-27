@@ -14,10 +14,10 @@
 #include <utility>
 #include <vector>
 
-#include "app/terminal/styled-text.h"
-#include "app/terminal/terminal.h"
-#include "libmicrocodex/concat.h"
-#include "libmicrocodex/size-policy.h"
+#include "app/terminal/styled_text.h"
+#include "app/terminal/termbox.h"
+#include "libmicrocodex/join_and_trim.h"
+#include "libmicrocodex/size_optimization.h"
 
 MICROCODEX_SIZE_BEGIN
 

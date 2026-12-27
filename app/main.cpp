@@ -32,19 +32,19 @@
 #endif
 
 #include "app/serve.h"
-#include "app/terminal/ui.h"
-#include "libmicrocodex/concat.h"
-#include "libmicrocodex/conversations/jsonl-file.h"
-#include "libmicrocodex/io.h"
+#include "app/terminal/session_screen.h"
+#include "libmicrocodex/conversations/history_items.h"
+#include "libmicrocodex/conversations/jsonl_log.h"
+#include "libmicrocodex/files_and_output.h"
+#include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
-#include "libmicrocodex/login/oauth.h"
-#include "libmicrocodex/sessions/slash-command.h"
-#include "libmicrocodex/size-policy.h"
-#include "libmicrocodex/tools/coding-tools.h"
-#include "libmicrocodex/tools/sub-agent.h"
-#include "libmicrocodex/turns/api.h"
-#include "libmicrocodex/turns/event-emitter.h"
-#include "libmicrocodex/turns/response-item.h"
+#include "libmicrocodex/login/oauth_sign_in.h"
+#include "libmicrocodex/sessions/slash_commands.h"
+#include "libmicrocodex/size_optimization.h"
+#include "libmicrocodex/tools/registration.h"
+#include "libmicrocodex/tools/sub_agent.h"
+#include "libmicrocodex/turns/codex_api.h"
+#include "libmicrocodex/turns/progress_events.h"
 
 MICROCODEX_SIZE_BEGIN
 

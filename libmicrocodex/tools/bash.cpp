@@ -32,13 +32,13 @@
 #include <utility>
 #include <vector>
 
-#include "libmicrocodex/concat.h"
-#include "libmicrocodex/io.h"
+#include "libmicrocodex/command_execution/denied_commands.h"
+#include "libmicrocodex/files_and_output.h"
+#include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
-#include "libmicrocodex/size-policy.h"
-#include "libmicrocodex/tools/bash-safety.h"
-#include "libmicrocodex/tools/builtin-tool.h"
-#include "libmicrocodex/tools/coding-tools.h"
+#include "libmicrocodex/size_optimization.h"
+#include "libmicrocodex/tools/argument_schema.h"
+#include "libmicrocodex/tools/registration.h"
 
 MICROCODEX_SIZE_BEGIN
 
