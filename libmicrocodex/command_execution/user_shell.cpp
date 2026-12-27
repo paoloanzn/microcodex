@@ -14,12 +14,10 @@
 #include <algorithm>
 #include <chrono>
 #include <expected>
-#include <filesystem>
 #include <mutex>
 #include <stop_token>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -49,8 +47,8 @@ std::string shellSingleQuote(const std::string_view value) {
     return quoted;
 }
 
-std::string shellRcPrefix(const std::filesystem::path& shell) {
-    const std::string name = shell.filename().string();
+std::string shellRcPrefix(const std::string_view shell) {
+    const std::string_view name = shell.substr(shell.rfind('/') + 1);
     if (name == "zsh") {
         return R"(if [[ -n "$ZDOTDIR" ]]; then __microcodex_rc="$ZDOTDIR/.zshrc"; else __microcodex_rc="$HOME/.zshrc"; fi; [[ -r "$__microcodex_rc" ]] && . "$__microcodex_rc"; unset __microcodex_rc; )";
     }
@@ -63,18 +61,23 @@ std::string shellRcPrefix(const std::filesystem::path& shell) {
 // Creates an empty private file in the user's temporary directory and sets
 // `path` to it.
 io::File temporaryFile(const std::string_view name, std::string& path) {
-    std::error_code error;
-    path = concat({std::filesystem::temp_directory_path(error).native(), "/microcodex-", name, ".XXXXXX"});
-    return error ? io::File() : io::File::adopt(mkostemp(path.data(), O_CLOEXEC));
+    std::string_view directory = "/tmp";
+    for (const char* variable : {"TMPDIR", "TMP", "TEMP", "TEMPDIR"}) {
+        const std::string_view value = io::environmentValue(variable);
+        if (value.empty()) continue;
+        directory = value;
+        break;
+    }
+    path = concat({directory, "/microcodex-", name, ".XXXXXX"});
+    return io::File::adopt(mkostemp(path.data(), O_CLOEXEC));
 }
 
 class UserShellContext {
 public:
     explicit UserShellContext(const std::stop_token stop_token) {
         const std::string_view configured = io::environmentValue("SHELL");
-        std::error_code error;
         shell_ = configured.empty() ? "/bin/sh" : configured;
-        if (!std::filesystem::is_regular_file(shell_, error)) shell_ = "/bin/sh";
+        if (!io::isRegularFile(shell_)) shell_ = "/bin/sh";
 
         std::string path;
         if (!temporaryFile("shell-snapshot", path)) return;
@@ -83,9 +86,9 @@ public:
         // still sources its interactive rc file.
         const std::string script =
             concat({shellRcPrefix(shell_), "unset PWD OLDPWD; export -p > '", shellSingleQuote(path), "'"});
-        const auto captured = runProcess({shell_.string(), "-lc", script}, stop_token,
+        const auto captured = runProcess({shell_, "-lc", script}, stop_token,
                                          {.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10)});
-        if (captured && captured->error_code == 0 && std::filesystem::file_size(path, error) != 0 && !error) {
+        if (captured && captured->error_code == 0 && io::fileSize(path).value_or(0) != 0) {
             snapshot_ = std::move(path);
         } else {
             unlink(path.c_str());
@@ -102,13 +105,13 @@ public:
     }
 
     [[nodiscard]] std::vector<std::string> command(const std::string_view script) const {
-        if (snapshot_.empty()) return {shell_.string(), "-lc", concat({shellRcPrefix(shell_), script})};
-        return {shell_.string(), "-c",
+        if (snapshot_.empty()) return {shell_, "-lc", concat({shellRcPrefix(shell_), script})};
+        return {shell_, "-c",
                 concat({"if . '", shellSingleQuote(snapshot_), "' >/dev/null 2>&1; then :; fi\n\n", script})};
     }
 
 private:
-    std::filesystem::path shell_;
+    std::string shell_;
     // The file with the exported environment, or empty without one.
     std::string snapshot_;
 };

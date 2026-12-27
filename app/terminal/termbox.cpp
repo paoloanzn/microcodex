@@ -14,10 +14,12 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <system_error>
 
 namespace termbox {
 namespace {
@@ -73,10 +75,25 @@ int wcwidth(const std::uint32_t ch) {
 
 int iswprint(const std::uint32_t ch) { return ch != 0 && wcwidth(ch) >= 0 ? 1 : 0; }
 
+// Termbox only scans the reply to a cursor position request, "\x1b[ROWS;COLUMNSR".
+// The C library's scanner is 13 KiB, because it also reads floating point.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the C library's signature.
+int sscanf(const char* text, const char* /*format*/, int* rows, int* columns) {
+    std::string_view reply(text);
+    if (!reply.starts_with("\x1b[")) return 0;
+    reply.remove_prefix(2);
+    const auto [rows_end, rows_error] = std::from_chars(reply.begin(), reply.end(), *rows);
+    if (rows_error != std::errc{}) return 0;
+    reply.remove_prefix(static_cast<std::size_t>(rows_end - reply.data()));
+    if (!reply.starts_with(';')) return 1;
+    reply.remove_prefix(1);
+    return std::from_chars(reply.begin(), reply.end(), *columns).ec == std::errc{} ? 2 : 1;
+}
+
 }  // namespace
 
-// Keep the C API, but resolve termbox's unqualified wide-character
-// calls here instead of using the host's locale and Unicode version.
+// Keep the C API, but resolve termbox's unqualified wide-character calls here
+// instead of using the host's locale and Unicode version, and sscanf for its size.
 extern "C" {
 #define TB_IMPL
 #include <termbox2.h>

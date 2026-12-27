@@ -10,15 +10,14 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <filesystem>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -135,11 +134,11 @@ std::string checkpointRecord(const CompactionCheckpoint& checkpoint) {
     return finishRecord(std::move(record), checkpoint.items);
 }
 
-std::expected<std::string, std::string> readRecord(const std::filesystem::path& path, const RecordSpan span) {
-    const io::File file(path.string());
-    if (!file) return std::unexpected(concat({"Could not open conversation '", path.native(), "'"}));
+std::expected<std::string, std::string> readRecord(const std::string& path, const RecordSpan span) {
+    const io::File file(path);
+    if (!file) return std::unexpected(concat({"Could not open conversation '", path, "'"}));
     std::optional<std::string> line = file.readAt(span.offset, static_cast<std::size_t>(span.length));
-    if (!line) return std::unexpected(concat({"Could not read conversation '", path.native(), "'"}));
+    if (!line) return std::unexpected(concat({"Could not read conversation '", path, "'"}));
     if (line->size() != span.length) return std::unexpected("Conversation ended while reading a saved turn");
     if (line->ends_with('\n')) line->pop_back();
     return std::move(*line);
@@ -186,7 +185,7 @@ struct ResumeScan {
 
     // The newest checkpoint a rewind has not dropped, read back from the file.
     [[nodiscard]] std::expected<std::optional<CompactionCheckpoint>, std::string> activeCheckpoint(
-        const std::filesystem::path& path) const {
+        const std::string& path) const {
         if (checkpoints.empty()) return std::nullopt;
         TRY(record, readRecord(path, checkpoints.back().span));
         return parseCheckpoint(record);
@@ -223,80 +222,79 @@ struct ResumeScan {
     }
 };
 
-}  // namespace
+// Conversation files are named after their ID.
+constexpr std::string_view filename_extension = ".jsonl";
 
-std::expected<std::filesystem::path, std::string> conversationDirectory() {
-    const std::filesystem::path home = codexHomeDirectory();
-    if (home.empty()) return std::unexpected("Neither CODEX_HOME nor HOME is set");
-    return home / "conversations";
+bool isConversationFilename(const std::string_view name) {
+    return name.size() > filename_extension.size() && name.ends_with(filename_extension);
 }
 
-std::expected<std::filesystem::path, std::string> conversationPath(const std::string_view id) {
+}  // namespace
+
+std::expected<std::string, std::string> conversationDirectory() {
+    const std::string home = codexHomeDirectory();
+    if (home.empty()) return std::unexpected("Neither CODEX_HOME nor HOME is set");
+    return io::join(home, "conversations");
+}
+
+std::expected<std::string, std::string> conversationPath(const std::string_view id) {
     if (id.empty() || id.contains('/') || id == "." || id == "..") {
         return std::unexpected("Invalid conversation ID");
     }
     TRY(directory, conversationDirectory());
-    std::filesystem::path filename(id);
-    if (filename.extension() != ".jsonl") filename += ".jsonl";
-    std::filesystem::path path = directory / filename;
-    std::error_code error;
-    if (!std::filesystem::is_regular_file(path, error)) {
+    std::string path = io::join(directory, id);
+    if (!isConversationFilename(id)) path += filename_extension;
+    if (!io::isRegularFile(path)) {
         return std::unexpected(concat({"Conversation '", id, "' was not found"}));
     }
     return path;
 }
 
-std::expected<ConversationFile, std::string> ConversationFile::create(const std::filesystem::path& directory,
+std::expected<ConversationFile, std::string> ConversationFile::create(const std::string& directory,
                                                                       const ConversationMetadata& metadata) {
     if (metadata.id.empty() || metadata.created_at.empty() || metadata.working_directory.empty() ||
         metadata.model.empty()) {
         return std::unexpected("Conversation metadata is incomplete");
     }
 
-    std::error_code error;
-    std::filesystem::create_directories(directory, error);
-    if (error) {
-        return std::unexpected("Could not create conversation directory: " + error.message());
+    if (!io::createDirectories(directory)) {
+        return std::unexpected(io::systemError("Could not create conversation directory"));
     }
-    std::filesystem::permissions(directory, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace,
-                                 error);
-    if (error) {
-        return std::unexpected("Could not protect conversation directory: " + error.message());
+    if (::chmod(directory.c_str(), S_IRWXU) != 0) {
+        return std::unexpected(io::systemError("Could not protect conversation directory"));
     }
 
-    ConversationFile file(directory / (metadata.id + ".jsonl"));
-    file.output_ = io::File(file.path_.string(), O_WRONLY | O_CREAT | O_EXCL | O_APPEND, 0600);
+    ConversationFile file(io::join(directory, metadata.id + std::string(filename_extension)));
+    file.output_ = io::File(file.path_, O_WRONLY | O_CREAT | O_EXCL | O_APPEND, 0600);
     if (!file.output_) return std::unexpected(io::systemError("Could not create conversation"));
     TRY_VOID(file.appendRecord(metadataRecord(metadata)));
     return file;
 }
 
-std::expected<ConversationFile, std::string> ConversationFile::open(const std::filesystem::path& path) {
+std::expected<ConversationFile, std::string> ConversationFile::open(const std::string& path) {
     TRY(file, openReadOnly(path));
-    file.output_ = io::File(path.string(), O_WRONLY | O_APPEND);
+    file.output_ = io::File(path, O_WRONLY | O_APPEND);
     if (!file.output_) return std::unexpected(io::systemError("Could not open conversation for append"));
     return std::move(file);
 }
 
-std::expected<ConversationFile, std::string> ConversationFile::openReadOnly(const std::filesystem::path& path) {
-    std::error_code error;
+std::expected<ConversationFile, std::string> ConversationFile::openReadOnly(const std::string& path) {
     ConversationFile file(path);
-    file.file_size_ = std::filesystem::file_size(path, error);
-    if (error) {
-        return std::unexpected(concat({"Could not inspect conversation '", path.native(), "': ", error.message()}));
-    }
+    const std::optional<std::uint64_t> size = io::fileSize(path);
+    if (!size) return std::unexpected(io::systemError(concat({"Could not inspect conversation '", path, "'"})));
+    file.file_size_ = *size;
     return file;
 }
 
-std::expected<ConversationFile, std::string> ConversationFile::fork(const std::filesystem::path& directory,
+std::expected<ConversationFile, std::string> ConversationFile::fork(const std::string& directory,
                                                                     const ConversationMetadata& metadata,
                                                                     const ConversationFile& source) {
-    const io::File reader(source.path_.string());
+    const io::File reader(source.path_);
     // The metadata line holds a few short fields, so it ends in the first chunk.
     const std::optional<std::string> head = reader ? reader.readAt(0, std::size_t{64} * 1024) : std::nullopt;
     const std::size_t metadata_end = head ? head->find('\n') : std::string::npos;
     if (metadata_end == std::string::npos) {
-        return std::unexpected(concat({"Could not read conversation '", source.path_.native(), "'"}));
+        return std::unexpected(concat({"Could not read conversation '", source.path_, "'"}));
     }
     TRY(file, create(directory, metadata));
 
@@ -305,8 +303,7 @@ std::expected<ConversationFile, std::string> ConversationFile::fork(const std::f
     const std::optional<std::uint64_t> bytes = io::copyTo(file.output_.get(), reader, metadata_end + 1);
     if (!bytes || ::fsync(file.output_.get()) != 0) {
         const std::string error = io::systemError("Could not fork conversation");
-        std::error_code ignored;
-        std::filesystem::remove(file.path_, ignored);
+        ::unlink(file.path_.c_str());
         return std::unexpected(error);
     }
     // The turns sit where they did in the source, after a metadata record of
@@ -371,7 +368,7 @@ void ConversationFile::keepRunningTurn(const std::uint64_t number, const std::st
                                        const std::span<const std::string> compacted,
                                        const std::span<const std::string> items, const std::string_view snapshot) {
     if (!running_turn_) {
-        running_turn_ = openRunningTurn(path_.native(), O_WRONLY | O_CREAT | O_APPEND);
+        running_turn_ = openRunningTurn(path_, O_WRONLY | O_CREAT | O_APPEND);
         kept_items_ = 0;
         if (!running_turn_ || ::ftruncate(running_turn_.get(), 0) != 0) return;
     }
@@ -395,12 +392,12 @@ bool ConversationFile::keepRunningRecord(const std::string_view record) const {
 void ConversationFile::dropRunningTurn() {
     running_checkpoint_.clear();
     if (!running_turn_) return;
-    ::unlink((path_.native() + ".turn").c_str());
+    ::unlink((path_ + ".turn").c_str());
     running_turn_ = io::File();
 }
 
 std::expected<bool, std::string> ConversationFile::recoverRunningTurn() {
-    running_turn_ = openRunningTurn(path_.native(), O_RDONLY);
+    running_turn_ = openRunningTurn(path_, O_RDONLY);
     io::LineReader records(io::File::borrow(running_turn_.get()));
     SavedTurn turn{};
     // The whole turn must fit in one record, with room for the last item.
@@ -467,8 +464,8 @@ std::expected<void, std::string> ConversationFile::removeUnterminatedTail(const 
 }
 
 std::expected<ResumedConversation, std::string> ConversationFile::resume() {
-    io::LineReader input(path_.string());
-    if (!input) return std::unexpected(concat({"Could not read conversation '", path_.native(), "'"}));
+    io::LineReader input(path_);
+    if (!input) return std::unexpected(concat({"Could not read conversation '", path_, "'"}));
 
     ResumeScan scan;
     std::uint64_t offset = 0;
@@ -562,21 +559,14 @@ std::string firstMessage(io::LineReader& records) {
 std::expected<ConversationList, std::string> listConversations(const bool recent) {
     TRY(directory, conversationDirectory());
     ConversationList conversations;
-    std::error_code error;
-    if (!std::filesystem::exists(directory, error)) {
-        if (error) {
-            return std::unexpected("Could not inspect conversation directory: " + error.message());
-        }
-        return conversations;
-    }
-
-    const std::filesystem::path working_directory = std::filesystem::current_path(error);
-    for (std::filesystem::directory_iterator entries(directory, error), end; !error && entries != end;
-         entries.increment(error)) {
-        if (!entries->is_regular_file() || entries->path().extension() != ".jsonl") {
-            continue;
-        }
-        io::LineReader records(entries->path().string());
+    const std::string working_directory = io::currentDirectory();
+    io::DirectoryReader names(directory);
+    // Nothing was saved yet.
+    if (names.error() == ENOENT) return conversations;
+    while (const std::optional<std::string> name = names.next()) {
+        const std::string path = io::join(directory, *name);
+        if (!isConversationFilename(*name) || !io::isRegularFile(path)) continue;
+        io::LineReader records(path);
         std::string line;
         records.getline(line);
         auto metadata = parseMetadata(line);
@@ -588,10 +578,10 @@ std::expected<ConversationList, std::string> listConversations(const bool recent
             if (metadata->sub_agent || metadata->working_directory != working_directory) continue;
             message = firstMessage(records);
             if (message.empty()) {
-                io::LineReader running(openRunningTurn(entries->path().native(), O_RDONLY));
+                io::LineReader running(openRunningTurn(path, O_RDONLY));
                 message = firstMessage(running);
             }
-            if (message.empty() || ::stat(entries->path().c_str(), &info) != 0) continue;
+            if (message.empty() || ::stat(path.c_str(), &info) != 0) continue;
             // Every time from 2001 to 2286 has 10 digits, so the text sorts like the number.
             key = std::to_string(info.st_mtime);
         }
@@ -599,9 +589,7 @@ std::expected<ConversationList, std::string> listConversations(const bool recent
                                                                   .last_used = info.st_mtime,
                                                                   .message = std::move(message)});
     }
-    if (error) {
-        return std::unexpected("Could not list conversations: " + error.message());
-    }
+    if (names.error() != 0) return std::unexpected(io::systemError("Could not list conversations", names.error()));
     return conversations;
 }
 

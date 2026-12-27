@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -12,12 +11,12 @@ namespace microcodex {
 struct SkillMetadata {
     std::string name;
     std::string description;
-    std::filesystem::path path;
+    std::string path;
 };
 
 // Codex's skill installer uses $CODEX_HOME/skills, defaulting to
 // ~/.codex/skills. An empty result means no usable shared skill root exists.
-std::filesystem::path codexSkillsDirectory();
+std::string codexSkillsDirectory();
 
 // Recursively discovers SKILL.md files and reads only their YAML-frontmatter
 // name and description. Invalid or unreadable skills are omitted.

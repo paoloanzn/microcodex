@@ -4,11 +4,10 @@
 #include "libmicrocodex/instructions/agents_md.h"
 
 #include <cstddef>
-#include <filesystem>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 
 #include "libmicrocodex/codex_home.h"
@@ -29,8 +28,7 @@ constexpr std::size_t maximum_instructions_bytes = std::size_t{32} * 1024;
 void addInstructions(std::string& all, const std::string& directory, const std::string_view heading) {
     for (const char* name : {"AGENTS.override.md", "AGENTS.md"}) {
         const std::string path = concat({directory, "/", name});
-        std::error_code error;
-        if (!std::filesystem::is_regular_file(path, error)) continue;
+        if (!io::isRegularFile(path)) continue;
 
         std::optional<std::string> read = io::readAt(path, 0, maximum_instructions_bytes + 1);
         if (!read) continue;
@@ -47,9 +45,9 @@ void addInstructions(std::string& all, const std::string& directory, const std::
         if (loaded.empty()) continue;
         if (cut) {
             // Tell the model what is missing and where to read the rest.
-            const auto size = std::filesystem::file_size(path, error);
+            const std::optional<std::uint64_t> size = io::fileSize(path);
             loaded += concat({"\n<truncated>Only the first ", std::to_string(text.size()), " of ",
-                              error ? "more" : std::to_string(size), " bytes of ", path, " were loaded.</truncated>"});
+                              size ? std::to_string(*size) : "more", " bytes of ", path, " were loaded.</truncated>"});
         }
         if (!heading.empty()) all += concat({all.empty() ? "" : "\n\n", heading, directory, ":\n\n"});
         all += loaded;
@@ -61,11 +59,10 @@ void addInstructions(std::string& all, const std::string& directory, const std::
 
 std::string loadInstructions() {
     std::string all;
-    const std::string home = codexHomeDirectory().string();
+    const std::string home = codexHomeDirectory();
     if (!home.empty()) addInstructions(all, home, {});
 
-    std::error_code error;
-    const std::string working_directory = std::filesystem::current_path(error).string();
+    const std::string working_directory = io::currentDirectory();
     // Outside a repository only the working directory counts.
     std::size_t end = working_directory.size();
     for (std::size_t parent = end; parent != std::string::npos; parent = working_directory.rfind('/', parent - 1)) {

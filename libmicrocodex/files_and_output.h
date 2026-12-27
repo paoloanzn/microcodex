@@ -3,9 +3,13 @@
 
 #pragma once
 
-// Small POSIX and stdio replacements for <fstream>, <iostream> and <sstream>.
-// The standard streams link the library's locale machinery, which is the
-// largest part of a static executable that only reads and writes bytes.
+// Small POSIX and stdio replacements for <fstream>, <iostream>, <sstream> and
+// <filesystem>. The standard streams link the library's locale machinery, which
+// is the largest part of a static executable that only reads and writes bytes.
+// Paths are plain strings.
+
+#include <dirent.h>
+#include <limits.h>  // NOLINT(modernize-deprecated-headers): POSIX declares PATH_MAX here.
 
 #include <fcntl.h>
 #include <poll.h>  // IWYU pragma: keep
@@ -14,10 +18,12 @@
 
 #include <cerrno>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -38,6 +44,86 @@ inline std::string_view environmentValue(const char* name) {
     const char* value = std::getenv(name);
     return value != nullptr ? std::string_view(value) : std::string_view{};
 }
+
+// `name` inside `directory`.
+inline std::string join(const std::string_view directory, const std::string_view name) {
+    return concat({directory, directory.empty() || directory.ends_with('/') ? "" : "/", name});
+}
+
+inline bool isRegularFile(const std::string& path) {
+    struct stat info {};
+    return ::stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode);
+}
+
+inline bool isDirectory(const std::string& path) {
+    struct stat info {};
+    return ::stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
+}
+
+// The size of a regular file. Without one errno says why.
+inline std::optional<std::uint64_t> fileSize(const std::string& path) {
+    struct stat info {};
+    if (::stat(path.c_str(), &info) != 0) return std::nullopt;
+    if (S_ISREG(info.st_mode)) return static_cast<std::uint64_t>(info.st_size);
+    errno = S_ISDIR(info.st_mode) ? EISDIR : ENOTSUP;
+    return std::nullopt;
+}
+
+// The working directory. When it is empty errno says why.
+inline std::string currentDirectory() {
+    std::string path(PATH_MAX, '\0');
+    if (::getcwd(path.data(), path.size()) == nullptr) return {};
+    path.resize(path.find('\0'));
+    return path;
+}
+
+// Creates a directory and the ones missing above it. Returns whether there was
+// any to create, or nothing when that failed and errno says why.
+inline std::optional<bool> createDirectories(const std::string& path) {
+    if (isDirectory(path)) return false;
+    for (std::size_t end = 0; end != std::string::npos;) {
+        end = path.find('/', end + 1);
+        const std::string directory = path.substr(0, end);
+        if (!isDirectory(directory) && ::mkdir(directory.c_str(), 0777) != 0 && !isDirectory(directory)) {
+            return std::nullopt;
+        }
+    }
+    return true;
+}
+
+// The names in a directory, in no particular order and without "." and "..".
+class DirectoryReader {
+public:
+    explicit DirectoryReader(const std::string& path)
+        : directory_(::opendir(path.c_str())), error_(directory_ ? 0 : errno) {}
+
+    // The next name, or nothing at the end and after an error.
+    std::optional<std::string> next() {
+        while (directory_) {
+            errno = 0;
+            // NOLINTNEXTLINE(concurrency-mt-unsafe): safe for a stream of one thread.
+            const dirent* entry = ::readdir(directory_.get());
+            if (entry == nullptr) {
+                error_ = errno;
+                directory_.reset();
+                break;
+            }
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay): a C string.
+            const std::string_view name = entry->d_name;
+            if (name != "." && name != "..") return std::string(name);
+        }
+        return std::nullopt;
+    }
+    // The errno of the failure that ended the list early, or zero.
+    [[nodiscard]] int error() const { return error_; }
+
+private:
+    struct Close {
+        void operator()(DIR* directory) const { ::closedir(directory); }
+    };
+    std::unique_ptr<DIR, Close> directory_;
+    int error_;
+};
 
 // An open file descriptor, closed on destruction unless it was borrowed.
 class File {

@@ -13,12 +13,10 @@
 #include <cstddef>
 #include <cstring>
 #include <cwctype>
-#include <filesystem>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -419,16 +417,15 @@ std::string Registry::list() const {
 }
 
 std::optional<Registry> discover() {
-    const auto home = codexHomeDirectory().string();
+    const auto home = codexHomeDirectory();
     if (home.empty()) return std::nullopt;
     const auto home_file = concat({home, "/hooks.json"});
     const auto depth = gitRootDepth().value_or(0);
     // The common case needs only existence checks. Avoid opening files
     // or materializing an absolute working directory until a layer exists.
     if (!hasFiles(home_file, depth)) return std::nullopt;
-    std::error_code error;
-    const auto cwd = std::filesystem::current_path(error).string();
-    if (error) return std::nullopt;
+    const auto cwd = io::currentDirectory();
+    if (cwd.empty()) return std::nullopt;
 
     std::optional<Registry> registry;
     auto load = [&](const std::string& path) {

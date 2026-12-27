@@ -88,8 +88,10 @@ ifeq ($(STATIC),1)
 # libc++ 19 still marks std::jthread and std::stop_token experimental.
 # MICROCODEX_STATIC_RUNTIME enables size work in app/main.cpp that only applies when
 # libc++abi is linked statically. A lower inlining threshold than -Os's 50
-# saves another 11 KiB.
-CXXFLAGS += -fexperimental-library -DMICROCODEX_STATIC_RUNTIME -mllvm -inline-threshold=25
+# saves another 11 KiB. Without unwind tables asked for, only the functions an
+# exception can pass through get one, which saves 6 KiB.
+CXXFLAGS += -fexperimental-library -DMICROCODEX_STATIC_RUNTIME -mllvm -inline-threshold=25 \
+	-fno-asynchronous-unwind-tables -fno-unwind-tables
 endif
 
 # The linked executable keeps its symbol table for debuggers and profilers.

@@ -7,13 +7,10 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <ctime>
 #include <expected>
-#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -23,7 +20,6 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -32,6 +28,7 @@
 #include "libmicrocodex/conversations/jsonl_log.h"
 #include "libmicrocodex/conversations/workspace_snapshot.h"
 #include "libmicrocodex/error_return.h"
+#include "libmicrocodex/files_and_output.h"
 #include "libmicrocodex/hooks/discovery.h"
 #include "libmicrocodex/hooks/execution.h"
 #include "libmicrocodex/join_and_trim.h"
@@ -76,21 +73,6 @@ std::string makeUuid() {
 }
 
 bool containsNewline(const std::string_view value) { return value.find_first_of("\r\n") != std::string_view::npos; }
-
-std::string currentTimestamp() {
-    const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-    std::tm utc{};
-#ifdef _WIN32
-    const bool converted = gmtime_s(&utc, &now) == 0;
-#else
-    const bool converted = gmtime_r(&now, &utc) != nullptr;
-#endif
-    std::array<char, 32> timestamp{};
-    if (!converted || std::strftime(timestamp.data(), timestamp.size(), "%Y-%m-%dT%H:%M:%SZ", &utc) == 0) {
-        return {};
-    }
-    return timestamp.data();
-}
 
 // A turn or manual compaction installs one stop source for its lifetime.
 // This guard clears it on every return path, including exceptions.
@@ -219,16 +201,15 @@ namespace {
 std::expected<ConversationFile, std::string> newConversationFile(std::string id, const CodexApiConfig& config,
                                                                  const ConversationFile* source) {
     TRY(directory, conversationDirectory());
-    std::error_code error;
-    const std::filesystem::path working_directory = std::filesystem::current_path(error);
-    if (error) {
-        return std::unexpected("Could not determine the working directory: " + error.message());
+    std::string working_directory = io::currentDirectory();
+    if (working_directory.empty()) {
+        return std::unexpected(io::systemError("Could not determine the working directory"));
     }
     const ConversationMetadata metadata{
         .version = 1,
         .id = std::move(id),
-        .created_at = currentTimestamp(),
-        .working_directory = working_directory.string(),
+        .created_at = utcTimestamp(),
+        .working_directory = std::move(working_directory),
         .model = config.model,
         .sub_agent = config.sub_agent,
     };
@@ -300,12 +281,11 @@ void CodexApi::installResumed(ResumedConversation resumed, ConversationFile file
     conversation_file_.emplace(std::move(file));
 }
 
-std::expected<void, std::string> CodexApi::openConversation(const std::filesystem::path& path, const bool keep_model) {
+std::expected<void, std::string> CodexApi::openConversation(const std::string& path, const bool keep_model) {
     TRY(file, ConversationFile::open(path));
     TRY(resumed, file.resume());
     const ConversationMetadata& metadata = resumed.metadata;
-    std::error_code error;
-    if (!keep_model && std::filesystem::current_path(error) != metadata.working_directory) {
+    if (!keep_model && io::currentDirectory() != metadata.working_directory) {
         return std::unexpected(concat({"Conversation '", metadata.id, "' belongs to ", metadata.working_directory,
                                        ". Quit and run: microcodex resume ", metadata.id}));
     }
@@ -684,18 +664,17 @@ std::vector<std::string> CodexApi::requestHeaders() const {
 }
 
 HookTurn CodexApi::hookTurn(const std::string_view id, const std::stop_token& token) const {
-    return {
-        .session = session_id_,
-        .turn = id,
-        .model = config_.model,
-        .transcript = conversation_file_ ? std::string_view(conversation_file_->path().native()) : std::string_view{},
-        .show_message =
-            // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the order of HookTurn::show_message.
-        [](const void* listener, const std::string_view turn, const std::string_view text) {
-            static_cast<const CodexApi*>(listener)->emitEvent(CodexEventType::HookMessage, turn, text);
-        },
-        .listener = this,
-        .token = token};
+    return {.session = session_id_,
+            .turn = id,
+            .model = config_.model,
+            .transcript = conversation_file_ ? std::string_view(conversation_file_->path()) : std::string_view{},
+            .show_message =
+                // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the order of HookTurn::show_message.
+            [](const void* listener, const std::string_view turn, const std::string_view text) {
+                static_cast<const CodexApi*>(listener)->emitEvent(CodexEventType::HookMessage, turn, text);
+            },
+            .listener = this,
+            .token = token};
 }
 
 std::expected<std::string, std::string> CodexApi::reviewHooks(const std::string_view arguments) {

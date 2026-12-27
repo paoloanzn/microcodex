@@ -10,7 +10,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -90,7 +89,7 @@ struct CodexApiConfig {
     bool workspace_snapshots = true;
     // Run the user's trusted command hooks. See Hooks.
     bool command_hooks = true;
-    std::optional<std::filesystem::path> resume_conversation;
+    std::optional<std::string> resume_conversation;
     std::vector<std::shared_ptr<const ToolBase>> tools;
     // What makeCodingTools() made the built-in tools with, or nothing without them.
     std::shared_ptr<ToolConnection> tool_connection;
@@ -254,7 +253,7 @@ private:
 
     std::expected<std::stop_token, std::string> beginOperation();
     void installResumed(ResumedConversation resumed, ConversationFile file);
-    std::expected<void, std::string> openConversation(const std::filesystem::path& path, bool keep_model);
+    std::expected<void, std::string> openConversation(const std::string& path, bool keep_model);
     // Applies a catalog model and its context limits. Returns false when the catalog lacks it.
     bool useModel(std::string_view model);
     std::expected<CodexApiResponse, std::string> requestWithToolExecution(std::stop_token stop_token,

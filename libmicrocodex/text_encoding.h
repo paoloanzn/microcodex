@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -61,6 +62,26 @@ constexpr std::size_t previousUtf8(const std::string_view text, std::size_t offs
         --offset;
     }
     return offset;
+}
+
+// The current time as "2026-01-31T23:59:59Z".
+inline std::string utcTimestamp() {
+    const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+    const auto today = std::chrono::floor<std::chrono::days>(now);
+    const std::chrono::year_month_day date(today);
+    const std::chrono::hh_mm_ss time(now - today);
+    std::string text = "0000-00-00T00:00:00Z";
+    // Writes a number so that its last digit is at `end`.
+    const auto put = [&text](std::size_t end, unsigned value) {
+        for (; value != 0; value /= 10) text[end--] = static_cast<char>('0' + (value % 10));
+    };
+    put(3, static_cast<unsigned>(static_cast<int>(date.year())));
+    put(6, static_cast<unsigned>(date.month()));
+    put(9, static_cast<unsigned>(date.day()));
+    put(12, static_cast<unsigned>(time.hours().count()));
+    put(15, static_cast<unsigned>(time.minutes().count()));
+    put(18, static_cast<unsigned>(time.seconds().count()));
+    return text;
 }
 
 }  // namespace microcodex

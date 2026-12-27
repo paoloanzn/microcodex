@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/random.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -17,13 +18,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <expected>
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 
 #include "libmicrocodex/codex_home.h"
@@ -129,50 +127,29 @@ std::expected<void, std::string> validateCredentials(const OAuthCredentials& cre
 
 // Match Codex's path resolution so both programs can consume the same
 // auth.json when the user opts into CODEX_HOME.
-std::expected<std::filesystem::path, std::string> credentialsPath() {
-    const std::filesystem::path home = codexHomeDirectory();
+std::expected<std::string, std::string> credentialsPath() {
+    const std::string home = codexHomeDirectory();
     if (home.empty()) return std::unexpected("Cannot find OAuth credentials path: HOME is not set");
-    return home / "auth.json";
-}
-
-std::string utcTimestamp() {
-    const std::time_t now = std::time(nullptr);
-    std::tm utc{};
-    if (gmtime_r(&now, &utc) == nullptr) {
-        return {};
-    }
-    std::array<char, 32> text{};
-    if (std::strftime(text.data(), text.size(), "%Y-%m-%dT%H:%M:%SZ", &utc) == 0) {
-        return {};
-    }
-    return text.data();
+    return io::join(home, "auth.json");
 }
 
 // Write beside the final file, fsync it, then rename it into place. Because
 // rename is atomic on one filesystem, a crash can leave either the old or
 // new auth.json but never a half-written credential file. O_EXCL plus 0600
 // also prevents following a pre-created temporary-file symlink.
-std::expected<void, std::string> writeFileAtomically(const std::filesystem::path& path,
-                                                     const std::string_view contents) {
-    std::error_code filesystem_error;
-    const std::filesystem::path parent = path.has_parent_path() ? path.parent_path() : ".";
-    const bool created = std::filesystem::create_directories(parent, filesystem_error);
-    if (filesystem_error) {
-        return std::unexpected("Could not create OAuth credentials directory: " + filesystem_error.message());
-    }
-    if (created) {
-        std::filesystem::permissions(parent, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace,
-                                     filesystem_error);
-        if (filesystem_error) {
-            return std::unexpected("Could not protect OAuth credentials directory: " + filesystem_error.message());
-        }
+std::expected<void, std::string> writeFileAtomically(const std::string& path, const std::string_view contents) {
+    const std::string directory = path.substr(0, path.rfind('/'));
+    const std::optional<bool> created = io::createDirectories(directory);
+    if (!created) return std::unexpected(io::systemError("Could not create OAuth credentials directory"));
+    if (*created && ::chmod(directory.c_str(), S_IRWXU) != 0) {
+        return std::unexpected(io::systemError("Could not protect OAuth credentials directory"));
     }
 
     std::string temporary;
     io::File file;
     for (int attempt = 0; !file; ++attempt) {
         if (attempt == 10) return std::unexpected("Could not choose a temporary credentials filename");
-        temporary = concat({path.native(), ".tmp.", randomBase64Url(9)});
+        temporary = concat({path, ".tmp.", randomBase64Url(9)});
         file = io::File(temporary, O_WRONLY | O_CREAT | O_EXCL, 0600);
         if (!file && errno != EEXIST) {
             return std::unexpected(io::systemError("Could not create temporary credentials file"));
@@ -193,8 +170,8 @@ std::expected<void, std::string> writeFileAtomically(const std::filesystem::path
 
 // auth.json should be tiny. Bound reads even when the file changes after
 // fstat(), so a corrupted or hostile file cannot allocate unlimited memory.
-std::expected<std::optional<std::string>, std::string> readSmallFile(const std::filesystem::path& path) {
-    const io::File file(path.string());
+std::expected<std::optional<std::string>, std::string> readSmallFile(const std::string& path) {
+    const io::File file(path);
     if (!file) {
         if (errno == ENOENT) return std::nullopt;
         return std::unexpected(io::systemError("Could not open OAuth credentials"));
@@ -269,11 +246,11 @@ std::expected<void, std::string> saveOAuthCredentials(const OAuthCredentials& cr
 std::expected<void, std::string> renewAccessToken(std::string& access_token, const std::string_view account_id) {
     TRY(path, credentialsPath());
     // The lock file Codex uses for the same purpose. It is never deleted.
-    const io::File lock(path.string().replace(path.native().size() - 4, 4, "lock"), O_RDWR | O_CREAT, 0600);
+    const io::File lock(std::string(path).replace(path.size() - 4, 4, "lock"), O_RDWR | O_CREAT, 0600);
     if (!lock || ::flock(lock.get(), LOCK_EX) != 0) return std::unexpected(io::systemError("Could not lock auth.json"));
 
     // Edit the file's text, so that everything else in it stays as it is.
-    std::string contents = io::readAll(path.string()).value_or("");
+    std::string contents = io::readAll(std::string(path)).value_or("");
     // Never send this conversation to an account the user switched to.
     const auto saved = [&contents](const std::string_view key) {
         return json::stringAt(contents, {"tokens", key}).value_or("");

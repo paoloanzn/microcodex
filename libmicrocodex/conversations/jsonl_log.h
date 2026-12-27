@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <ctime>
 #include <expected>
-#include <filesystem>
 #include <functional>
 #include <map>
 #include <span>
@@ -84,9 +83,9 @@ struct RecordSpan {
     std::uint64_t length;
 };
 
-std::expected<std::filesystem::path, std::string> conversationDirectory();
+std::expected<std::string, std::string> conversationDirectory();
 // The file of the saved conversation `id`, with or without ".jsonl".
-std::expected<std::filesystem::path, std::string> conversationPath(std::string_view id);
+std::expected<std::string, std::string> conversationPath(std::string_view id);
 // Every saved conversation, newest first. With `recent`, only those the user
 // started in the working directory and sent a message in, last used first.
 std::expected<ConversationList, std::string> listConversations(bool recent);
@@ -97,17 +96,17 @@ std::expected<ConversationList, std::string> listConversations(bool recent);
 // saved.
 class ConversationFile {
 public:
-    static std::expected<ConversationFile, std::string> create(const std::filesystem::path& directory,
+    static std::expected<ConversationFile, std::string> create(const std::string& directory,
                                                                const ConversationMetadata& metadata);
 
-    static std::expected<ConversationFile, std::string> open(const std::filesystem::path& path);
+    static std::expected<ConversationFile, std::string> open(const std::string& path);
 
-    static std::expected<ConversationFile, std::string> openReadOnly(const std::filesystem::path& path);
+    static std::expected<ConversationFile, std::string> openReadOnly(const std::string& path);
 
     // Creates a conversation that starts as a copy of `source`: every record
     // after the metadata is copied, so its turns are the same. `source` must
     // have been resumed and is not changed.
-    static std::expected<ConversationFile, std::string> fork(const std::filesystem::path& directory,
+    static std::expected<ConversationFile, std::string> fork(const std::string& directory,
                                                              const ConversationMetadata& metadata,
                                                              const ConversationFile& source);
 
@@ -142,11 +141,11 @@ public:
     [[nodiscard]] std::expected<std::vector<SavedTurn>, std::string> readTurnsBefore(std::size_t cursor,
                                                                                      std::size_t maximum_bytes) const;
 
-    [[nodiscard]] const std::filesystem::path& path() const { return path_; }
+    [[nodiscard]] const std::string& path() const { return path_; }
     [[nodiscard]] std::size_t turnCount() const { return turns_.size(); }
 
 private:
-    explicit ConversationFile(std::filesystem::path path) : path_(std::move(path)) {}
+    explicit ConversationFile(std::string path) : path_(std::move(path)) {}
 
     std::expected<void, std::string> appendRecord(std::string_view record);
     [[nodiscard]] bool keepRunningRecord(std::string_view record) const;
@@ -155,7 +154,7 @@ private:
     std::expected<void, std::string> removeUnterminatedTail(std::uint64_t record_offset);
     [[nodiscard]] std::expected<SavedTurn, std::string> readTurn(RecordSpan span) const;
 
-    std::filesystem::path path_;
+    std::string path_;
     // Open for appending, or no file when the conversation is read-only.
     io::File output_;
     std::uint64_t file_size_ = 0;

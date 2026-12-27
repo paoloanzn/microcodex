@@ -5,12 +5,11 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -27,7 +26,7 @@ namespace {
 
 constexpr std::size_t maximum_skill_file_bytes = std::size_t{1024} * 1024;
 constexpr std::size_t maximum_skill_entries = 20'000;
-constexpr int maximum_scan_depth = 6;
+constexpr std::size_t maximum_scan_depth = 6;
 
 std::string yamlScalar(std::string_view value) {
     value = trim(value);
@@ -121,12 +120,32 @@ bool isValidFrontMatter(const FrontMatter& front_matter) {
            description.find_first_of("\r\n") == std::string::npos;
 }
 
-std::optional<SkillMetadata> readSkillMetadata(const std::filesystem::path& path) {
-    std::error_code error;
-    const auto size = std::filesystem::file_size(path, error);
-    if (error || size > maximum_skill_file_bytes) return std::nullopt;
+// An absolute path without ".", ".." and doubled slashes. A relative one starts
+// in the working directory. Empty when that is not known.
+std::string absolutePath(std::string path) {
+    if (!path.starts_with('/')) {
+        const std::string directory = io::currentDirectory();
+        if (directory.empty()) return {};
+        path = io::join(directory, path);
+    }
+    std::string absolute;
+    for (std::size_t start = 1, end = 0; start <= path.size(); start = end + 1) {
+        end = std::min(path.find('/', start), path.size());
+        const std::string_view part = std::string_view(path).substr(start, end - start);
+        if (part == "..") {
+            absolute.resize(absolute.empty() ? 0 : absolute.rfind('/'));
+        } else if (!part.empty() && part != ".") {
+            absolute += concat({"/", part});
+        }
+    }
+    return absolute;
+}
 
-    io::LineReader input(path.string());
+std::optional<SkillMetadata> readSkillMetadata(const std::string& path) {
+    const std::optional<std::uint64_t> size = io::fileSize(path);
+    if (!size || *size > maximum_skill_file_bytes) return std::nullopt;
+
+    io::LineReader input(path);
     if (!input) return std::nullopt;
 
     std::string line;
@@ -137,42 +156,48 @@ std::optional<SkillMetadata> readSkillMetadata(const std::filesystem::path& path
         return std::nullopt;
     }
 
-    const std::filesystem::path absolute = std::filesystem::absolute(path, error);
-    if (error) return std::nullopt;
+    std::string absolute = absolutePath(path);
+    if (absolute.empty()) return std::nullopt;
     return SkillMetadata{.name = std::move(front_matter.name),
                          .description = std::move(front_matter.description),
-                         .path = absolute.lexically_normal()};
+                         .path = std::move(absolute)};
 }
 
 }  // namespace
 
-std::filesystem::path codexSkillsDirectory() {
-    const std::filesystem::path home = codexHomeDirectory();
-    return home.empty() ? home : home / "skills";
+std::string codexSkillsDirectory() {
+    const std::string home = codexHomeDirectory();
+    return home.empty() ? home : io::join(home, "skills");
 }
 
 std::vector<SkillMetadata> discoverCodexSkills() {
-    const std::filesystem::path root = codexSkillsDirectory();
-    std::error_code error;
-    if (root.empty() || !std::filesystem::is_directory(root, error) || error) return {};
+    const std::string root = codexSkillsDirectory();
+    if (root.empty() || !io::isDirectory(root)) return {};
 
+    // A directory being read, below the one before it. Links to directories
+    // are followed, so the depth limit also ends a circle of links.
+    struct Level {
+        std::string path;
+        io::DirectoryReader names;
+    };
+    std::vector<Level> levels;
+    levels.push_back({.path = root, .names = io::DirectoryReader(root)});
     std::vector<SkillMetadata> skills;
-    std::size_t entries = 0;
-    const auto options = std::filesystem::directory_options::follow_directory_symlink |
-                         std::filesystem::directory_options::skip_permission_denied;
-    std::filesystem::recursive_directory_iterator iterator(root, options, error);
-    const std::filesystem::recursive_directory_iterator end;
-    while (!error && iterator != end && entries < maximum_skill_entries) {
+    for (std::size_t entries = 0; !levels.empty() && entries < maximum_skill_entries;) {
+        const std::optional<std::string> name = levels.back().names.next();
+        if (!name) {
+            levels.pop_back();
+            continue;
+        }
         ++entries;
-        const auto& entry = *iterator;
-        if (iterator.depth() >= maximum_scan_depth && entry.is_directory(error)) {
-            iterator.disable_recursion_pending();
+        std::string path = io::join(levels.back().path, *name);
+        if (io::isDirectory(path)) {
+            if (levels.size() > maximum_scan_depth) continue;
+            io::DirectoryReader names(path);
+            levels.push_back({.path = std::move(path), .names = std::move(names)});
+        } else if (*name == "SKILL.md" && io::isRegularFile(path)) {
+            if (auto skill = readSkillMetadata(path)) skills.push_back(std::move(*skill));
         }
-        if (!error && entry.is_regular_file(error) && entry.path().filename() == "SKILL.md") {
-            if (auto skill = readSkillMetadata(entry.path())) skills.push_back(std::move(*skill));
-        }
-        error.clear();
-        iterator.increment(error);
     }
 
     // A path occurs once per scan, so (name, path) fully determines the
@@ -198,7 +223,7 @@ std::string availableSkillsInstructions() {
         "description, and absolute file path.\n\n"
         "### Available skills\n";
     for (const SkillMetadata& skill : skills) {
-        catalog += concat({"- ", skill.name, ": ", skill.description, " (file: ", skill.path.native(), ")\n"});
+        catalog += concat({"- ", skill.name, ": ", skill.description, " (file: ", skill.path, ")\n"});
     }
     return catalog;
 }
