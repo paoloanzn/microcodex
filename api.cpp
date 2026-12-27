@@ -474,6 +474,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
         // The marker makes the termination explicit to a later
         // "continue" while preserving one durable turn boundary.
         context_.items.push_back(turnAbortedItem(response.error()));
+        answerSkippedCalls(context_.items);
     }
     if (conversation_file_) {
         auto turn_items = std::span<const std::string>(context_.items).subspan(turn_start);
