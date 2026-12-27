@@ -491,7 +491,7 @@ def validate_scenario!(scenario, request_number, payload)
   when "path-mentions"
     # The folders of the test are in a directory that changes with every run.
     sent = last_user_text(payload).gsub(%r{/\S*/mentions/}, "/mentions/")
-    expected = ["see @src/alpha.txt and @not-there", "@one/2/3/4/edge.txt @beyond",
+    expected = ["what is \"@\"", "see @src/alpha.txt and @not-there", "@one/2/3/4/edge.txt @beyond",
                 "@one/2/3/4/5/beyond.txt @one/2/",
                 "@secret @package @.hidden/secret.txt @node_modules/package.txt",
                 "@/mentions/outside/deep/far.txt @/mentions/user/home.txt @\"src/spaced name.txt\"",
@@ -1279,7 +1279,7 @@ expected_requests = if COMPACTION_STEPS.key?(scenario)
                     elsif scenario == "slash-commands"
                       13
                     elsif scenario == "path-mentions"
-                      9
+                      10
                     elsif %w[background receipt context-window].include?(scenario)
                       4
                     elsif scenario == "background-prompt"

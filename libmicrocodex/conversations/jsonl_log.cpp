@@ -563,9 +563,11 @@ std::expected<ConversationList, std::string> listConversations(const bool recent
     io::DirectoryReader names(directory);
     // Nothing was saved yet.
     if (names.error() == ENOENT) return conversations;
-    while (const std::optional<std::string> name = names.next()) {
-        const std::string path = io::join(directory, *name);
-        if (!isConversationFilename(*name) || !io::isRegularFile(path)) continue;
+    for (;;) {
+        const std::string_view name = names.next();
+        if (name.empty()) break;
+        const std::string path = io::join(directory, name);
+        if (!isConversationFilename(name) || !io::isRegularFile(path)) continue;
         io::LineReader records(path);
         std::string line;
         records.getline(line);

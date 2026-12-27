@@ -94,11 +94,12 @@ inline std::optional<bool> createDirectories(const std::string& path) {
 // The names in a directory, in no particular order and without "." and "..".
 class DirectoryReader {
 public:
-    explicit DirectoryReader(const std::string& path)
-        : directory_(::opendir(path.c_str())), error_(directory_ ? 0 : errno) {}
+    explicit DirectoryReader(const char* path) : directory_(::opendir(path)), error_(directory_ ? 0 : errno) {}
+    explicit DirectoryReader(const std::string& path) : DirectoryReader(path.c_str()) {}
 
-    // The next name, or nothing at the end and after an error.
-    std::optional<std::string> next() {
+    // The next name, or an empty one at the end and after an error. It is
+    // valid until the next call.
+    std::string_view next() {
         while (directory_) {
             errno = 0;
             // NOLINTNEXTLINE(concurrency-mt-unsafe): safe for a stream of one thread.
@@ -110,9 +111,9 @@ public:
             }
             // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay): a C string.
             const std::string_view name = entry_->d_name;
-            if (name != "." && name != "..") return std::string(name);
+            if (name != "." && name != "..") return name;
         }
-        return std::nullopt;
+        return {};
     }
     // Whether the last name is a directory, or a link to one.
     [[nodiscard]] bool isDirectory() const {

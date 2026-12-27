@@ -395,8 +395,9 @@ private:
     ui::Composer composer_;
     // The transcript entry whose message Up or Down put in the composer.
     std::size_t recalled_ = 0;
-    // Selected row of the command menu. The menu's entries are not stored:
-    // they are recomputed from the input, so they always match the composer.
+    // Selected row of the command menu, or of the paths for an `@` mention. The
+    // menu's entries are not stored: they are recomputed from the input, so they
+    // always match the composer.
     std::size_t command_selection_ = 0;
     // The paths for the `@` mention at the cursor.
     PathMentions mentions_;
@@ -613,7 +614,7 @@ std::string_view TerminalUi::footerKeys(const bool menu_open) const {
                    : "↑ / ↓ select   enter choose   type for other   esc dismiss";
     }
     if (picker_) return "↑ / ↓ select   enter choose   esc close";
-    if (!mentions_.matches().empty()) return "↑ / ↓ select   tab open folder   enter insert   esc close";
+    if (mentions_.size() != 0) return "↑ / ↓ select   tab open folder   enter insert   esc close";
     if (menu_open) return "↑ / ↓ select   tab complete   enter run";
     if (dictation_) return dictation_->recording() ? "ctrl + g finish   esc discard" : "esc discard";
     return session_.busy() ? "esc / ctrl + c interrupt   ctrl + q quit"
@@ -655,7 +656,11 @@ StyledLine TerminalUi::footerLine(const bool menu_open) const {
 std::vector<StyledLine> TerminalUi::overlayLines(const int width) const {
     if (question_) return questionLines(*question_, width);
     if (picker_) return pickerLines(*picker_, width);
-    if (!mentions_.matches().empty()) return mentionLines(mentions_, width);
+    if (mentions_.size() != 0) {
+        OpenPicker paths = mentions_.list(width);
+        paths.selected = command_selection_;
+        return pickerLines(paths, width);
+    }
     const std::vector<const SlashCommand*> matches = session_.commands().completions(composer_.text());
     if (matches.empty()) return {};
     return commandLines(matches, std::min(command_selection_, matches.size() - 1), width);
@@ -980,20 +985,14 @@ bool TerminalUi::handleCommandMenuKey(const tb_event& event) {
 // Up and Down select a path, Enter inserts it, and Tab inserts it but keeps a
 // folder open. Enter on a path that is already typed in full sends the message.
 bool TerminalUi::handleMentionKey(const tb_event& event) {
-    if (mentions_.matches().empty()) return false;
-    std::size_t selected = mentions_.selected();
-    if (moveSelection(selected, mentions_.matches().size(), event)) {
-        mentions_.select(selected);
-        return true;
-    }
+    if (mentions_.size() == 0) return false;
+    if (moveSelection(command_selection_, mentions_.size(), event)) return true;
     if (event.key == TB_KEY_ESC) {
         mentions_.dismiss();
         return true;
     }
     if (event.key != TB_KEY_TAB && event.key != TB_KEY_ENTER) return false;
-    const auto completion = mentions_.complete(event.key == TB_KEY_ENTER);
-    if (completion) composer_.replaceBeforeCursor(completion->start, completion->text);
-    return completion.has_value();
+    return mentions_.insert(composer_, command_selection_, event.key == TB_KEY_ENTER);
 }
 
 // Session shortcuts, sending and scrolling run before ordinary composer edits.
@@ -1082,7 +1081,7 @@ std::expected<void, std::string> TerminalUi::loop() {
         applyPendingEvents();
         session_.update(!picker_ && !question_);
         updateDictation();
-        if (mentions_.update(composer_.text(), composer_.cursor())) dirty_ = true;
+        if (mentions_.update(composer_, dirty_, command_selection_)) dirty_ = true;
         if (dirty_) TRY_VOID(checkTerminal(render(), "Could not render terminal UI"));
 
         const bool active = session_.busy();

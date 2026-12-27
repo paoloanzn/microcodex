@@ -8,7 +8,6 @@
 #include <string>
 #include <vector>
 
-#include "app/terminal/path_mentions.h"
 #include "app/terminal/styled_text.h"
 #include "libmicrocodex/sessions/slash_commands.h"
 #include "libmicrocodex/tools/ask_user_question.h"
@@ -33,8 +32,6 @@ std::vector<ui::StyledLine> pickerLines(const OpenPicker& picker, int width);
 // The menu of the slash commands that match what the user typed.
 std::vector<ui::StyledLine> commandLines(std::span<const SlashCommand* const> commands, std::size_t selected,
                                          int width);
-// The list of paths for the `@` mention being typed.
-std::vector<ui::StyledLine> mentionLines(const PathMentions& mentions, int width);
 // The question being answered, its options and the "Other" row.
 std::vector<ui::StyledLine> questionLines(const OpenQuestions& open, int width);
 

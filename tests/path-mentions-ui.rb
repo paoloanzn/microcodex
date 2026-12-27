@@ -46,6 +46,8 @@ PTY.spawn(app) do |reader, writer, pid|
   down = "\x1b[B"
   escape = "\x1b"
 
+  # A quoted `@` in a sentence is no mention.
+  send_message.call("what is \"@\"")
   # Enter inserts the best match, and Enter again sends.
   send_message.call("see @ALPH", "\r", "and @not-there")
   # Four levels below the window are searched, and no more.

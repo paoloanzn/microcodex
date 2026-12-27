@@ -3,12 +3,13 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <memory>
-#include <optional>
-#include <string>
 #include <string_view>
-#include <vector>
+
+#include "app/terminal/composer.h"
+#include "libmicrocodex/sessions/slash_commands.h"
 
 namespace microcodex {
 
@@ -16,7 +17,7 @@ namespace microcodex {
 // NOLINTNEXTLINE(readability-identifier-naming): named as a setting that stands out.
 inline constexpr std::size_t MAX_NESTING_LEVEL = 4;
 
-// The file and folder names of one folder, down to MAX_NESTING_LEVEL.
+// The names in one folder and the folders below it, down to MAX_NESTING_LEVEL.
 struct SearchWindow;
 
 // The list of paths for the `@` mention being typed. The folder part of the
@@ -25,51 +26,51 @@ struct SearchWindow;
 // own and kept while the mention is open. Without one this holds no memory.
 class PathMentions {
 public:
-    PathMentions() = default;
-    PathMentions(const PathMentions&) = delete;
-    PathMentions& operator=(const PathMentions&) = delete;
-    PathMentions(PathMentions&&) = delete;
-    PathMentions& operator=(PathMentions&&) = delete;
-    ~PathMentions() { close(); }
-
-    // Follows the composer and the running searches. Returns whether the list
-    // changed. Cheap when nothing did.
-    bool update(std::string_view text, std::size_t cursor);
+    // Follows the composer, when it may have been edited, and the running
+    // search. Returns whether the list may have changed. The selection goes
+    // back to the first path when it is not on the list any more.
+    bool update(ui::Composer& composer, bool edited, std::size_t& selected);
     // Whether update() can find more without any new typing.
     [[nodiscard]] bool searching() const { return searching_; }
     // Keeps the list closed until the cursor leaves this mention.
     void dismiss();
 
-    // The best matches first. Folders end with '/'.
-    [[nodiscard]] const std::vector<std::string>& matches() const { return matches_; }
-    [[nodiscard]] std::size_t selected() const { return selected_; }
-    void select(const std::size_t index) { selected_ = index; }
-
-    struct Completion {
-        // Where the mention starts. It ends at the cursor.
-        std::size_t start = 0;
-        std::string text;
-    };
-    // The mention with the selected path. A finished one ends with a space;
-    // otherwise a folder stays open for more typing. Nothing when the mention
-    // to finish is already typed in full.
-    [[nodiscard]] std::optional<Completion> complete(bool finish) const;
+    // The number of matches, best first.
+    [[nodiscard]] std::size_t size() const { return size_; }
+    // The list, with paths shortened to fit a screen of this width. Folders end with '/'.
+    [[nodiscard]] OpenPicker list(int width) const;
+    // Puts a path in the composer. A finished one gets a blank after it;
+    // otherwise a folder stays open for more typing. Returns false when the
+    // mention to finish is already typed in full.
+    bool insert(ui::Composer& composer, std::size_t index, bool finish) const;
 
 private:
-    void close();
-    std::shared_ptr<SearchWindow> window(std::string_view folder);
+    struct Release {
+        void operator()(SearchWindow* window) const;
+    };
+    using Window = std::unique_ptr<SearchWindow, Release>;
+    // Two texts in the window. Together they are the path.
+    struct Match {
+        std::size_t order;
+        const char* folder;
+        const char* name;
+    };
 
-    // Least recently used first.
-    std::vector<std::shared_ptr<SearchWindow>> windows_;
-    std::vector<std::string> matches_;
-    std::size_t selected_ = 0;
-    // The path typed so far, without the '@' and a quote after it.
-    std::string typed_;
+    // Runs on a thread of its own.
+    static void* search(void* shared) noexcept;
+    const SearchWindow& window(std::string_view folder);
+    void rank(std::string_view root, std::string_view query);
+    void close();
+
+    // The next window replaces the oldest one.
+    std::array<Window, 8> windows_;
+    std::size_t next_window_ = 0;
+    const SearchWindow* current_ = nullptr;
+    // One more than are listed.
+    std::array<Match, 51> matches_{};
+    std::size_t size_ = 0;
+    // Where the mention starts in the composer.
     std::size_t start_ = 0;
-    // How much of the window the matches were taken from.
-    std::size_t searched_bytes_ = 0;
-    bool open_ = false;
-    bool quoted_ = false;
     bool searching_ = false;
     bool dismissed_ = false;
 };
