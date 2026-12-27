@@ -437,7 +437,7 @@ printf 'RIFF1234WEBP two' > "$serve_project/two.webp"
 log=$TEST_WORKDIR/serve-images.log
 expect_process "T12.14: serve attaches the images of a message" 0 \
     run_with_mock image-prompt env CODEX_HOME="$image_home" PATH="$TEST_BIN_DIR:$PATH" \
-        sh -c "case_cwd=\$1; shift; ($serve_session) | sed \"s#\$case_cwd#PROJECT#g\"" serve-session "$serve_project" "$log" \
+        sh -c "case_cwd=\$1; shift; ($serve_session) | sed \"s#\$case_cwd#PROJECT#g\"" serve-session "$(cd "$serve_project" && pwd -P)" "$log" \
         '{"op":"send","text":"No image","images":["edit-target.txt"]}' \
         '{"op":"send","text":"Compare these","images":["one.gif","two.webp"]}' \
         "$log turn_completed" <<'STDOUT' 3<<'STDERR'
