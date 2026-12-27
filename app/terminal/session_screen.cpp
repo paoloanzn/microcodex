@@ -20,6 +20,7 @@
 #include <cstring>
 #include <expected>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -30,21 +31,15 @@
 
 #include "app/terminal/choice_lists.h"
 #include "app/terminal/composer.h"
-#include "app/terminal/dictation.h"
 #include "app/terminal/path_mentions.h"
 #include "app/terminal/styled_text.h"
 #include "app/terminal/termbox.h"
 #include "app/terminal/transcript.h"
-#include "libmicrocodex/command_execution/child_process.h"
 #include "libmicrocodex/error_return.h"
 #include "libmicrocodex/join_and_trim.h"
-#include "libmicrocodex/sessions/interactive.h"
-#include "libmicrocodex/sessions/slash_commands.h"
+#include "libmicrocodex/microcodex.h"
 #include "libmicrocodex/size_optimization.h"
 #include "libmicrocodex/text_encoding.h"
-#include "libmicrocodex/tools/ask_user_question.h"
-#include "libmicrocodex/turns/codex_api.h"
-#include "libmicrocodex/turns/progress_events.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -64,8 +59,6 @@ using ui::success_foreground;
 using ui::surface_background;
 using ui::textWidth;
 using ui::wrapStyledText;
-
-using Work = Session::Work;
 
 constexpr std::size_t maximum_tool_preview_bytes = std::size_t{16} * 1024;
 constexpr int animation_frame_milliseconds = 32;
@@ -113,35 +106,45 @@ struct TranscriptView {
     [[nodiscard]] std::size_t endLine() const { return first_line + static_cast<std::size_t>(rows - first_row); }
 };
 
+// A copy of a microcodex_event, which is only valid during its callback.
+struct ShownEvent {
+    microcodex_event_type type;
+    std::string turn_id;
+    std::string call_id;
+    std::string tool_name;
+    std::string text;
+    std::shared_ptr<const ShownEdit> edit;
+    bool succeeded;
+};
+
+ShownEvent copyEvent(const microcodex_event& event) {
+    return {
+        .type = event.type,
+        .turn_id = event.turn_id,
+        .call_id = event.call_id,
+        .tool_name = event.tool_name,
+        .text = std::string(event.text, event.text_length),
+        .edit = event.edit == nullptr ? nullptr : std::make_shared<const ShownEdit>(*event.edit),
+        .succeeded = event.succeeded,
+    };
+}
+
 class PendingEvents {
 public:
-    void push(const CodexEvent& event) noexcept {
+    void push(microcodex_event event) noexcept {
         try {
-            std::string text;
-            if (event.type != CodexEventType::TurnCompleted) {
-                const bool is_tool_event =
-                    event.type == CodexEventType::ToolStarted || event.type == CodexEventType::ToolFinished;
-                const std::size_t length =
-                    is_tool_event ? std::min(event.text.size(), maximum_tool_preview_bytes) : event.text.size();
-                text.assign(event.text, 0, length);
-                if (length != event.text.size()) {
-                    text += "\n[output truncated in UI]";
-                }
-            }
-
-            CodexEvent copy{
-                .type = event.type,
-                .turn_id = event.turn_id,
-                .call_id = event.call_id,
-                .tool_name = event.tool_name,
-                .text = std::move(text),
-                .edit = event.edit,
-                .succeeded = event.succeeded,
-            };
+            const bool is_tool_event =
+                event.type == MICROCODEX_EVENT_TOOL_STARTED || event.type == MICROCODEX_EVENT_TOOL_FINISHED;
+            const bool truncated = is_tool_event && event.text_length > maximum_tool_preview_bytes;
+            if (truncated) event.text_length = maximum_tool_preview_bytes;
+            // The answer was already streamed.
+            if (event.type == MICROCODEX_EVENT_TURN_COMPLETED) event.text_length = 0;
+            ShownEvent copy = copyEvent(event);
+            if (truncated) copy.text += "\n[output truncated in UI]";
 
             const std::lock_guard lock(mutex_);
-            if (copy.type == CodexEventType::TextDelta && !events_.empty() &&
-                events_.back().type == CodexEventType::TextDelta && events_.back().turn_id == copy.turn_id) {
+            if (copy.type == MICROCODEX_EVENT_TEXT_DELTA && !events_.empty() &&
+                events_.back().type == MICROCODEX_EVENT_TEXT_DELTA && events_.back().turn_id == copy.turn_id) {
                 // Model streams often contain many tiny deltas. Combining
                 // adjacent ones avoids one allocation and redraw per token.
                 events_.back().text += copy.text;
@@ -149,15 +152,14 @@ public:
             }
             events_.push_back(std::move(copy));
         } catch (...) {
-            // The emitter is a noexcept presentation boundary. Remember a
-            // dropped update so the UI can report it without throwing into
-            // the API's network callback.
+            // A callback of the library must not throw. Remember a dropped
+            // update so the UI can report it.
             dropped_event_.store(true, std::memory_order_relaxed);
         }
     }
 
-    std::vector<CodexEvent> take() {
-        std::vector<CodexEvent> result;
+    std::vector<ShownEvent> take() {
+        std::vector<ShownEvent> result;
         const std::lock_guard lock(mutex_);
         result.swap(events_);
         return result;
@@ -167,9 +169,21 @@ public:
 
 private:
     std::mutex mutex_;
-    std::vector<CodexEvent> events_;
+    std::vector<ShownEvent> events_;
     std::atomic<bool> dropped_event_ = false;
 };
+
+// Frees an object of the library.
+template <auto Free>
+struct Delete {
+    void operator()(auto* object) const { Free(object); }
+};
+
+std::string takeString(char* string) {
+    std::string copy = string == nullptr ? "" : string;
+    microcodex_string_free(string);
+    return copy;
+}
 
 struct TerminalGuard {
     TerminalGuard() = default;
@@ -305,19 +319,6 @@ void copyToClipboard(const std::string_view text) {
     sigaction(SIGPIPE, &previous, nullptr);
 }
 
-// Saves the image on the clipboard to a file and returns its path, or an empty
-// one when there is none. The file stays, for the model to look at again.
-std::string clipboardImage() {
-    constexpr const char* paste_command = R"(f=$(mktemp "${TMPDIR:-/tmp}/microcodex-image.XXXXXX") || exit
-{ if command -v osascript; then osascript -e 'set p to the clipboard as «class PNGf»' \
--e "set f to open for access POSIX file \"$f\" with write permission" -e 'write p to f' -e 'close access f'
-elif [ -n "$WAYLAND_DISPLAY" ] && command -v wl-paste; then wl-paste -t image/png >"$f"
-else xclip -selection clipboard -t image/png -o >"$f"; fi; } >&2
-if [ -s "$f" ]; then printf %s "$f"; else rm "$f"; fi)";
-    const auto result = runProgram({"/bin/sh", "-c", paste_command}, {}, {}, 5);
-    return result ? result->output : std::string{};
-}
-
 bool isScrollKey(const tb_event& event) {
     return event.key == TB_KEY_PGUP || event.key == TB_KEY_PGDN || event.key == TB_KEY_MOUSE_WHEEL_UP ||
            event.key == TB_KEY_MOUSE_WHEEL_DOWN;
@@ -338,11 +339,11 @@ std::expected<void, std::string> configureTerminal() {
 
 // The session on screen, and what keys do to it. It lives on one thread; the
 // worker reaches it only through `pending_`.
-class TerminalUi final : public SessionView {
+class TerminalUi {
 public:
-    TerminalUi(CodexApiConfig config, const SlashCommandRegistry& commands,
-               const volatile std::sig_atomic_t& end_requested)
-        : endpoint_(config.endpoint), end_requested_(end_requested), session_(std::move(config), commands, *this) {}
+    // `config` must outlive the UI.
+    TerminalUi(const microcodex_config* config, const volatile std::sig_atomic_t& end_requested)
+        : config_(config), end_requested_(end_requested) {}
 
     // Runs the UI until the user quits.
     std::expected<void, std::string> run();
@@ -351,11 +352,11 @@ private:
     std::expected<void, std::string> loop();
 
     // What the session shows. A turn's events wait in `pending_` for this thread.
-    void turnEvent(const CodexEvent& event) override { pending_.push(event); }
-    void show(const CodexEvent& event) override;
-    void openPicker(OpenPicker picker) override;
-    void askQuestions(const std::vector<UserQuestion>& questions) override;
-    void busyChanged() override;
+    void handleSessionEvent(const microcodex_event& event);
+    void show(const ShownEvent& event);
+    void openPicker(const microcodex_picker& picker);
+    void askQuestions(std::span<const microcodex_question> questions);
+    void busyChanged();
     void addMessage(EntryKind kind, std::string_view text);
     void addNoticeOnce(EntryKind kind, std::string_view text);
     void applyPendingEvents();
@@ -374,8 +375,10 @@ private:
     [[nodiscard]] int renderWorkingFrame() const;
 
     // Messages and slash commands.
+    [[nodiscard]] bool busy() const { return microcodex_session_busy(session_.get()); }
+    [[nodiscard]] std::vector<microcodex_command> matchingCommands() const;
     void submitInput();
-    bool runCommand(std::string_view line);
+    bool runCommand(const std::string& line);
 
     // Mouse selection.
     [[nodiscard]] std::optional<TextPoint> transcriptPoint(const tb_event& event) const;
@@ -391,7 +394,7 @@ private:
     void handleKey(const tb_event& event);
     void handleQuestionKey(OpenQuestions& open, const tb_event& event);
     void answerQuestion(OpenQuestions& open);
-    void handlePickerKey(OpenPicker& picker, const tb_event& event);
+    void handlePickerKey(Picker& picker, const tb_event& event);
     bool handleCommandMenuKey(const tb_event& event);
     bool handleMentionKey(const tb_event& event);
     void pasteImage();
@@ -417,18 +420,18 @@ private:
     // The paths for the `@` mention at the cursor.
     PathMentions mentions_;
     // The open slash-command picker. While it is set it takes the keys.
-    std::optional<OpenPicker> picker_;
+    std::optional<Picker> picker_;
     // The open ask_user_question panel. While it is set it takes the keys.
     std::optional<OpenQuestions> question_;
 
     // The recording or transcription that runs. Its text goes to the composer.
-    std::optional<Dictation> dictation_;
-    std::string endpoint_;
+    std::unique_ptr<microcodex_dictation, Delete<microcodex_dictation_free>> dictation_;
+    const microcodex_config* config_;
 
     // What the footer shows.
     std::string status_ = "Ready";
     std::string pull_request_;
-    Session::Status agent_;
+    std::unique_ptr<microcodex_status, Delete<microcodex_status_free>> agent_;
 
     std::chrono::steady_clock::time_point turn_started_at_;
     int working_row_ = -1;
@@ -441,7 +444,7 @@ private:
     const volatile std::sig_atomic_t& end_requested_;
 
     // Destroyed first: its worker uses the members above.
-    Session session_;
+    std::unique_ptr<microcodex_session, Delete<microcodex_session_free>> session_;
 };
 
 void TerminalUi::addMessage(const EntryKind kind, const std::string_view text) {
@@ -452,7 +455,16 @@ void TerminalUi::addNoticeOnce(const EntryKind kind, const std::string_view text
     if (transcript_.entries().empty() || transcript_.entries().back().text != text) addMessage(kind, text);
 }
 
-void TerminalUi::show(const CodexEvent& event) {
+void TerminalUi::handleSessionEvent(const microcodex_event& event) {
+    switch (event.type) {
+        case MICROCODEX_EVENT_PICKER: openPicker(*event.picker); break;
+        case MICROCODEX_EVENT_QUESTIONS: askQuestions({event.questions, event.question_count}); break;
+        case MICROCODEX_EVENT_BUSY_CHANGED: busyChanged(); break;
+        default: show(copyEvent(event)); break;
+    }
+}
+
+void TerminalUi::show(const ShownEvent& event) {
     const auto add_tool_call = [&](const std::string& arguments) {
         transcript_.add({.kind = EntryKind::Tool,
                          .turn_id = event.turn_id,
@@ -462,20 +474,20 @@ void TerminalUi::show(const CodexEvent& event) {
                          .finished = false});
     };
     switch (event.type) {
-        case CodexEventType::TurnStarted:
+        case MICROCODEX_EVENT_TURN_STARTED:
             status_ = "Thinking...";
             question_.reset();
             turn_started_at_ = std::chrono::steady_clock::now();
             break;
 
-        case CodexEventType::TextDelta: transcript_.appendAnswer(event.turn_id, event.text); break;
+        case MICROCODEX_EVENT_TEXT_DELTA: transcript_.appendAnswer(event.turn_id, event.text); break;
 
-        case CodexEventType::ToolStarted:
+        case MICROCODEX_EVENT_TOOL_STARTED:
             add_tool_call(event.text);
             status_ = concat({"Running ", event.tool_name, "..."});
             break;
 
-        case CodexEventType::ToolFinished: {
+        case MICROCODEX_EVENT_TOOL_FINISHED: {
             if (transcript_.findTool(event.call_id) == nullptr) add_tool_call({});
             // Keep the arguments received in ToolStarted. Codex's transcript
             // shows what was called and the result as two distinct rows.
@@ -485,56 +497,61 @@ void TerminalUi::show(const CodexEvent& event) {
             break;
         }
 
-        case CodexEventType::TurnCompleted:
-            // response_stream.cpp turns endpoints that only provide a final message into
+        case MICROCODEX_EVENT_TURN_COMPLETED:
+            // The library turns endpoints that only provide a final message into
             // one TextDelta before emitting TurnCompleted. The queue therefore
             // omits the completion event's duplicate copy of the full answer.
             transcript_.finishAnswers(event.turn_id);
             status_ = "Ready";
             break;
 
-        case CodexEventType::TurnInterrupted:
+        case MICROCODEX_EVENT_TURN_INTERRUPTED:
             transcript_.finishAnswers(event.turn_id);
             addNoticeOnce(EntryKind::Notice, event.text);
             status_ = "Turn interrupted";
             break;
 
-        case CodexEventType::UserMessage:
+        case MICROCODEX_EVENT_USER_MESSAGE:
             steering_ = false;
             addMessage(EntryKind::User, event.text);
             break;
 
-        case CodexEventType::HookMessage:
-        case CodexEventType::Notice: addMessage(EntryKind::Notice, event.text); break;
+        case MICROCODEX_EVENT_HOOK:
+        case MICROCODEX_EVENT_NOTICE: addMessage(EntryKind::Notice, event.text); break;
 
-        case CodexEventType::Conversation:
+        case MICROCODEX_EVENT_CONVERSATION:
             transcript_.clear();
             scroll_ = 0;
             break;
 
-        case CodexEventType::Status: status_ = event.text; break;
-        case CodexEventType::Draft:
+        case MICROCODEX_EVENT_PROGRESS: status_ = event.text; break;
+        case MICROCODEX_EVENT_DRAFT:
             composer_.setText(event.text);
             mentions_.dismiss();
             break;
-        case CodexEventType::Copy:
+        case MICROCODEX_EVENT_COPY:
             copyToClipboard(event.text);
             status_ = "Copied to clipboard";
             break;
-        case CodexEventType::PullRequest: pull_request_ = event.text; break;
+        case MICROCODEX_EVENT_PULL_REQUEST: pull_request_ = event.text; break;
 
-        case CodexEventType::Error:
+        case MICROCODEX_EVENT_ERROR:
             transcript_.finishAnswers(event.turn_id);
             addNoticeOnce(EntryKind::Error, event.text);
             status_ = "Turn failed";
             break;
+
+        // handleSessionEvent() has handled these.
+        case MICROCODEX_EVENT_PICKER:
+        case MICROCODEX_EVENT_QUESTIONS:
+        case MICROCODEX_EVENT_BUSY_CHANGED: break;
     }
     if (transcript_.trim()) selection_.reset();
 }
 
 void TerminalUi::applyPendingEvents() {
-    const std::vector<CodexEvent> events = pending_.take();
-    for (const CodexEvent& event : events) show(event);
+    const std::vector<ShownEvent> events = pending_.take();
+    for (const ShownEvent& event : events) show(event);
     if (!events.empty()) {
         refreshAgentStatus();
         dirty_ = true;
@@ -547,50 +564,62 @@ void TerminalUi::applyPendingEvents() {
 
 // Copies what the footer shows about the agent and its commands. Called after
 // each event that can change it.
-void TerminalUi::refreshAgentStatus() { agent_ = session_.status(); }
+void TerminalUi::refreshAgentStatus() { agent_.reset(microcodex_session_status(session_.get())); }
 
 // Puts a finished transcript in the composer, for the user to edit and send.
 void TerminalUi::updateDictation() {
     if (!dictation_) return;
-    const bool recording = dictation_->recording();
-    const auto text = dictation_->update();
+    const bool recording = microcodex_dictation_recording(dictation_.get());
+    const bool done = microcodex_dictation_done(dictation_.get());
     // A recording can also end on its own.
-    if (dictation_->recording() != recording) dirty_ = true;
-    if (!text) return;
+    if (microcodex_dictation_recording(dictation_.get()) != recording) dirty_ = true;
+    if (!done) return;
+    char* error = nullptr;
+    char* heard = microcodex_dictation_text(dictation_.get(), &error);
+    const bool succeeded = heard != nullptr;
+    const std::string text = takeString(succeeded ? heard : error);
     dictation_.reset();
     dirty_ = true;
-    if (!*text) {
-        addMessage(EntryKind::Error, text->error());
-    } else if ((*text)->empty()) {
+    if (!succeeded) {
+        addMessage(EntryKind::Error, text);
+    } else if (text.empty()) {
         status_ = "No speech heard";
     } else {
         const std::string_view before = composer_.text().substr(0, composer_.cursor());
         if (!before.empty() && !isSpace(before.back())) composer_.insertText(" ");
-        composer_.insertText(**text);
+        composer_.insertText(text);
     }
 }
 
 void TerminalUi::busyChanged() {
     applyPendingEvents();
-    if (session_.busy()) {
+    const bool turn = microcodex_session_work(session_.get()) == MICROCODEX_WORK_TURN;
+    if (busy()) {
         turn_started_at_ = std::chrono::steady_clock::now();
-        status_ = session_.work() == Work::Turn ? "Starting turn..." : "Running command...";
-    } else if (session_.work() != Work::Turn) {
+        status_ = turn ? "Starting turn..." : "Running command...";
+    } else if (!turn) {
         status_ = "Ready";
     }
     refreshAgentStatus();
     dirty_ = true;
 }
 
-void TerminalUi::openPicker(OpenPicker picker) {
-    if (picker.options.empty()) return;
-    picker.selected = std::min(picker.selected, picker.options.size() - 1);
-    picker_ = std::move(picker);
+void TerminalUi::openPicker(const microcodex_picker& picker) {
+    if (picker.option_count == 0) return;
+    picker_ = Picker{.title = picker.title,
+                     .choices = copyChoices({picker.options, picker.option_count}),
+                     .selected = std::min(picker.selected, picker.option_count - 1)};
 }
 
-void TerminalUi::askQuestions(const std::vector<UserQuestion>& questions) {
-    question_ = OpenQuestions{.questions = questions};
-    question_->checked.assign(question_->current().options.size(), false);
+void TerminalUi::askQuestions(const std::span<const microcodex_question> questions) {
+    question_.emplace();
+    for (const microcodex_question& question : questions) {
+        question_->questions.push_back({.text = question.question,
+                                        .header = question.header,
+                                        .choices = copyChoices({question.options, question.option_count}),
+                                        .multi_select = question.multi_select});
+    }
+    question_->checked.assign(question_->current().choices.size(), false);
 }
 
 StyledLine TerminalUi::workingLine() const {
@@ -601,8 +630,9 @@ StyledLine TerminalUi::workingLine() const {
     appendSpan(line, solid_bullet ? "• " : "◦ ", solid_bullet ? TB_DEFAULT : muted_foreground | TB_DIM);
 
     std::string_view label = "Working";
-    if (session_.work() == Work::Compaction) label = "Compacting context";
-    if (session_.work() == Work::Listing) label = "Loading conversations";
+    const microcodex_work work = microcodex_session_work(session_.get());
+    if (work == MICROCODEX_WORK_COMPACTION) label = "Compacting context";
+    if (work == MICROCODEX_WORK_LISTING) label = "Loading conversations";
     constexpr int padding = 10;
     constexpr int band_half_width = 5;
     const int period = static_cast<int>(label.size()) + (padding * 2);
@@ -621,6 +651,14 @@ StyledLine TerminalUi::workingLine() const {
     return line;
 }
 
+// The settings and usage in the footer.
+std::string agentSummary(const microcodex_status& agent) {
+    std::string text = concat({agent.model, " ", agent.reasoning_effort, agent.fast_mode ? " fast" : "", "  ·  ",
+                               std::to_string(agent.context_percent), "% context  ·  "});
+    if (agent.background_commands != 0) text += std::to_string(agent.background_commands) + " running /ps  ·  ";
+    return text;
+}
+
 // The keys that work right now.
 std::string_view TerminalUi::footerKeys(const bool menu_open) const {
     if (question_) {
@@ -631,25 +669,24 @@ std::string_view TerminalUi::footerKeys(const bool menu_open) const {
     if (picker_) return "↑ / ↓ select   enter choose   esc close";
     if (mentions_.size() != 0) return "↑ / ↓ select   tab open folder   enter insert   esc close";
     if (menu_open) return "↑ / ↓ select   tab complete   enter run";
-    if (dictation_) return dictation_->recording() ? "ctrl + g finish   esc discard" : "esc discard";
-    return session_.busy() ? "esc / ctrl + c interrupt   ctrl + q quit"
-                           : "enter send   ctrl + j newline   ctrl + r reset   ctrl + d quit";
+    if (dictation_)
+        return microcodex_dictation_recording(dictation_.get()) ? "ctrl + g finish   esc discard" : "esc discard";
+    return busy() ? "esc / ctrl + c interrupt   ctrl + q quit"
+                  : "enter send   ctrl + j newline   ctrl + r reset   ctrl + d quit";
 }
 
 StyledLine TerminalUi::footerLine(const bool menu_open) const {
-    const bool active = session_.busy();
+    const bool active = busy();
     std::string text = "  ";
     if (!active && status_ != "Ready") text += status_ + "  ·  ";
-    text +=
-        concat({agent_.model, " ", agent_.effort, "  ·  ", std::to_string(agent_.context.percent), "% context  ·  "});
-    if (agent_.background_commands != 0) text += std::to_string(agent_.background_commands) + " running /ps  ·  ";
+    text += agentSummary(*agent_);
 
     std::string keys(footerKeys(menu_open));
     if (scroll_ != 0) keys += "   scroll " + std::to_string(scroll_);
 
     StyledLine line;
     if (dictation_) {
-        const bool recording = dictation_->recording();
+        const bool recording = microcodex_dictation_recording(dictation_.get());
         appendSpan(line, recording ? "  ● Recording" : "  Transcribing...",
                    recording ? error_foreground : muted_foreground);
     }
@@ -666,17 +703,30 @@ StyledLine TerminalUi::footerLine(const bool menu_open) const {
     return line;
 }
 
+// The commands whose name starts with what follows the '/' in the composer.
+std::vector<microcodex_command> TerminalUi::matchingCommands() const {
+    const std::string_view input = composer_.text();
+    if (!input.starts_with('/')) return {};
+    std::size_t count = 0;
+    const microcodex_command* const commands = microcodex_session_commands(session_.get(), &count);
+    std::vector<microcodex_command> matches;
+    for (const microcodex_command& command : std::span(commands, count)) {
+        if (std::string_view(command.name).starts_with(input.substr(1))) matches.push_back(command);
+    }
+    return matches;
+}
+
 // The open questions or picker, or the paths or commands matching the
 // composer input, wrapped to the terminal width.
 std::vector<StyledLine> TerminalUi::overlayLines(const int width) const {
     if (question_) return questionLines(*question_, width);
     if (picker_) return pickerLines(*picker_, width);
     if (mentions_.size() != 0) {
-        OpenPicker paths = mentions_.list(width);
+        Picker paths = mentions_.list(width);
         paths.selected = command_selection_;
         return pickerLines(paths, width);
     }
-    const std::vector<const SlashCommand*> matches = session_.commands().completions(composer_.text());
+    const std::vector<microcodex_command> matches = matchingCommands();
     if (matches.empty()) return {};
     return commandLines(matches, std::min(command_selection_, matches.size() - 1), width);
 }
@@ -732,7 +782,7 @@ int TerminalUi::render() {
 
     const Prompt prompt = promptLines(width);
     const std::vector<StyledLine> overlay = overlayLines(width);
-    const ComposerLayout layout = composerLayout(prompt, height, session_.busy(), overlay.size());
+    const ComposerLayout layout = composerLayout(prompt, height, busy(), overlay.size());
     const int body_rows = std::max(0, height - layout.lowerRows());
     drawTranscript(body_rows);
 
@@ -773,8 +823,8 @@ void TerminalUi::submitInput() {
         return;
     }
     // Showing the message, because it started a turn or was read, clears this.
-    steering_ = session_.busy();
-    if (!session_.send(message)) {
+    steering_ = busy();
+    if (!microcodex_session_send(session_.get(), message.c_str())) {
         // Only a turn reads messages. The input stays in the composer.
         steering_ = false;
         return;
@@ -784,10 +834,10 @@ void TerminalUi::submitInput() {
 }
 
 // Runs `line` when it names a slash command, which can fill the composer again.
-bool TerminalUi::runCommand(const std::string_view line) {
+bool TerminalUi::runCommand(const std::string& line) {
     ui::Composer input = composer_;
     composer_.clear();
-    if (!session_.runCommand(line)) {
+    if (!microcodex_session_run_command(session_.get(), line.c_str())) {
         composer_ = std::move(input);
         return false;
     }
@@ -842,7 +892,7 @@ void TerminalUi::finishSelection(TextSelection& selection) {
         return;
     }
     if (std::string text = selectedText(selection); !text.empty()) {
-        show({.type = CodexEventType::Copy, .text = std::move(text)});
+        show({.type = MICROCODEX_EVENT_COPY, .text = std::move(text), .succeeded = true});
     }
     dirty_ = true;
 }
@@ -909,8 +959,8 @@ void TerminalUi::handleKey(const tb_event& event) {
 // multi_select), any other text goes to the "Other" row, and Esc or Ctrl-C
 // closes the panel so the user can write a message instead.
 void TerminalUi::handleQuestionKey(OpenQuestions& open, const tb_event& event) {
-    const UserQuestion& question = open.current();
-    const std::size_t options = question.options.size();
+    const Question& question = open.current();
+    const std::size_t options = question.choices.size();
     const bool on_other = open.onOther();
     if (moveSelection(open.selected, options + 1, event)) return;
     if (event.key == TB_KEY_ESC || event.key == TB_KEY_CTRL_C) {
@@ -942,38 +992,44 @@ void TerminalUi::handleQuestionKey(OpenQuestions& open, const tb_event& event) {
 // the panel and sends all answers as the next user message. The composer
 // keeps any draft.
 void TerminalUi::answerQuestion(OpenQuestions& open) {
-    const UserQuestion& question = open.current();
+    const Question& question = open.current();
     std::string answer;
     if (question.multi_select) {
-        for (std::size_t index = 0; index < question.options.size(); ++index) {
+        for (std::size_t index = 0; index < question.choices.size(); ++index) {
             if (!open.checked[index]) continue;
             if (!answer.empty()) answer += ", ";
-            answer += question.options[index].label;
+            answer += question.choices[index].label;
         }
         if (!open.other.empty()) answer += (answer.empty() ? "" : ", ") + open.other;
     } else {
-        answer = open.onOther() ? open.other : question.options[open.selected].label;
+        answer = open.onOther() ? open.other : question.choices[open.selected].label;
     }
     if (answer.empty()) return;
     open.answers.push_back(std::move(answer));
     open.other.clear();
     open.selected = 0;
     if (open.answers.size() < open.questions.size()) {
-        open.checked.assign(open.current().options.size(), false);
+        open.checked.assign(open.current().choices.size(), false);
         return;
     }
     const std::vector<std::string> answers = std::move(open.answers);
+    std::vector<const char*> given;
+    given.reserve(answers.size());
+    for (const std::string& text : answers) given.push_back(text.c_str());
     question_.reset();
     scroll_ = 0;
-    if (const auto sent = session_.answer(answers); !sent) addMessage(EntryKind::Error, sent.error());
+    char* error = nullptr;
+    if (!microcodex_session_answer(session_.get(), given.data(), given.size(), &error)) {
+        addMessage(EntryKind::Error, takeString(error));
+    }
 }
 
-void TerminalUi::handlePickerKey(OpenPicker& picker, const tb_event& event) {
-    if (moveSelection(picker.selected, picker.options.size(), event)) return;
+void TerminalUi::handlePickerKey(Picker& picker, const tb_event& event) {
+    if (moveSelection(picker.selected, picker.choices.size(), event)) return;
     if (event.key == TB_KEY_ESC || event.key == TB_KEY_CTRL_C) {
         picker_.reset();
     } else if (event.key == TB_KEY_ENTER) {
-        const std::string line = std::move(picker.options[picker.selected].command);
+        const std::string line = std::move(picker.choices[picker.selected].command);
         picker_.reset();
         runCommand(line);
     }
@@ -981,14 +1037,14 @@ void TerminalUi::handlePickerKey(OpenPicker& picker, const tb_event& event) {
 
 // Up and Down select a command, Tab completes its name, and Enter runs it.
 bool TerminalUi::handleCommandMenuKey(const tb_event& event) {
-    const std::vector<const SlashCommand*> matches = session_.commands().completions(composer_.text());
+    const std::vector<microcodex_command> matches = matchingCommands();
     if (matches.empty()) return false;
     std::size_t selected = std::min(command_selection_, matches.size() - 1);
-    const SlashCommand& command = *matches[selected];
+    const microcodex_command& command = matches[selected];
     if (moveSelection(selected, matches.size(), event)) {
         command_selection_ = selected;
     } else if (event.key == TB_KEY_TAB) {
-        composer_.setText(concat({"/", command.name, command.hint.empty() ? "" : " "}));
+        composer_.setText(concat({"/", command.name, *command.arguments == '\0' ? "" : " "}));
     } else if (event.key == TB_KEY_ENTER) {
         composer_.setText(concat({"/", command.name}));
         submitInput();
@@ -1012,7 +1068,8 @@ bool TerminalUi::handleMentionKey(const tb_event& event) {
 }
 
 void TerminalUi::pasteImage() {
-    if (!composer_.attachImage(clipboardImage(), composer_.cursor())) status_ = "No image on the clipboard";
+    const std::string path = takeString(microcodex_clipboard_image());
+    if (!composer_.attachImage(path, composer_.cursor())) status_ = "No image on the clipboard";
 }
 
 // Session shortcuts, sending and scrolling run before ordinary composer edits.
@@ -1026,17 +1083,17 @@ bool TerminalUi::handleSessionKey(const tb_event& event) {
         case TB_KEY_ESC: interruptOrClearInput(); return true;
         case TB_KEY_CTRL_G:
             if (dictation_) {
-                dictation_->finish();
+                microcodex_dictation_finish(dictation_.get());
             } else {
-                dictation_.emplace(endpoint_);
+                dictation_.reset(microcodex_dictation_start(config_));
             }
             return true;
         case TB_KEY_CTRL_D:
-            if (session_.busy() || !composer_.text().empty()) return false;
+            if (busy() || !composer_.text().empty()) return false;
             [[fallthrough]];
-        case TB_KEY_CTRL_Q: session_.runCommand("/quit"); return true;
+        case TB_KEY_CTRL_Q: microcodex_session_run_command(session_.get(), "/quit"); return true;
         case TB_KEY_CTRL_R:
-            session_.runCommand("/new");
+            microcodex_session_run_command(session_.get(), "/new");
             refreshAgentStatus();
             return true;
         case TB_KEY_CTRL_L: tb_invalidate(); return true;
@@ -1067,8 +1124,8 @@ void TerminalUi::handleComposerKey(const tb_event& event) {
 void TerminalUi::interruptOrClearInput() {
     if (dictation_) {
         dictation_.reset();
-    } else if (session_.busy()) {
-        session_.interrupt();
+    } else if (busy()) {
+        microcodex_session_interrupt(session_.get());
         status_ = "Interrupting turn...";
     } else if (!composer_.empty()) {
         composer_.clear();
@@ -1098,14 +1155,14 @@ void TerminalUi::recallMessage(const bool older) {
 }
 
 std::expected<void, std::string> TerminalUi::loop() {
-    while (!session_.ended() && end_requested_ == 0) {
+    while (!microcodex_session_ended(session_.get()) && end_requested_ == 0) {
         applyPendingEvents();
-        session_.update(!picker_ && !question_);
+        microcodex_session_update(session_.get(), !picker_ && !question_);
         updateDictation();
         if (mentions_.update(composer_, dirty_, command_selection_)) dirty_ = true;
         if (dirty_) TRY_VOID(checkTerminal(render(), "Could not render terminal UI"));
 
-        const bool active = session_.busy();
+        const bool active = busy();
         tb_event event{};
         const bool waiting = active || mentions_.searching();
         const int polled = terminal::peekEvent(&event, waiting ? animation_frame_milliseconds : idle_poll_milliseconds);
@@ -1124,7 +1181,13 @@ std::expected<void, std::string> TerminalUi::loop() {
 }
 
 std::expected<void, std::string> TerminalUi::run() {
-    TRY_VOID(session_.open());
+    char* error = nullptr;
+    session_.reset(microcodex_session_new(
+        config_,
+        [](void* ui, const microcodex_event* event) { static_cast<TerminalUi*>(ui)->handleSessionEvent(*event); },
+        [](void* ui, const microcodex_event* event) { static_cast<TerminalUi*>(ui)->pending_.push(*event); }, this,
+        &error));
+    if (!session_ || !microcodex_session_open(session_.get(), &error)) return std::unexpected(takeString(error));
     refreshAgentStatus();
     TRY_VOID(checkTerminal(tb_init(), "Could not initialize terminal UI"));
     const TerminalGuard terminal;
@@ -1134,9 +1197,9 @@ std::expected<void, std::string> TerminalUi::run() {
 
 }  // namespace
 
-std::expected<void, std::string> runInteractive(CodexApiConfig config, const SlashCommandRegistry& commands,
+std::expected<void, std::string> runInteractive(const microcodex_config* config,
                                                 const volatile std::sig_atomic_t& end_requested) {
-    return TerminalUi(std::move(config), commands, end_requested).run();
+    return TerminalUi(config, end_requested).run();
 }
 
 }  // namespace microcodex

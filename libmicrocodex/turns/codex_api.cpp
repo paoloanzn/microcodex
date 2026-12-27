@@ -152,9 +152,9 @@ bool selectModel(CodexApiConfig& config, const std::string_view model) {
     return true;
 }
 
-void applyOAuthCredentials(CodexApiConfig& config, const OAuthCredentials& credentials) {
-    config.access_token = credentials.access_token;
-    config.account_id = credentials.account_id;
+bool usesFastMode(const CodexApiConfig& config) {
+    const ModelContextLimits* model = findModelContextLimits(config.models, config.model);
+    return model != nullptr && model->has_fast_mode && config.fast_mode.value_or(model->fast_by_default);
 }
 
 std::expected<void, std::string> loadModelCatalog(CodexApiConfig& config) {
@@ -529,6 +529,7 @@ std::expected<CodexApiStatus, std::string> CodexApi::status() const {
     CodexApiStatus status{
         .model = config_.model,
         .reasoning_effort = config_.reasoning_effort,
+        .fast_mode = usesFastMode(config_),
         .saved_turns = conversation_file_ ? conversation_file_->turnCount() : 0,
         .context_tokens = tokens,
         .context_limit_tokens = config_.compaction.context_limit_tokens,
@@ -549,6 +550,17 @@ std::expected<void, std::string> CodexApi::setReasoningEffort(std::string effort
     const std::lock_guard lock(turn_mutex_);
     TRY_VOID(requireIdle("change the reasoning effort"));
     config_.reasoning_effort = std::move(effort);
+    return {};
+}
+
+std::expected<void, std::string> CodexApi::setFastMode(const bool on) {
+    const std::lock_guard lock(turn_mutex_);
+    TRY_VOID(requireIdle("change fast mode"));
+    const ModelContextLimits* model = findModelContextLimits(config_.models, config_.model);
+    if (on && (model == nullptr || !model->has_fast_mode)) {
+        return std::unexpected("The models catalog has no fast mode for " + config_.model);
+    }
+    config_.fast_mode = on;
     return {};
 }
 
@@ -604,6 +616,16 @@ std::string CodexApi::reasoningEffort() const {
     return config_.reasoning_effort;
 }
 
+bool CodexApi::fastMode() const {
+    const std::lock_guard lock(turn_mutex_);
+    return usesFastMode(config_);
+}
+
+std::optional<bool> CodexApi::fastModeChoice() const {
+    const std::lock_guard lock(turn_mutex_);
+    return config_.fast_mode;
+}
+
 std::size_t CodexApi::requestedContextWindow() const {
     const std::lock_guard lock(turn_mutex_);
     return config_.context_window_tokens;
@@ -648,6 +670,7 @@ std::expected<std::string, std::string> CodexApi::buildRequestBody(const std::sp
         .tools = toolDefinitions(config_.tools),
         .may_call_tools = final_item.empty() || final_item == compaction_trigger_item,
         .reasoning_effort = config_.reasoning_effort,
+        .fast_mode = usesFastMode(config_),
         .session_id = session_id_,
         .installation_id = installation_id_,
         .compaction_generation = context_.compaction_generation,

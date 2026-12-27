@@ -65,6 +65,7 @@ The body is built by `CodexApi::buildRequestBody()`:
 | `input` | The [AGENTS.md](#agentsmd-files) message when there is one, then every item in `context_.items`, in order. |
 | `tools`, `tool_choice`, `parallel_tool_calls` | The tool definitions, `"auto"` and `true`. Only a request for a [text summary](context-compaction.md#the-text-summary) has `"none"`. |
 | `reasoning` | `{"effort": …}`. The value `persistent` is sent as `disabled`, and `ultra` as `max`. |
+| `service_tier` | `"priority"` in [fast mode](../reference/cli.md#fast-mode), otherwise left out. |
 | `store` | `false`: the server keeps nothing, so every request carries the full conversation. |
 | `stream` | `true`. |
 | `include` | `["reasoning.encrypted_content"]`, so reasoning items can be replayed. |
@@ -73,7 +74,7 @@ The body is built by `CodexApi::buildRequestBody()`:
 
 ### AGENTS.md files
 
-At startup `makeCodingAgentConfig()` calls `loadInstructions()`
+At startup `setUpCodingAgent()` calls `loadInstructions()`
 (`agents_md.cpp`), which looks for instructions in these directories, in order:
 
 1. `$CODEX_HOME`, for every project.
@@ -226,7 +227,8 @@ on disk are not undone.
 
 ## Events
 
-A front end sees a turn as a sequence of `CodexEvent` values (`progress_events.h`).
+A turn is a sequence of `CodexEvent` values (`progress_events.h`). A front end
+gets each as the `microcodex_event` of the same name.
 A successful turn with one tool call emits:
 
 ```text

@@ -72,17 +72,6 @@ std::optional<CommandResult> SlashCommandRegistry::dispatch(const std::string_vi
     return command->run(line->arguments, session);
 }
 
-std::vector<const SlashCommand*> SlashCommandRegistry::completions(const std::string_view input) const {
-    std::vector<const SlashCommand*> matches;
-    if (!input.starts_with('/')) return matches;
-    const std::string_view prefix = input.substr(1);
-    if (!std::ranges::all_of(prefix, isCommandNameCharacter)) return matches;
-    for (const SlashCommand& command : commands_) {
-        if (command.name.starts_with(prefix)) matches.push_back(&command);
-    }
-    return matches;
-}
-
 }  // namespace microcodex
 
 MICROCODEX_SIZE_END

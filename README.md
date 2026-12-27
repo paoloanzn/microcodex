@@ -85,6 +85,10 @@ Accepted values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`,
 rejected with an error. The value is sent to the API as the request's
 `reasoning.effort` field, the same field the official Codex client uses.
 
+For faster answers, pass `--fast`, set `MICROCODEX_FAST=1` or type `/fast` in a
+session. Fast mode uses more of your plan on most models, and not every model
+has it.
+
 > [!WARNING]
 > MicroCodex is not a sandbox. Before starting the user's shell, it applies a
 > simple lexical denylist that blocks forced file removal (`rm -f`/`rm -rf`),
@@ -135,7 +139,7 @@ The executable is written to `build/microcodex`. Run the test suite with `make t
 
 ### Using MicroCodex in your own application
 
-Everything but the user interface is a library, libmicrocodex, with a C API that other languages can call. `make lib` builds `build/libmicrocodex.a` and a shared library; the API is in [`libmicrocodex/microcodex.h`](libmicrocodex/microcodex.h). See [libmicrocodex in other applications](docs/concepts/architecture.md#libmicrocodex-in-other-applications).
+Everything but the user interface is a library, libmicrocodex, with a C API that other languages can call. The `microcodex` program is built on the same API, so your application can do everything it does. `make lib` builds `build/libmicrocodex.a` and a shared library; the API is in [`libmicrocodex/microcodex.h`](libmicrocodex/microcodex.h). See [libmicrocodex in other applications](docs/concepts/architecture.md#libmicrocodex-in-other-applications).
 
 ## Known bugs and issues
 

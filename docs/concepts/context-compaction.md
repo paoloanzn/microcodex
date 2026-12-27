@@ -45,7 +45,7 @@ which uses a plan's allowance faster.
 override the catalog values. Setting `MICROCODEX_COMPACT_AT_TOKENS=0` turns
 automatic compaction off, also in the background.
 
-`main.cpp` keeps the whole catalog in `CodexApiConfig::models`.
+`CodexApiConfig::models` keeps the whole catalog.
 `CodexApi::setModel()`, called by `/model`, replaces the first two values with
 the new model's and keeps the `MICROCODEX_COMPACT_AT_TOKENS` override. Both it
 and `CodexApi::setContextWindow()`, called by `/context`, do so with

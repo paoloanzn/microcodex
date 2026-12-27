@@ -9,20 +9,20 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "app/terminal/composer.h"
 #include "app/terminal/markdown.h"
 #include "app/terminal/shell_highlight.h"
 #include "app/terminal/styled_text.h"
-#include "libmicrocodex/conversations/history_items.h"
 #include "libmicrocodex/join_and_trim.h"
+#include "libmicrocodex/json.h"
+#include "libmicrocodex/microcodex.h"
 #include "libmicrocodex/size_optimization.h"
-#include "libmicrocodex/tools/ask_user_question.h"
-#include "libmicrocodex/tools/declaration.h"
-#include "libmicrocodex/tools/edit.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -50,14 +50,11 @@ constexpr uintattr_t faint_foreground = 240;
 constexpr uintattr_t added_background = 22;
 constexpr uintattr_t removed_background = 52;
 
-std::size_t editBytes(const std::shared_ptr<const EditResult>& edit) {
+std::size_t editBytes(const std::shared_ptr<const ShownEdit>& edit) {
     if (!edit) return 0;
     std::size_t bytes = edit->path.size();
-    for (const EditHunk& hunk : edit->hunks) {
-        if (hunk.context_before) bytes += hunk.context_before->size();
-        if (hunk.context_after) bytes += hunk.context_after->size();
-        for (const std::string& line : hunk.removed_lines) bytes += line.size();
-        for (const std::string& line : hunk.added_lines) bytes += line.size();
+    for (const std::vector<ShownLine>& hunk : edit->hunks) {
+        for (const ShownLine& line : hunk) bytes += line.text.size();
     }
     return bytes;
 }
@@ -99,14 +96,13 @@ std::string toolInvocation(const UiEntry& entry) {
         return entry.title;
     }
     if (entry.title == "ask_user_question") {
-        if (auto questions = readUserQuestions(ToolArguments{entry.text})) {
-            std::string asked = "Asked: ";
-            for (const UserQuestion& question : *questions) {
-                if (&question != &questions->front()) asked += " · ";
-                asked += question.question;
-            }
-            return asked;
+        // One call asks question_1 to question_4.
+        std::string asked;
+        for (const std::string_view name : {"question_1", "question_2", "question_3", "question_4"}) {
+            const auto question = json::stringAt(entry.text, {name});
+            if (question && !question->empty()) asked += (asked.empty() ? "Asked: " : " · ") + *question;
         }
+        if (!asked.empty()) return asked;
     }
     return entry.title + '(' + entry.text + ')';
 }
@@ -115,11 +111,7 @@ std::optional<std::string> bashCommand(const UiEntry& entry) {
     if (entry.title != "bash") {
         return std::nullopt;
     }
-    auto command = ToolArguments(entry.text).string("command");
-    if (!command) {
-        return std::nullopt;
-    }
-    return std::move(*command);
+    return json::stringAt(entry.text, {"command"});
 }
 
 struct DiffColors {
@@ -133,24 +125,16 @@ DiffColors diffColors(const char marker) {
     return {};
 }
 
-// The highest line number an edit shows.
-std::size_t lastLineNumber(const EditResult& edit) {
-    std::size_t last = 1;
-    for (const EditHunk& hunk : edit.hunks) {
-        const std::size_t after = hunk.new_start + hunk.added_lines.size();
-        if (!hunk.removed_lines.empty()) last = std::max(last, hunk.old_start + hunk.removed_lines.size() - 1);
-        if (!hunk.added_lines.empty()) last = std::max(last, after - 1);
-        if (hunk.context_after) last = std::max(last, after);
-    }
-    return last;
-}
-
-void appendEditLines(std::vector<StyledLine>& lines, const EditResult& edit, const int width) {
+void appendEditLines(std::vector<StyledLine>& lines, const ShownEdit& edit, const int width) {
     std::size_t added = 0;
     std::size_t removed = 0;
-    for (const EditHunk& hunk : edit.hunks) {
-        added += hunk.added_lines.size();
-        removed += hunk.removed_lines.size();
+    std::size_t last_number = 1;
+    for (const std::vector<ShownLine>& hunk : edit.hunks) {
+        for (const ShownLine& line : hunk) {
+            if (line.text.starts_with('+')) ++added;
+            if (line.text.starts_with('-')) ++removed;
+            last_number = std::max(last_number, line.number);
+        }
     }
     const StyledLine header = lineWithPrefix({
         {.text = "• ", .foreground = muted_foreground | TB_DIM},
@@ -163,32 +147,26 @@ void appendEditLines(std::vector<StyledLine>& lines, const EditResult& edit, con
     });
     appendLines(lines, wrapStyledSpans(header.spans, width, StyledLine{}, lineWithPrefix({{.text = "  "}})));
 
-    const std::size_t number_width = std::to_string(lastLineNumber(edit)).size();
-    // Adds one line of the diff: ' ' for context, '-' for removed, '+' for added.
-    const auto add = [&](const char marker, const std::string_view text, const std::size_t line_number) {
-        const auto [foreground, background] = diffColors(marker);
-        const bool changed = marker != ' ';
-        std::string number = std::to_string(line_number);
-        number.insert(0, number_width - number.size(), ' ');
-        const StyledLine first = lineWithPrefix({{.text = "    "},
-                                                 {.text = number + " ", .foreground = muted_foreground | TB_DIM},
-                                                 {.text = std::string(1, marker), .foreground = foreground}},
-                                                background, changed);
-        const StyledLine continuation =
-            lineWithPrefix({{.text = std::string(4 + number_width + 2, ' ')}}, background, changed);
-        appendLines(lines, wrapStyledText(text, width, first, continuation, foreground));
-    };
-    for (const EditHunk& hunk : edit.hunks) {
+    const std::size_t number_width = std::to_string(last_number).size();
+    for (const std::vector<ShownLine>& hunk : edit.hunks) {
         if (&hunk != &edit.hunks.front()) {
             lines.push_back(lineWithPrefix({{.text = std::string(5 + number_width, ' ')},
                                             {.text = "⋮", .foreground = muted_foreground | TB_DIM}}));
         }
-        std::size_t old_line = hunk.old_start;
-        std::size_t new_line = hunk.new_start;
-        if (hunk.context_before) add(' ', *hunk.context_before, new_line - 1);
-        for (const std::string& text : hunk.removed_lines) add('-', text, old_line++);
-        for (const std::string& text : hunk.added_lines) add('+', text, new_line++);
-        if (hunk.context_after) add(' ', *hunk.context_after, new_line);
+        for (const ShownLine& line : hunk) {
+            const std::string_view text = line.text;
+            const auto [foreground, background] = diffColors(text.front());
+            const bool changed = text.front() != ' ';
+            std::string number = std::to_string(line.number);
+            number.insert(0, number_width - number.size(), ' ');
+            const StyledLine first = lineWithPrefix({{.text = "    "},
+                                                     {.text = number + " ", .foreground = muted_foreground | TB_DIM},
+                                                     {.text = std::string(1, text.front()), .foreground = foreground}},
+                                                    background, changed);
+            const StyledLine continuation =
+                lineWithPrefix({{.text = std::string(4 + number_width + 2, ' ')}}, background, changed);
+            appendLines(lines, wrapStyledText(text.substr(1), width, first, continuation, foreground));
+        }
     }
 }
 
@@ -287,6 +265,20 @@ void appendMessageLines(std::vector<StyledLine>& lines, const std::string_view t
 
 }  // namespace
 
+ShownEdit::ShownEdit(const microcodex_edit& edit) : path(edit.path) {
+    hunks.reserve(edit.hunk_count);
+    for (const microcodex_hunk& hunk : std::span(edit.hunks, edit.hunk_count)) {
+        std::size_t old_line = hunk.old_start;
+        std::size_t new_line = hunk.new_start;
+        std::vector<ShownLine>& lines = hunks.emplace_back();
+        for (const char* const line : std::span(hunk.lines, hunk.line_count)) {
+            // The hunk starts with the first changed line, and one may be shown before it.
+            if (lines.empty() && *line == ' ') --new_line;
+            lines.push_back({.number = *line == '-' ? old_line++ : new_line++, .text = line});
+        }
+    }
+}
+
 void Transcript::add(UiEntry entry) {
     bytes_ += entryBytes(entry);
     entries_.push_back(std::move(entry));
@@ -308,7 +300,7 @@ UiEntry* Transcript::findTool(const std::string_view call_id) {
     return nullptr;
 }
 
-void Transcript::finishTool(UiEntry& entry, std::string output, std::shared_ptr<const EditResult> edit,
+void Transcript::finishTool(UiEntry& entry, std::string output, std::shared_ptr<const ShownEdit> edit,
                             const bool succeeded) {
     bytes_ -= entry.output.size() + editBytes(entry.edit);
     entry.output = std::move(output);
@@ -344,7 +336,7 @@ std::vector<StyledLine> transcriptLines(Transcript& transcript, const int width,
         after_tool = is_tool;
         switch (entry.kind) {
             case EntryKind::User:
-                appendMessageLines(lines, shortenImageTags(entry.text),
+                appendMessageLines(lines, ui::shortenImages(entry.text),
                                    {.marker = "› ",
                                     .marker_foreground = TB_DEFAULT | TB_BOLD | TB_DIM,
                                     .background = surface_background},

@@ -16,8 +16,8 @@
 
 #include "app/terminal/styled_text.h"
 #include "app/terminal/termbox.h"
-#include "libmicrocodex/conversations/history_items.h"
 #include "libmicrocodex/join_and_trim.h"
+#include "libmicrocodex/microcodex.h"
 #include "libmicrocodex/size_optimization.h"
 #include "libmicrocodex/text_encoding.h"
 
@@ -245,14 +245,32 @@ void Composer::replaceBeforeCursor(const std::size_t first, const std::string_vi
     insertText(text);
 }
 
+namespace {
+
+// Copies a string of the library and frees it.
+std::string takeString(char* string) {
+    std::string copy = string == nullptr ? "" : string;
+    microcodex_string_free(string);
+    return copy;
+}
+
+}  // namespace
+
+std::string shortenImages(const std::string& message, Labels* tags) {
+    const auto add = [](void* labels, const char* label, const char* tag) {
+        if (labels != nullptr) static_cast<Labels*>(labels)->emplace_back(label, tag);
+    };
+    return takeString(microcodex_shorten_images(message.c_str(), add, tags));
+}
+
 bool Composer::attachImage(const std::string& path, const std::size_t first) {
-    auto tag = imageTag(path, images_ + 1);
-    if (!tag) return false;
+    std::string tag = takeString(microcodex_image(path.c_str(), images_ + 1, nullptr));
+    if (tag.empty()) return false;
     ++images_;
-    std::string label = shortenImageTags(*tag);
+    std::string label = shortenImages(tag);
     if (input_.contains(label)) return attachImage(path, first);
     replaceBeforeCursor(first, label);
-    pending_pastes_.emplace_back(std::move(label), std::move(*tag));
+    pending_pastes_.emplace_back(std::move(label), std::move(tag));
     return true;
 }
 
@@ -341,9 +359,9 @@ std::string Composer::message() const {
     return message;
 }
 
-void Composer::setText(std::string text) {
+void Composer::setText(const std::string& text) {
     pending_pastes_.clear();
-    input_ = shortenImageTags(std::move(text), &pending_pastes_);
+    input_ = shortenImages(text, &pending_pastes_);
     cursor_ = input_.size();
 }
 

@@ -99,11 +99,14 @@ std::expected<std::string, std::string> runAgent(std::string task, std::string a
                                .model = std::move(model),
                                .effort = std::move(effort)},
                               connection));
-    // /context may have changed the context window since the start.
+    // /context and /fast may have changed these since the start.
     const SubAgentParent* parent = connection.agent;
+    std::string fast = "MICROCODEX_FAST=";
+    if (const auto choice = parent == nullptr ? std::nullopt : parent->fastModeChoice()) fast += *choice ? '1' : '0';
     std::array variables{
         std::string(sub_agent_variable) + "=1",
         "MICROCODEX_CONTEXT_WINDOW_TOKENS=" + std::to_string(parent == nullptr ? 0 : parent->requestedContextWindow()),
+        std::move(fast),
     };
     TRY(result, runProgram(command, stop_token, variables));
 

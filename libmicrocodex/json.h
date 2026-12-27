@@ -18,9 +18,12 @@
 #include <utility>
 #include <vector>
 
+#include "libmicrocodex/join_and_trim.h"
+
 // Reads and writes JSON without building a value tree. Documents stay text:
 // a lookup returns a view of the original bytes, so an item received from the
 // API can be stored and sent back unchanged.
+
 namespace microcodex::json {
 
 // --- Scanning ----------------------------------------------------------------
@@ -92,7 +95,7 @@ private:
     // Unwraps a result, or keeps its error and returns an empty value.
     template <typename Value>
     Value take(std::expected<Value, std::string> result);
-    void fail(std::initializer_list<std::string_view> message);
+    void fail(std::initializer_list<Piece> message);
 
     std::string_view object_;
     std::string error_;

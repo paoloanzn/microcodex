@@ -18,6 +18,13 @@ namespace microcodex::ui {
 // termbox's display buffer.
 bool needsSafeDisplay(std::string_view text);
 
+// Labels in a text, and what each stands for.
+using Labels = std::vector<std::pair<std::string, std::string>>;
+
+// A message with "[Image #1]" for each attached image. `tags` gets what the
+// labels stand for.
+std::string shortenImages(const std::string& message, Labels* tags = nullptr);
+
 // Only the composer edits the display buffer, byte cursor and the hidden
 // paste payloads. Rendering sees labels; submission sees the expanded text.
 class Composer {
@@ -26,7 +33,7 @@ public:
     [[nodiscard]] std::size_t cursor() const { return cursor_; }
     [[nodiscard]] std::string message() const;
     [[nodiscard]] bool empty() const { return input_.empty() && pending_pastes_.empty(); }
-    void setText(std::string text);
+    void setText(const std::string& text);
     // Inserts text at the cursor, as if it was typed.
     void insertText(std::string_view text);
     // Replaces the text from `first` to the cursor.
@@ -49,13 +56,13 @@ private:
     void insertPaste();
     bool moveCursor(const tb_event& event);
 
-    std::vector<std::pair<std::string, std::string>> pending_pastes_;
+    Labels pending_pastes_;
     std::string input_;
     std::string paste_;
     std::size_t cursor_ = 0;
     // Counts through the session, so that steering messages that the turn reads
     // together do not have two images of the same name.
-    std::size_t images_ = 0;
+    unsigned images_ = 0;
     bool pasting_ = false;
 };
 

@@ -21,10 +21,10 @@
 #include <string_view>
 #include <utility>
 
+#include "app/terminal/choice_lists.h"
 #include "app/terminal/composer.h"
 #include "libmicrocodex/files_and_output.h"
 #include "libmicrocodex/join_and_trim.h"
-#include "libmicrocodex/sessions/slash_commands.h"
 #include "libmicrocodex/size_optimization.h"
 #include "libmicrocodex/text_encoding.h"
 
@@ -324,15 +324,15 @@ void PathMentions::rank(const std::string_view root, const std::string_view quer
     return true;
 }
 
-OpenPicker PathMentions::list(const int width) const {
+Picker PathMentions::list(const int width) const {
     // A row starts with two cells for the mark of the selected one.
     const auto columns = static_cast<std::size_t>(std::max(width - 6, 1));
-    OpenPicker list{.title = "Files and folders", .options = {}};
+    Picker list{.title = "Files and folders", .choices = {}};
     for (const Match& match : std::span(matches_).first(size_)) {
         std::string path = concat({match.folder, match.name});
         // The end of a path says more than its start.
         if (path.size() > columns) path.replace(0, previousUtf8(path, path.size() - columns + 1), "…");
-        list.options.push_back({.label = std::move(path), .description = {}, .command = {}});
+        list.choices.push_back({.label = std::move(path), .description = {}, .command = {}});
     }
     return list;
 }

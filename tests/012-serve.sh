@@ -47,7 +47,7 @@ expect_process "T12.1: serve streams a tool turn as JSON lines and rejects bad c
         sh -c "$serve_session" serve-session "$log" \
         '{not json' '{"op":"bogus","id":"a"}' '{"op":"send","text":"Edit the requested file"}' \
         "$log turn_completed" <<'STDOUT' 3<<'STDERR'
-{"event":"commands","commands":[{"name":"model","description":"Choose the model for the next turns","arguments":"[name]","during_turn":false},{"name":"effort","description":"Choose how hard the model thinks","arguments":"[level]","during_turn":false},{"name":"context","description":"Choose the size of the context window","arguments":"[tokens|default]","during_turn":false},{"name":"compact","description":"Summarize the conversation context now","during_turn":false},{"name":"rewind","description":"Go back to an earlier message and edit it","arguments":"[turn] [files|chat]","during_turn":false},{"name":"fork","description":"Start a new conversation from an earlier message","arguments":"[turn] [files|chat]","during_turn":false},{"name":"resume","description":"Continue an earlier conversation of this directory","arguments":"[id]","during_turn":false},{"name":"new","description":"Start a new conversation","during_turn":false},{"name":"copy","description":"Copy the last answer","during_turn":false},{"name":"status","description":"Show the model, effort and context usage","during_turn":false},{"name":"ps","description":"List background commands and stop one","arguments":"[stop pid]","during_turn":true},{"name":"quit","description":"Exit MicroCodex","during_turn":true}]}
+{"event":"commands","commands":[{"name":"model","description":"Choose the model for the next turns","arguments":"[name]","during_turn":false},{"name":"effort","description":"Choose how hard the model thinks","arguments":"[level]","during_turn":false},{"name":"fast","description":"Turn faster answers on or off, which can use more of your plan","arguments":"[on|off]","during_turn":false},{"name":"context","description":"Choose the size of the context window","arguments":"[tokens|default]","during_turn":false},{"name":"compact","description":"Summarize the conversation context now","during_turn":false},{"name":"rewind","description":"Go back to an earlier message and edit it","arguments":"[turn] [files|chat]","during_turn":false},{"name":"fork","description":"Start a new conversation from an earlier message","arguments":"[turn] [files|chat]","during_turn":false},{"name":"resume","description":"Continue an earlier conversation of this directory","arguments":"[id]","during_turn":false},{"name":"new","description":"Start a new conversation","during_turn":false},{"name":"copy","description":"Copy the last answer","during_turn":false},{"name":"status","description":"Show the model, effort and context usage","during_turn":false},{"name":"ps","description":"List background commands and stop one","arguments":"[stop pid]","during_turn":true},{"name":"quit","description":"Exit MicroCodex","during_turn":true}]}
 {"event":"conversation","id":"ID"}
 {"event":"error","message":"Invalid command: Expected a JSON string"}
 {"event":"error","id":"a","message":"Expected the op send with a text, command, answer or interrupt"}
@@ -288,6 +288,7 @@ error: Could not compact context: There are no completed turns to compact
 error: There is no answer to copy
 Model: gpt-6.3-astra
 Reasoning effort: medium
+Fast mode: off
 Saved turns: 0
 Context: 0 of 258,400 tokens (0.0%), automatic compaction off
 Reasoning effort: high
@@ -408,7 +409,7 @@ expect_process "T12.12: the context window is set by its variable and /context, 
         '{"op":"command","text":"/context 600000"}' '{"op":"command","text":"/model gpt-5.6-sol"}' \
         '{"op":"command","text":"/context"}' '{"op":"command","text":"/model gpt-6.2-sol"}' \
         '{"op":"command","text":"/context default"}' '{"op":"command","text":"/context 500k"}' <<'STDOUT' 3<<'STDERR'
-{"event":"notice","message":"Model: gpt-6.3-astra\nReasoning effort: medium\nSaved turns: 0\nContext: 0 of 828,400 tokens (0.0%), compacts at 784,800"}
+{"event":"notice","message":"Model: gpt-6.3-astra\nReasoning effort: medium\nFast mode: off\nSaved turns: 0\nContext: 0 of 828,400 tokens (0.0%), compacts at 784,800"}
 {"event":"picker","title":"Context window: 872,000 tokens","selected":2,"options":[{"label":"272,000","description":"default","command":"/context default"},{"label":"500,000","command":"/context 500000"},{"label":"872,000","description":"maximum","command":"/context 872000"}]}
 {"event":"notice","message":"Context window set to 600,000 tokens, compacts at 540,000"}
 {"event":"notice","message":"Context window set to 100,000 tokens, compacts at 90,000\nThe context (120,000 tokens) is over this model's compaction limit, so it is compacted before the next request"}
@@ -430,12 +431,39 @@ STDOUT
 Warning: Models API did not return metadata for 'other'. Using built-in context limits.
 STDERR
 
+# The variable turns fast mode on. The sub-agents inherit it, so they show that
+# /fast wins over it.
+log=$TEST_WORKDIR/serve-fast.log
+expect_process "T12.14: /fast turns fast mode on and off, also for sub-agents, on models that have one" 0 \
+    run_with_mock fast-serve env CODEX_HOME="$serve_home" PATH="$TEST_BIN_DIR:$PATH" MICROCODEX_FAST=1 \
+        sh -c "($serve_session) | grep -E \"event.:.(notice|error)\"; grep -o \"model.:.gpt.*fast[^,]*\" $log | uniq" serve-session "$log" \
+        '{"op":"command","text":"/fast"}' '{"op":"send","text":"One"}' "$log false.*percent.:46" \
+        '{"op":"command","text":"/fast on"}' '{"op":"send","text":"Two"}' "$log false.*percent.:50" \
+        '{"op":"command","text":"/model gpt-5.6-sol"}' "$log 5.6-sol.*fast.:false" \
+        '{"op":"command","text":"/fast"}' '{"op":"command","text":"/fast maybe"}' \
+        '{"op":"command","text":"/model gpt-6-sol"}' "$log 6-sol.*fast.:true" '{"op":"command","text":"/fast off"}' <<'STDOUT' 3<<'STDERR'
+{"event":"notice","message":"Fast mode off"}
+{"event":"notice","message":"Fast mode on"}
+{"event":"notice","message":"Model set to gpt-5.6-sol"}
+{"event":"error","message":"The models catalog has no fast mode for gpt-5.6-sol"}
+{"event":"error","message":"Usage: /fast [on|off]"}
+{"event":"notice","message":"Model set to gpt-6-sol"}
+{"event":"notice","message":"Fast mode off"}
+model":"gpt-6.3-astra","effort":"medium","fast":true
+model":"gpt-6.3-astra","effort":"medium","fast":false
+model":"gpt-6.3-astra","effort":"medium","fast":true
+model":"gpt-5.6-sol","effort":"medium","fast":false
+model":"gpt-6-sol","effort":"medium","fast":true
+model":"gpt-6-sol","effort":"medium","fast":false
+STDOUT
+STDERR
+
 image_home=$TEST_WORKDIR/image-home
 write_test_credentials "$image_home" || exit 1
 printf 'GIF89a one' > "$serve_project/one.gif"
 printf 'RIFF1234WEBP two' > "$serve_project/two.webp"
 log=$TEST_WORKDIR/serve-images.log
-expect_process "T12.14: serve attaches the images of a message" 0 \
+expect_process "T12.15: serve attaches the images of a message" 0 \
     run_with_mock image-prompt env CODEX_HOME="$image_home" PATH="$TEST_BIN_DIR:$PATH" \
         sh -c "case_cwd=\$1; shift; ($serve_session) | sed \"s#\$case_cwd#PROJECT#g\"" serve-session "$(cd "$serve_project" && pwd -P)" "$log" \
         '{"op":"send","text":"No image","images":["edit-target.txt"]}' \

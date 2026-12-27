@@ -69,6 +69,13 @@ CommandResult effortCommand(const std::string_view arguments, Session& session) 
     return concat({"Reasoning effort set to ", arguments});
 }
 
+CommandResult fastCommand(const std::string_view arguments, Session& session) {
+    const bool on = arguments.empty() ? !session.agent().fastMode() : arguments == "on";
+    if (!arguments.empty() && !on && arguments != "off") return std::unexpected("Usage: /fast [on|off]");
+    TRY_VOID(session.agent().setFastMode(on));
+    return on ? "Fast mode on" : "Fast mode off";
+}
+
 // The notice after a change of the context limits, followed by what the next
 // request does about a context that no longer fits them.
 std::string limitsNotice(std::string text, const CodexApiStatus& agent) {
@@ -213,10 +220,10 @@ CommandResult psCommand(const std::string_view arguments, Session& session) {
 
 CommandResult statusCommand(std::string_view /*arguments*/, Session& session) {
     TRY(agent, session.agent().status());
-    std::string text =
-        concat({"Model: ", agent.model, "\nReasoning effort: ", agent.reasoning_effort,
-                "\nSaved turns: ", std::to_string(agent.saved_turns), "\nContext: ", groupDigits(agent.context_tokens),
-                " of ", groupDigits(agent.context_limit_tokens), " tokens"});
+    std::string text = concat(
+        {"Model: ", agent.model, "\nReasoning effort: ", agent.reasoning_effort,
+         "\nFast mode: ", agent.fast_mode ? "on" : "off", "\nSaved turns: ", std::to_string(agent.saved_turns),
+         "\nContext: ", groupDigits(agent.context_tokens), " of ", groupDigits(agent.context_limit_tokens), " tokens"});
     if (agent.context_limit_tokens != 0) {
         const double percent =
             100.0 * static_cast<double>(agent.context_tokens) / static_cast<double>(agent.context_limit_tokens);
@@ -247,6 +254,10 @@ CommandResult quitCommand(std::string_view /*arguments*/, Session& session) {
 constexpr auto commands = std::to_array<SlashCommand>({
     {.name = "model", .description = "Choose the model for the next turns", .hint = "[name]", .run = modelCommand},
     {.name = "effort", .description = "Choose how hard the model thinks", .hint = "[level]", .run = effortCommand},
+    {.name = "fast",
+     .description = "Turn faster answers on or off, which can use more of your plan",
+     .hint = "[on|off]",
+     .run = fastCommand},
     {.name = "context",
      .description = "Choose the size of the context window",
      .hint = "[tokens|default]",

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <concepts>
 #include <cstddef>
 #include <initializer_list>
 #include <string>
@@ -11,14 +12,33 @@
 
 namespace microcodex {
 
+// A literal, string or view for concat(). Measuring the literals while compiling,
+// instead of at each call, makes the executable 2 KiB smaller.
+class Piece {
+public:
+    // NOLINTBEGIN(google-explicit-constructor): concat() takes any mix of these.
+    template <std::size_t Size>
+    // NOLINTNEXTLINE(*-avoid-c-arrays,*-array-to-pointer-decay): the type of a literal.
+    consteval Piece(const char (&literal)[Size]) : text_(literal) {}
+    template <std::convertible_to<std::string_view> Text>
+    constexpr Piece(const Text& text) : text_(text) {}
+    constexpr Piece(const char* text, std::size_t size) : text_(text, size) {}
+    // NOLINTEND(google-explicit-constructor)
+
+    [[nodiscard]] constexpr std::string_view text() const { return text_; }
+
+private:
+    std::string_view text_;
+};
+
 // One shared implementation for any mix of literals, strings and views.
 // The result owns its bytes before temporary arguments go out of scope.
-inline std::string concat(const std::initializer_list<std::string_view> parts) {
+inline std::string concat(const std::initializer_list<Piece> parts) {
     std::string result;
     std::size_t size = 0;
-    for (const std::string_view part : parts) size += part.size();
+    for (const Piece& part : parts) size += part.text().size();
     result.reserve(size);
-    for (const std::string_view part : parts) result.append(part);
+    for (const Piece& part : parts) result.append(part.text());
     return result;
 }
 

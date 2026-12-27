@@ -47,6 +47,10 @@ struct CodexApiConfig {
     // sent as "reasoning": {"effort": ...}, except that "persistent" is sent
     // as "disabled" and "ultra" as "max".
     std::string reasoning_effort = "medium";
+    // Whether the user turned fast mode on or off with --fast, MICROCODEX_FAST
+    // or /fast. Without a choice, the catalog decides for each model. See
+    // usesFastMode().
+    std::optional<bool> fast_mode;
     std::string endpoint = "https://chatgpt.com/backend-api/codex/responses";
     long idle_timeout_seconds = 300;
     std::size_t maximum_parallel_tool_calls = 32;
@@ -95,9 +99,6 @@ struct CodexApiConfig {
     std::shared_ptr<ToolConnection> tool_connection;
 };
 
-// Uses a login for the model's requests.
-void applyOAuthCredentials(CodexApiConfig& config, const OAuthCredentials& credentials);
-
 // Reads the /models catalog into `config`, and renews the login first when the
 // server refuses the access token. An error also says when the catalog lacks
 // config.model. The built-in limits stay until selectModel().
@@ -107,10 +108,15 @@ std::expected<void, std::string> loadModelCatalog(CodexApiConfig& config);
 // overrides. Returns false, changing nothing, when the catalog lacks the model.
 bool selectModel(CodexApiConfig& config, std::string_view model);
 
+// Whether requests ask for fast mode: the user's choice, or else the model's
+// default. Never for a model that has no fast mode in the catalog.
+bool usesFastMode(const CodexApiConfig& config);
+
 // Settings and context usage reported by CodexApi::status().
 struct CodexApiStatus {
     std::string model;
     std::string reasoning_effort;
+    bool fast_mode = false;
     std::size_t saved_turns = 0;
     // The larger of the last reported input token count and the byte-based
     // estimate, the same size compaction compares against its threshold.
@@ -214,6 +220,9 @@ public:
     // reads the configuration and the context during a turn.
     std::expected<CodexApiStatus, std::string> status() const;
     std::expected<void, std::string> setReasoningEffort(std::string effort);
+    // Turns fast mode on or off for the following turns, also after setModel().
+    // An error when the current model has none to turn on. It is not saved.
+    std::expected<void, std::string> setFastMode(bool on);
     // Switches the following turns to a catalog model and applies its context
     // limits. The change is saved in the conversation file, so a resumed
     // conversation continues with it.
@@ -241,11 +250,16 @@ public:
     // initializeConversation() has saved it.
     [[nodiscard]] std::optional<std::string> conversationId() const;
 
-    // The model, reasoning effort and CodexApiConfig::context_window_tokens of
-    // the next request. Unlike status(), these can be read during a turn, for
-    // example by a tool.
+    // Whether the next request uses fast mode. Like the settings below, it can
+    // be read during a turn.
+    [[nodiscard]] bool fastMode() const;
+
+    // The model, reasoning effort, CodexApiConfig::fast_mode and
+    // CodexApiConfig::context_window_tokens of the next request. Unlike
+    // status(), these can be read during a turn, for example by a tool.
     [[nodiscard]] std::string model() const override;
     [[nodiscard]] std::string reasoningEffort() const override;
+    [[nodiscard]] std::optional<bool> fastModeChoice() const override;
     [[nodiscard]] std::size_t requestedContextWindow() const override;
 
 private:

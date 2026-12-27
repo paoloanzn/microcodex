@@ -90,6 +90,7 @@ Session::~Session() {
 Session::Status Session::status() {
     return {.model = api_.model(),
             .effort = api_.reasoningEffort(),
+            .fast = api_.fastMode(),
             .context = api_.contextUsage(),
             .background_commands = api_.backgroundCommands().size()};
 }
