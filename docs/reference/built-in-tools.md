@@ -1,7 +1,7 @@
 # Built-in tools
 
 MicroCodex gives the model six tools, defined in `makeCodingTools()` in
-`agent.cpp`. A sub-agent gets the first five: it has no `agent` tool. The
+`coding-tools.cpp`. A sub-agent gets the first five: it has no `agent` tool. The
 interactive terminal UI adds a seventh,
 [`ask_user_question`](#ask_user_question), because only there is a user to
 answer it. This page lists each tool's arguments, its output, and the error
@@ -241,8 +241,7 @@ the user explicitly asks for sub-agents, delegation or parallel agents.
 | `effort` | string | the parent's current effort | One of the `--effort` values (see [command line](cli.md#prompt-and-interactive-session)). |
 
 "Current" includes changes made with `/model` and `/effort`: the tool reads
-them from the session's `CodexApi`, which `connectAgentTool()` gives it when
-the session starts. A sub-agent, new or resumed, also gets the context window
+them from the session's `CodexApi`, through the `ToolConnection` they share. A sub-agent, new or resumed, also gets the context window
 set with `/context` or `MICROCODEX_CONTEXT_WINDOW_TOKENS`.
 
 The output is a JSON object:
@@ -296,7 +295,7 @@ gets `SIGKILL`.
 ## `ask_user_question`
 
 Asks the user 1 to 4 multiple-choice questions. Only interactive sessions, the
-terminal UI and `serve`, offer it (`makeCodingTools(true)`): one-shot prompts
+terminal UI and `serve`, offer it (`interactive` in `makeCodingTools()`): one-shot prompts
 and sub-agents have no user to answer. It is modeled on Claude Code's question
 tool, with flat arguments because `ToolArguments` reads only top-level
 scalars. Question N is these four members, for N from 1 to 4:

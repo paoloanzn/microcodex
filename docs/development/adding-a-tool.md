@@ -27,8 +27,8 @@ A tool must follow these rules, because of how
 ## 1. Write the function
 
 A tool is an ordinary function that knows nothing about JSON. It returns the
-text for the model, or an error. Put it in its own module at the repository
-root. The `Makefile` compiles every `*.cpp` file
+text for the model, or an error. Put it in its own module in
+`libmicrocodex/tools/`. The `Makefile` compiles every `*.cpp` file
 there, so no build change is needed.
 
 `file-size.h`:
@@ -56,7 +56,7 @@ std::expected<std::string, std::string> fileSize(const std::string& path);
 // SPDX-FileCopyrightText: 2026 Paolo Anzani
 // SPDX-License-Identifier: Apache-2.0
 
-#include "file-size.h"
+#include "libmicrocodex/tools/file-size.h"
 
 #include <cstdint>
 #include <expected>
@@ -88,9 +88,9 @@ thrown exception would still be caught and reported, but as
 ## 2. List the parameters and define the tool
 
 Keep both beside `fileSize()` in `file-size.cpp`. Add `<array>` and
-`"builtin-tool.h"` to the includes. Declare
+`"libmicrocodex/tools/builtin-tool.h"` to the includes. Declare
 `extern const Definition file_size_tool;` beside the other definitions in
-[`builtin-tool.h`](../../builtin-tool.h) so the constant has external linkage.
+[`builtin-tool.h`](../../libmicrocodex/tools/builtin-tool.h) so the constant has external linkage.
 Append this after the closing `microcodex` namespace in `file-size.cpp`:
 
 ```cpp
@@ -116,7 +116,7 @@ function's parameters do not match the list, the build fails.
 
 ## 3. Register the tool
 
-Add one entry to `coding_tools` in [`agent.cpp`](../../agent.cpp). The build
+Add one entry to `coding_tools` in [`coding-tools.cpp`](../../libmicrocodex/tools/coding-tools.cpp). The build
 rejects an empty or duplicate name, even for an interactive-only tool.
 
 ```cpp
@@ -277,17 +277,22 @@ return json::object(R"({"stdout":$,"stderr":$,"exit_code":$})", result.output, r
 
 A timed-out worker can outlive the session. Do not retain references to
 `CodexApi`, the UI or the event emitter in a new tool. Prefer explicit input
-or immutable owned data. `agent` is a special case: `connectAgentTool()`
-connects it to the parent's model and effort before the first turn. Its own
-timeout is disabled, so the session waits for it even after an interruption.
+or immutable owned data. A function that takes a `ToolConnection&` after the
+`std::stop_token` gets what the built-in tools of one agent share with it
+(`coding-tools.h`). `bash` keeps its background commands there. `agent` reads
+the parent's model and effort through it. Its own timeout is disabled, so the
+session waits for it even after an interruption. Never keep session state in a
+global: a process can have several agents.
 
 ### Tools for interactive sessions only
 
-`makeCodingTools(interactive)` adds some tools only when `interactive` is
+`makeCodingTools()` adds some tools only when `interactive` is
 true, which `main.cpp` sets for the terminal UI and `serve` and not for
 one-shot prompts. `ask_user_question` is one: it needs a user to answer. Set
-`.interactive_only = true` in its definition. Set `.parent_only = true`
-for a tool that sub-agents must not receive, as `agent` does.
+`.interactive_only = true` in its definition. Set
+`.starts_sub_agents = true` for a tool that needs
+`ToolConnection::sub_agent_program`, as `agent` does. Sub-agents have none, so
+they do not receive it.
 
 ### Custom output in the UI
 

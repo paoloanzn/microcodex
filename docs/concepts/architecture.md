@@ -9,24 +9,27 @@ everywhere. Later pages zoom into single parts:
 
 ## What MicroCodex is
 
-MicroCodex is a single C++23 executable. It is a client for the Codex
+MicroCodex is a single C++23 executable on top of a library, libmicrocodex. It is a client for the Codex
 Responses API: it sends the conversation to the model, streams the reply,
 runs the tool calls the model asks for on the local machine, and repeats until
 the model answers without calling a tool. Everything else (the terminal UI,
 saved conversations, login) is built around that loop.
 
-The repository is flat: every `.cpp`/`.h` pair at the root is one module, and
-the `Makefile` compiles all `*.cpp` files it finds. The only third-party code
+The sources are in two folders. `libmicrocodex/` is everything that other
+applications can use too, with one folder for each feature. `app/` is the
+`microcodex` program: its command line and front ends. The app uses the
+library, and the library never includes a file of the app. The `Makefile`
+compiles all `*.cpp` files it finds in both. The only third-party code
 is in `vendor/` as git submodules: [termbox2](https://github.com/termbox/termbox2)
 for terminal drawing, [md4c](https://github.com/mity/md4c) for Markdown
 parsing and [BearSSL](https://www.bearssl.org/) for TLS and SHA-256. HTTP is
-microcodex's own small HTTP/1.1 client in `http.cpp`.
+microcodex's own small HTTP/1.1 client in `libmicrocodex/http.cpp`.
 
 ## Modules
 
 The modules form layers, and calls go mostly downward. The exceptions are
 small: `agent.h` and `oauth.cpp` include `api.h` to fill in a
-`CodexApiConfig`.
+`CodexApiConfig`, and `CodexApi` closes the background commands of its tools.
 
 ```mermaid
 flowchart TB
@@ -46,19 +49,19 @@ flowchart TB
         batch["tool-execution.cpp<br/>parallel calls"]
         events["event-emitter.cpp"]
         compaction["context-compaction.cpp"]
-        conversation["conversation.cpp<br/>JSONL file"]
+        conversation["jsonl-file.cpp<br/>JSONL file"]
         snapshot["workspace-snapshot.cpp<br/>git trees of the files"]
         items["response-item.cpp"]
         catalog["model-catalog.cpp"]
     end
     subgraph setup["Agent setup"]
-        agent["agent.cpp<br/>tool set, config"]
+        agent["coding-tools.cpp<br/>tool set, config"]
         sysprompt["system-prompt.cpp"]
         skills["skills.cpp"]
     end
     subgraph tools["Tools"]
         tool["tool.h — ToolBase, Tool template"]
-        impls["read · write · edit · glob · bash"]
+        impls["read · write · edit · glob · bash · sub-agent"]
         safety["bash-safety.cpp"]
     end
     subgraph infra["Infrastructure"]
@@ -68,7 +71,7 @@ flowchart TB
         render["markdown · styled-text<br/>shell-highlight · termbox"]
     end
 
-    main --> ui & prompt & serve & agent & catalog & oauth & conversation & slash
+    main --> ui & prompt & serve & agent & oauth & conversation & slash
     ui & serve --> session
     ui --> render
     session --> api & slash
@@ -77,7 +80,7 @@ flowchart TB
     api --> stream & batch
     stream --> http & events
     batch --> tool & events
-    api --> events & compaction & conversation & items & tool & snapshot
+    api --> events & compaction & conversation & items & tool & snapshot & catalog
     snapshot --> impls
     impls --> safety
     catalog --> http
@@ -87,36 +90,37 @@ flowchart TB
 
 | Module | Owns |
 |---|---|
-| `main.cpp` | Argument parsing, the `login`, `logout`, `list` and `show` subcommands, and building a `CodexApiConfig` from flags, saved credentials, the model catalog and environment variables. |
-| `session.cpp`, `session.h` | `Session`: an interactive session without its screen, and `SessionView`, what a front end implements to show it. See [below](#one-session-several-front-ends). |
-| `serve.cpp` | [`microcodex serve`](../reference/cli.md#serve): a `SessionView` that prints JSON lines, and the commands it reads. |
-| `ui.cpp` | The terminal UI: a `SessionView` with a transcript, key routing and drawing. See [terminal UI](terminal-ui.md#state-events-and-a-reducer). |
-| `composer.cpp` | UTF-8 editing, cursor movement, and bracketed paste. Only `Composer` edits the buffer and hidden paste contents. |
-| `dictation.cpp` | `Dictation`: records from the microphone with the system's own programs and has the ChatGPT backend transcribe it. See [dictation](terminal-ui.md#dictation). |
-| `slash-command.h`, `slash-command.cpp` | Public command and effect types, validation, parsing, dispatch and completions. |
-| `builtin-commands.cpp` | Built-in [slash commands](terminal-ui.md#slash-commands), their menu order and their effects. |
-| `api.cpp`, `api.h` | `CodexApi`: request construction, conversation state, tool rounds, compaction and persistence. See [turn lifecycle](turn-lifecycle.md). |
-| `response-stream.cpp` | HTTP attempts, server-sent event parsing, retry decisions and partial responses. |
-| `tool-execution.cpp` | Batch validation, parallel execution, cancellation, timeouts and ordered tool outputs. |
-| `event-emitter.cpp` | `CodexEventEmitter`, the one-way channel from `CodexApi` to whoever displays the turn. |
-| `context-compaction.cpp` | The compaction thresholds, the messages that stay in a compacted context and the summary prompt, without I/O. See [context compaction](context-compaction.md). |
-| `conversation.cpp` | `ConversationFile`: append-only JSONL storage, resume, forks and history paging. Also the list of saved conversations. See [conversation files](../reference/conversation-files.md). |
-| `workspace-snapshot.cpp` | Workspace snapshots: the git trees that record the files before each turn, and restoring them for `/rewind` and `/fork`. See [workspace snapshots](conversation-state.md#workspace-snapshots). |
-| `response-item.cpp` | Builds and inspects Responses API items (messages, function calls, function call outputs). |
-| `model-catalog.cpp` | Fetches `/models` and turns a model's context window into compaction limits. |
-| `agent.cpp` | `makeCodingTools()` and `makeCodingAgentConfig()`: the seven built-in definitions, including the `agent` tool that starts sub-agents, `ask_user_question` for interactive sessions, and the instructions sent with every request. |
-| `system-prompt.cpp`, `skills.cpp` | The base instructions, the catalog of `SKILL.md` files appended to them, and the `AGENTS.md` loader. |
-| `tool.h`, `tool.cpp` | The public tool interface. `builtin-tool.h` makes a built-in tool's JSON Schema and adapter from its list of parameters at compile time. See [tools](tools.md). |
-| `read.cpp`, `write.cpp`, `edit.cpp`, `glob.cpp`, `bash.cpp`, `bash-safety.cpp`, `ask-user-question.cpp` | The built-in tools. See [built-in tools](../reference/built-in-tools.md). |
-| `http.cpp` | `performHttpRequest()`: one synchronous HTTP/1.1 request over BearSSL TLS, with proxy support, streaming callbacks, timeouts and cancellation. |
-| `io.h` | File reads and writes, a line reader and a stdout/stderr printer on POSIX calls, in place of the C++ streams, whose locale code is the largest part of a static executable. |
-| `json.cpp` | A small JSON scanner, a reader for one object, and templates that write JSON. There is no JSON library; see [design rules](#design-rules). |
-| `oauth.cpp` | Browser and device-code login, renewal of the access token, and the `auth.json` credential file. |
-| `markdown.cpp`, `styled-text.cpp`, `shell-highlight.cpp`, `termbox.cpp` | Turning text into styled terminal rows, and the termbox2 input hooks for bracketed paste. |
+| `libmicrocodex/microcodex.h`, `c-api.cpp` | The C API of the library, on top of `CodexApi`. See [below](#libmicrocodex-in-other-applications). |
+| `app/main.cpp` | Argument parsing, the `login`, `logout`, `list` and `show` subcommands, and building a `CodexApiConfig` from flags, saved credentials, the model catalog and environment variables. |
+| `libmicrocodex/sessions/session.cpp`, `session.h` | `Session`: an interactive session without its screen, and `SessionView`, what a front end implements to show it. See [below](#one-session-several-front-ends). |
+| `app/serve.cpp` | [`microcodex serve`](../reference/cli.md#serve): a `SessionView` that prints JSON lines, and the commands it reads. |
+| `app/terminal/ui.cpp` | The terminal UI: a `SessionView` with a transcript, key routing and drawing. See [terminal UI](terminal-ui.md#state-events-and-a-reducer). |
+| `app/terminal/composer.cpp` | UTF-8 editing, cursor movement, and bracketed paste. Only `Composer` edits the buffer and hidden paste contents. |
+| `app/terminal/dictation.cpp` | `Dictation`: records from the microphone with the system's own programs and has the ChatGPT backend transcribe it. See [dictation](terminal-ui.md#dictation). |
+| `libmicrocodex/sessions/slash-command.h`, `slash-command.cpp` | Public command and effect types, validation, parsing, dispatch and completions. |
+| `libmicrocodex/sessions/builtin-commands.cpp` | Built-in [slash commands](terminal-ui.md#slash-commands), their menu order and their effects. |
+| `libmicrocodex/turns/api.cpp`, `api.h` | `CodexApi`: request construction, conversation state, tool rounds, compaction and persistence. See [turn lifecycle](turn-lifecycle.md). |
+| `libmicrocodex/turns/response-stream.cpp` | HTTP attempts, server-sent event parsing, retry decisions and partial responses. |
+| `libmicrocodex/turns/tool-execution.cpp` | Batch validation, parallel execution, cancellation, timeouts and ordered tool outputs. |
+| `libmicrocodex/turns/event-emitter.cpp` | `CodexEventEmitter`, the one-way channel from `CodexApi` to whoever displays the turn. |
+| `libmicrocodex/turns/context-compaction.cpp` | The compaction thresholds, the messages that stay in a compacted context and the summary prompt, without I/O. See [context compaction](context-compaction.md). |
+| `libmicrocodex/conversations/jsonl-file.cpp` | `ConversationFile`: append-only JSONL storage, resume, forks and history paging. Also the list of saved conversations. See [conversation files](../reference/conversation-files.md). |
+| `libmicrocodex/conversations/workspace-snapshot.cpp` | Workspace snapshots: the git trees that record the files before each turn, and restoring them for `/rewind` and `/fork`. See [workspace snapshots](conversation-state.md#workspace-snapshots). |
+| `libmicrocodex/turns/response-item.cpp` | Builds and inspects Responses API items (messages, function calls, function call outputs). |
+| `libmicrocodex/turns/model-catalog.cpp` | Fetches `/models` (`loadModelCatalog()` in `api.cpp` renews the login for it) and turns a model's context window into compaction limits. |
+| `libmicrocodex/tools/coding-tools.cpp`, `coding-tools.h` | `makeCodingTools()` and `makeCodingAgentConfig()`: the list of the seven built-in tools, and the instructions sent with every request. `ToolConnection`: what the tools of one agent share with it. |
+| `libmicrocodex/instructions/system-prompt.cpp`, `skills.cpp` | The base instructions, the catalog of `SKILL.md` files appended to them, and the `AGENTS.md` loader. |
+| `libmicrocodex/tools/tool.h`, `tool.cpp` | The public tool interface. `builtin-tool.h` makes a built-in tool's JSON Schema and adapter from its list of parameters at compile time. See [tools](tools.md). |
+| `libmicrocodex/tools/read.cpp`, `write.cpp`, `edit.cpp`, `glob.cpp`, `bash.cpp`, `bash-safety.cpp`, `sub-agent.cpp`, `ask-user-question.cpp` | The built-in tools. See [built-in tools](../reference/built-in-tools.md). |
+| `libmicrocodex/http.cpp` | `performHttpRequest()`: one synchronous HTTP/1.1 request over BearSSL TLS, with proxy support, streaming callbacks, timeouts and cancellation. |
+| `libmicrocodex/io.h` | File reads and writes, a line reader and a stdout/stderr printer on POSIX calls, in place of the C++ streams, whose locale code is the largest part of a static executable. |
+| `libmicrocodex/json.cpp` | A small JSON scanner, a reader for one object, and templates that write JSON. There is no JSON library; see [design rules](#design-rules). |
+| `libmicrocodex/login/oauth.cpp` | Browser and device-code login, renewal of the access token, and the `auth.json` credential file. |
+| `app/terminal/markdown.cpp`, `styled-text.cpp`, `shell-highlight.cpp`, `termbox.cpp` | Turning text into styled terminal rows, and the termbox2 input hooks for bracketed paste. |
 
 ## Startup
 
-`main()` calls `run()` in `main.cpp`, which first tries the subcommands that do
+`main()` calls `run()` in `app/main.cpp`, which first tries the subcommands that do
 not start an agent. Otherwise it builds a session in this order:
 
 1. Parse `--model`, `--effort`, `--continue`, `resume ID` and the prompt words.
@@ -151,6 +155,59 @@ interface needs it too.
 
 A one-shot prompt has no user to interact with, so `runPrompt()` uses
 `CodexApi` directly.
+
+## libmicrocodex in other applications
+
+`make lib` builds the library without the app: `build/libmicrocodex.a` and
+`build/libmicrocodex.so` (`.dylib` on macOS). There are two ways to use it:
+
+- **C API** (`libmicrocodex/microcodex.h`), for any language that can call C.
+  Its comments are its reference. An agent starts with no tools and saves
+  nothing; the application adds its own tools, or turns on the coding tools.
+  It wraps `CodexApi`, not `Session`.
+- **C++ headers**, for C++23 with the static library: put the repository's root
+  on the include path and include, for example,
+  `libmicrocodex/tools/coding-tools.h`. The app is built this way, and `Session`
+  gives a front end its slash commands and pickers. These headers change
+  without notice.
+
+```c
+#include <stdio.h>
+#include "microcodex.h"
+
+static void weather(void* context, microcodex_tool_call* call) {
+    (void)context;
+    microcodex_tool_call_succeed(call, "Sunny, 24 degrees");
+}
+
+int main(void) {
+    char* error = NULL;
+    microcodex_config* config = microcodex_config_new();
+    microcodex_config_set_instructions(config, "You are a travel guide.");
+    microcodex_config_add_tool(config, "weather", "The weather in a city.",
+                               "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}",
+                               weather, NULL, &error);
+    microcodex_agent* agent = microcodex_agent_new(config, NULL, NULL, &error);
+    char* answer = agent ? microcodex_agent_send(agent, "What should I wear in Rome?", &error) : NULL;
+    puts(answer ? answer : error);
+    microcodex_string_free(answer);
+    microcodex_string_free(error);
+    microcodex_agent_free(agent);
+    microcodex_config_free(config);
+}
+```
+
+```shell
+cc guide.c -Ilibmicrocodex build/libmicrocodex.a -lstdc++ -lm -pthread -o guide  # -lc++ on macOS
+```
+
+An application can have several agents at a time. Agents in one process share
+its working directory, which the file tools, `bash` and saved conversations
+use, its environment, and the saved login. The library reads settings from
+`CodexApiConfig`; the `MICROCODEX_*` variables in the
+[command line reference](../reference/cli.md) are read by the app, except
+`MICROCODEX_OAUTH_ISSUER`. The library installs no signal handlers: the app
+does, so that a signal ends a session normally.
 
 ## Threads
 

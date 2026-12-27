@@ -288,8 +288,8 @@ message that was not read. One-shot mode and manual compaction take none.
 ## Background commands
 
 The end of a [background command](../reference/built-in-tools.md#background-commands)
-reaches the model the same way. No thread watches the commands: `bash.cpp`
-keeps a table of them, and `takeSteer()` asks it for one that has ended when no
+reaches the model the same way. No thread watches the commands: each
+agent has its own table of them (`BackgroundCommands` in `bash.h`), and `takeSteer()` asks it for one that has ended when no
 steering message is waiting. The turn calls it after each batch of tool calls.
 While no turn runs, `Session::update()` calls it about four times a second, and starts a turn with the message it gets.
 

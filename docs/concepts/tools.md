@@ -36,8 +36,8 @@ text.
 
 ## A tool is three pieces
 
-[`glob.cpp`](../../glob.cpp) keeps the function, its parameters and its
-definition together. [`agent.cpp`](../../agent.cpp) registers this definition
+[`glob.cpp`](../../libmicrocodex/tools/glob.cpp) keeps the function, its parameters and its
+definition together. [`coding-tools.cpp`](../../libmicrocodex/tools/coding-tools.cpp) registers this definition
 under the wire name `glob`.
 
 ```cpp
@@ -57,7 +57,7 @@ constexpr Definition glob_tool{
 | **Definition** | `glob_tool` | What the model is told about the tool, and how to run it. The name, description and schema are sent with every request, so the model knows the tool exists and how to call it. |
 
 The list of parameters connects the function to the model. Two templates in
-[`builtin-tool.h`](../../builtin-tool.h) are made from it at compile time:
+[`builtin-tool.h`](../../libmicrocodex/tools/builtin-tool.h) are made from it at compile time:
 
 - `schema<glob_parameters>` is the JSON Schema text of the arguments, here
   `{"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"],"additionalProperties":false}`.
@@ -147,7 +147,7 @@ context tokens. `edit` is the only tool that sets this field.
 `builtin::Definition` requires a reference to the adapter, so a definition
 without one fails to compile. The
 registry checks nonempty, unique names at compile time. `makeCodingTools()`
-filters definitions by `parent_only` and `interactive_only` before creating
+filters definitions by `starts_sub_agents` and `interactive_only` before creating
 the session's tool list.
 
 `BuiltinTool::executeJson()` checks the stop token before and after the
