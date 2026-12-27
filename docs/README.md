@@ -41,13 +41,13 @@ For changing MicroCodex. The build, lint and pull request rules are in
 | Page | Covers |
 |---|---|
 | [Adding a tool](development/adding-a-tool.md) | A step-by-step walkthrough: implement a tool, register it, and test it against the mock server. Then optional arguments, long-running work, structured output and session state. |
-| [Adding a slash command](development/adding-a-slash-command.md) | A step-by-step walkthrough: choose an effect, write a command, register it, and test it in the real UI. Then reading and changing the agent, pickers, commands during a turn, and new effects and dialogs. |
+| [Adding a slash command](development/adding-a-slash-command.md) | A step-by-step walkthrough: write a command, register it, and test it in the real UI. Then reading and changing the agent, pickers, commands during a turn, and new dialogs. |
 | [CI and releases](development/ci-and-releases.md) | What each CI job checks, how a release is cut and published, and how the installer and launcher use the release assets. |
 
 ## Conventions used in these pages
 
 - Source references name the file and the symbol, such as
-  `api.cpp` `CodexApi::compactContext()`, so they survive line changes.
+  `context_compaction.cpp` `CodexApi::compactContext()`, so they survive line changes.
 - Conversation records and command output are copied from real runs of the
   test suite. Long paths and UUIDs are shortened with `…`.
 - Default values are the ones in the source at the time of writing. The source

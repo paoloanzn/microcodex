@@ -12,9 +12,9 @@
 #include <string>
 #include <utility>
 
-#include "libmicrocodex/io.h"
-#include "libmicrocodex/size-policy.h"
-#include "libmicrocodex/tools/builtin-tool.h"
+#include "libmicrocodex/files_and_output.h"
+#include "libmicrocodex/size_optimization.h"
+#include "libmicrocodex/tools/argument_schema.h"
 
 MICROCODEX_SIZE_BEGIN
 

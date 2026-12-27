@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <signal.h>  // NOLINT(modernize-deprecated-headers): POSIX declares sigwait here.
+#include <unistd.h>
 
 #include <array>
 #include <atomic>
@@ -9,18 +10,20 @@
 #include <cstddef>
 #include <cstdlib>
 #include <expected>
-#include <filesystem>
 #include <limits>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <thread>
 #include <utility>
-#if defined(__APPLE__) || defined(MICROCODEX_STATIC_RUNTIME)
-#include <unistd.h>
-#endif
+
+#include "libmicrocodex/error_return.h"
+#include "libmicrocodex/login/saved_credentials.h"
+#include "libmicrocodex/model_requests/model_catalog.h"
+#include "libmicrocodex/model_requests/response_stream.h"
+#include "libmicrocodex/sessions/slash_commands.h"
+#include "libmicrocodex/turns/coding_agent_setup.h"
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 
@@ -32,19 +35,17 @@
 #endif
 
 #include "app/serve.h"
-#include "app/terminal/ui.h"
-#include "libmicrocodex/concat.h"
-#include "libmicrocodex/conversations/jsonl-file.h"
-#include "libmicrocodex/io.h"
+#include "app/terminal/session_screen.h"
+#include "libmicrocodex/conversations/history_items.h"
+#include "libmicrocodex/conversations/jsonl_log.h"
+#include "libmicrocodex/files_and_output.h"
+#include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
-#include "libmicrocodex/login/oauth.h"
-#include "libmicrocodex/sessions/slash-command.h"
-#include "libmicrocodex/size-policy.h"
-#include "libmicrocodex/tools/coding-tools.h"
-#include "libmicrocodex/tools/sub-agent.h"
-#include "libmicrocodex/turns/api.h"
-#include "libmicrocodex/turns/event-emitter.h"
-#include "libmicrocodex/turns/response-item.h"
+#include "libmicrocodex/login/oauth_sign_in.h"
+#include "libmicrocodex/size_optimization.h"
+#include "libmicrocodex/tools/sub_agent.h"
+#include "libmicrocodex/turns/codex_api.h"
+#include "libmicrocodex/turns/progress_events.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -375,7 +376,7 @@ std::expected<void, std::string> applyEnvironment(CodexApiConfig& config) {
 
 // For a resumed conversation, restore its newest model (unless --model was
 // given) and its working directory, and return the path of its file.
-std::expected<std::optional<std::filesystem::path>, std::string> prepareResume(AgentRequest& request) {
+std::expected<std::optional<std::string>, std::string> prepareResume(AgentRequest& request) {
     std::optional<std::string>& resume_id = request.resume_id;
     if (!resume_id) return std::nullopt;
     if (resume_id->empty()) {
@@ -391,18 +392,15 @@ std::expected<std::optional<std::filesystem::path>, std::string> prepareResume(A
     TRY(resumed, file.resume());
     if (!request.model) request.model = std::move(resumed.metadata.model);
 
-    std::error_code error;
-    std::filesystem::current_path(resumed.metadata.working_directory, error);
-    if (error) {
-        return std::unexpected("Could not restore conversation working directory: " + error.message());
+    if (::chdir(resumed.metadata.working_directory.c_str()) != 0) {
+        return std::unexpected(io::systemError("Could not restore conversation working directory"));
     }
     return std::move(path);
 }
 
 // Build the agent configuration from the request, the saved credentials and
 // the environment. A missing model catalog only prints a warning.
-std::expected<CodexApiConfig, std::string> configureAgent(AgentRequest& request,
-                                                          std::optional<std::filesystem::path> resume_path,
+std::expected<CodexApiConfig, std::string> configureAgent(AgentRequest& request, std::optional<std::string> resume_path,
                                                           const OAuthCredentials& credentials) {
     // A one-shot prompt has no user to answer ask_user_question.
     const bool interactive = !request.prompt;
@@ -440,15 +438,14 @@ std::expected<CodexApiConfig, std::string> configureAgent(AgentRequest& request,
 Status openMacApp() {
     const auto directory = io::environmentValue("MICROCODEX_APP_DIR");
     const auto user_directory = io::environmentValue("HOME");
-    std::filesystem::path app = directory;
-    std::error_code error;
+    std::string applications(directory);
     if (directory.empty()) {
-        app = std::filesystem::path(user_directory) / "Applications";
-        if (user_directory.empty() || !std::filesystem::is_directory(app / "MicroCodex.app", error))
-            app = "/Applications";
+        applications = io::join(user_directory, "Applications");
+        if (user_directory.empty() || !io::isDirectory(io::join(applications, "MicroCodex.app")))
+            applications = "/Applications";
     }
-    app /= "MicroCodex.app";
-    if (!std::filesystem::is_directory(app, error)) {
+    const std::string app = io::join(applications, "MicroCodex.app");
+    if (!io::isDirectory(app)) {
         return std::unexpected("MicroCodex.app not found. Run the MicroCodex installer on macOS 15 or later.");
     }
     TRY(binary, executablePath());

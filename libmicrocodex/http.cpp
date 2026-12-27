@@ -57,9 +57,9 @@
 #include <utility>
 #include <vector>
 
-#include "libmicrocodex/concat.h"
-#include "libmicrocodex/io.h"
-#include "libmicrocodex/size-policy.h"
+#include "libmicrocodex/files_and_output.h"
+#include "libmicrocodex/join_and_trim.h"
+#include "libmicrocodex/size_optimization.h"
 
 MICROCODEX_SIZE_BEGIN
 

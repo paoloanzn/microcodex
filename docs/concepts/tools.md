@@ -30,14 +30,14 @@ ordinary C++, declared in `glob.h`:
 std::expected<std::string, std::string> glob(const std::string& pattern);
 ```
 
-Everything in `tool.h` exists to connect the two sides: to turn a name and a
+Everything in `declaration.h` exists to connect the two sides: to turn a name and a
 JSON string into a call of this function, and its return value back into
 text.
 
 ## A tool is three pieces
 
 [`glob.cpp`](../../libmicrocodex/tools/glob.cpp) keeps the function, its parameters and its
-definition together. [`coding-tools.cpp`](../../libmicrocodex/tools/coding-tools.cpp) registers this definition
+definition together. [`registration.cpp`](../../libmicrocodex/tools/registration.cpp) registers this definition
 under the wire name `glob`.
 
 ```cpp
@@ -57,7 +57,7 @@ constexpr Definition glob_tool{
 | **Definition** | `glob_tool` | What the model is told about the tool, and how to run it. The name, description and schema are sent with every request, so the model knows the tool exists and how to call it. |
 
 The list of parameters connects the function to the model. Two templates in
-[`builtin-tool.h`](../../libmicrocodex/tools/builtin-tool.h) are made from it at compile time:
+[`argument_schema.h`](../../libmicrocodex/tools/argument_schema.h) are made from it at compile time:
 
 - `schema<glob_parameters>` is the JSON Schema text of the arguments, here
   `{"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"],"additionalProperties":false}`.
@@ -158,7 +158,7 @@ when called without one.
 
 ## Running calls
 
-When a reply contains function calls, `ToolBatch::run()` in `tool-execution.cpp` runs all
+When a reply contains function calls, `ToolBatch::run()` in `tool_batches.cpp` runs all
 of them at the same time. It emits `ToolFinished` for each call as soon as
 that call ends, not in the order of the batch. If the first call is slow and
 the second is quick, the second is reported as soon as it is done, without
@@ -255,7 +255,7 @@ receives a reference to the conversation, event emitter or UI.
 
 Tools run with the same permissions as the MicroCodex process, and nothing
 is sandboxed. `bash` refuses a short denylist of destructive commands before
-starting a shell (`bash-safety.cpp`). The denylist matches the command's text
+starting a shell (`denied_commands.cpp`). The denylist matches the command's text
 and is not a security boundary. Beyond that, the only limits are the tools'
 own rules, such as `write` refusing to replace an existing file. The patterns
 are listed in [built-in tools](../reference/built-in-tools.md#bash).

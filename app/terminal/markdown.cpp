@@ -14,9 +14,9 @@
 #include <utility>
 #include <vector>
 
-#include "app/terminal/shell-highlight.h"
-#include "app/terminal/styled-text.h"
-#include "libmicrocodex/size-policy.h"
+#include "app/terminal/shell_highlight.h"
+#include "app/terminal/styled_text.h"
+#include "libmicrocodex/size_optimization.h"
 
 MICROCODEX_SIZE_BEGIN
 
