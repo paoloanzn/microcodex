@@ -500,6 +500,8 @@ std::expected<ResumedConversation, std::string> ConversationFile::resume() {
 
     for (std::uint64_t number = first_turn; number <= turns_.size(); ++number) {
         TRY(turn, readTurn(turns_[number - 1]));
+        // Earlier versions saved an interrupted turn without these outputs.
+        answerSkippedCalls(turn.items);
         std::size_t index = number == first_turn ? resumed.skipped_items : 0;
         if (index > turn.items.size()) return std::unexpected("Compaction checkpoint covers more than its turn");
         for (; index < turn.items.size(); ++index) resumed.input_items.push_back(std::move(turn.items[index]));
