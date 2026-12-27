@@ -337,10 +337,6 @@ The footer shows the most common keys. All of them:
 Large pastes appear as a `[Pasted Content N chars]` label; see
 [terminal UI](../concepts/terminal-ui.md#input).
 
-Type `@` and a part of a name to search the files of the directory, without
-the ones git ignores. Up and Down select one, and Enter or Tab puts it in the
-message: an image is attached, and any other file is named by its path.
-
 ### Images
 
 PNG, JPEG, GIF and WebP files can go with a message. In the terminal, drop one
@@ -356,6 +352,29 @@ turn goes on without it.
 
 Ctrl-V reads the clipboard on Linux with `wl-paste` (`wl-clipboard`) on Wayland
 and `xclip` on X11, and keeps the image in the temporary directory.
+
+### Mentioning files
+
+Type `@` at the start of a word to list files and folders. More letters filter
+the list: names that start with them come first, then names and then folders
+that contain them, then paths that have the letters in order. Up and Down select.
+Enter inserts the path, and Tab does too but keeps a folder open to look
+inside. Esc closes the list. Enter on a path that is already typed in full
+sends the message.
+
+The search covers the working directory and 4 levels of folders below it.
+Typing a folder moves the search there: `@src/`, `@../`, `@~/` and `@/etc/`
+each cover that folder and 4 levels below it, so any place on the disk can be
+reached. `~` is replaced with the path of your home folder as you type it. Left out until you type their folder are:
+
+- hidden files and folders. Type `@.` for the ones in the searched folder.
+- the contents of `node_modules`, `__pycache__`, `venv`, `target`, `build` and
+  `dist`, of linked folders, and of other file systems.
+- in a very large folder, the deepest names. One search keeps 128 KiB of names,
+  about 7,500 files.
+
+The message has only the path, as in `@src/main.cpp` or `@"my file.txt"`. The
+model reads the file when it needs it. An [image](#images) is attached instead.
 
 ### Dictation
 

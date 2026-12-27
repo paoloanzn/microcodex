@@ -110,7 +110,7 @@ SELDOM_RUN_SOURCES := $(addprefix libmicrocodex/,login/oauth_sign_in.cpp \
 	$(addprefix tools/,ask_user_question.cpp edit.cpp glob.cpp read.cpp sub_agent.cpp write.cpp))
 UI_SOURCES  := app/serve.cpp \
 	$(addprefix libmicrocodex/sessions/,interactive.cpp builtin_commands.cpp slash_commands.cpp) \
-	$(addprefix app/terminal/,composer.cpp shell_highlight.cpp styled_text.cpp termbox.cpp session_screen.cpp transcript.cpp choice_lists.cpp dictation.cpp markdown.cpp)
+	$(addprefix app/terminal/,composer.cpp path_mentions.cpp shell_highlight.cpp styled_text.cpp termbox.cpp session_screen.cpp transcript.cpp choice_lists.cpp dictation.cpp markdown.cpp)
 # libmicrocodex/ is everything but the front ends, which are in app/. The
 # library never includes a file of the app.
 CPP_SOURCES := $(filter-out $(SELDOM_RUN_SOURCES) $(UI_SOURCES),$(wildcard app/*.cpp app/*/*.cpp libmicrocodex/*.cpp libmicrocodex/*/*.cpp)) \

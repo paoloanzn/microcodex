@@ -101,6 +101,7 @@ flowchart TB
 | `app/terminal/` | `session_screen.cpp` | The terminal UI: a `SessionView` with key routing and drawing. See [terminal UI](terminal-ui.md#state-events-and-a-reducer). |
 | | `transcript.cpp`, `choice_lists.cpp` | The entries of the transcript, and the pickers, questions and command menu, as terminal rows. |
 | | `composer.cpp` | UTF-8 editing, cursor movement, and bracketed paste. Only `Composer` edits the buffer and hidden paste contents. |
+| | `path_mentions.cpp` | `PathMentions`: finds the files and folders for an `@` mention. See [path mentions](terminal-ui.md#path-mentions). |
 | | `dictation.cpp` | `Dictation`: records from the microphone with the system's own programs and has the ChatGPT backend transcribe it. See [dictation](terminal-ui.md#dictation). |
 | | `markdown.cpp`, `styled_text.cpp`, `shell_highlight.cpp`, `termbox.cpp` | Turning text into styled terminal rows, and the termbox2 input hooks for bracketed paste. |
 

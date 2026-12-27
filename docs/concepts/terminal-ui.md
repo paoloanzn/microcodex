@@ -226,7 +226,28 @@ stays plain text that way until `promptItem()` (`history_items.cpp`) builds its
 item and reads the files, so steering, hooks, saved conversations and `/rewind`
 need nothing for images. `Composer::attachImage()` makes the tag. Its callers
 are a paste that is an image's path, `pasteImage()` for Ctrl-V, which runs the
-system's clipboard program, and the `@` menu.
+system's clipboard program, and `PathMentions::insert()`.
+
+### Path mentions
+
+`TerminalUi::mentions_` is a `PathMentions` (`path_mentions.cpp`). The main loop
+calls its `update()` on each pass with the composer. It splits the mention at the
+last `/`: the folder says which `SearchWindow` is searched, and the rest filters
+its names. When that folder does not exist, the closest one above it is used, so `@term/comp` finds `app/terminal/composer.cpp`.
+
+- **Reading never blocks typing.** Each window is read once, on a detached
+  thread that shares only the window, as a dead network share can block it for
+  minutes. A new window holds up the screen for at most 16 ms, which is enough
+  to read most projects. A longer search shows what it has at each key, and the
+  rest when it ends.
+- **Going back is free.** The last 8 windows are kept while the mention is open.
+  Deleting back to an earlier folder filters names already in memory.
+- **Memory is bounded and temporary.** A window is one block of text: each folder
+  read, followed by its names, level by level, up to 128 KiB. The names are also
+  the queue of folders left to read. Closing the list frees every window and
+  stops the threads. `MAX_NESTING_LEVEL` sets how many levels are read.
+- **Little new code.** The list is drawn by `pickerLines()` and selected with the
+  command menu's `command_selection_`.
 
 ### Dictation
 

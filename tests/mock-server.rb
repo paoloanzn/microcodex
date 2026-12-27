@@ -536,7 +536,7 @@ def validate_scenario!(scenario, request_number, payload)
     assert(last_user_content(payload) ==
              ['<image name=[Image #1] path="a dropped.gif">', [:gif, "GIF89a dropped"],
               '</image>, <image name=[Image #3] path="found.gif">', [:gif, "GIF89a found"],
-              '</image> "docs/with space.txt"  <image name=[Image #4] path="clipboard">',
+              '</image> @"docs/with space.txt"  <image name=[Image #4] path="clipboard">',
               [:png, "\x89PNG\r\n\x1A\nclipboard".b], "</image>"],
            "the images were sent as #{last_user_content(payload)}")
   when "invisible-paste"
@@ -554,6 +554,16 @@ def validate_scenario!(scenario, request_number, payload)
                 "say: Hello from speech"].fetch(request_number)
     assert(last_user_text(payload) == expected,
            "composer keybindings sent #{last_user_text(payload).inspect}, not #{expected.inspect}")
+  when "path-mentions"
+    # The folders of the test are in a directory that changes with every run.
+    sent = last_user_text(payload).gsub(%r{/\S*/mentions/}, "/mentions/")
+    expected = ["what is \"@\"", "see @src/alpha.txt and @not-there", "@one/2/3/4/edge.txt @beyond",
+                "@one/2/3/4/5/beyond.txt @one/2/",
+                "@secret @package @.hidden/secret.txt @node_modules/package.txt",
+                "@/mentions/outside/deep/far.txt @/mentions/user/home.txt @\"src/spaced name.txt\"",
+                "@src/loop/ @src/alpha.txt", "@src/later @src/later.txt", "@alpha",
+                "@src/loop/ @src/alpha.txt !"].fetch(request_number)
+    assert(sent.strip == expected, "path mentions sent #{sent.inspect}, not #{expected.inspect}")
   when "slash-commands"
     validate_coding_tools!(payload) unless [3, 4].include?(request_number)
     input = payload.fetch("input")
@@ -1123,7 +1133,8 @@ def response_for(scenario, request_number)
     [200, "OK", "text/event-stream", message_response("Invisible paste received")]
   when "invisible-paste-edited"
     [200, "OK", "text/event-stream", message_response("Edited paste received")]
-  when "keybindings" then [200, "OK", "text/event-stream", message_response("Keys received")]
+  when "keybindings", "path-mentions"
+    [200, "OK", "text/event-stream", message_response("Keys received")]
   when "slash-commands"
     case request_number
     when 7 then [200, "OK", "text/event-stream", question_call_response("call_ask", QUESTIONS)]
@@ -1375,6 +1386,8 @@ expected_requests = if COMPACTION_STEPS.key?(scenario)
                       2
                     elsif scenario == "slash-commands"
                       13
+                    elsif scenario == "path-mentions"
+                      10
                     elsif %w[background receipt context-window].include?(scenario)
                       4
                     elsif scenario == "background-prompt"

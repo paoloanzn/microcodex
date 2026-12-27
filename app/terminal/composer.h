@@ -7,13 +7,16 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 namespace microcodex::ui {
+
+// Whether the text has control or invisible characters, which must stay out of
+// termbox's display buffer.
+bool needsSafeDisplay(std::string_view text);
 
 // Only the composer edits the display buffer, byte cursor and the hidden
 // paste payloads. Rendering sees labels; submission sees the expanded text.
@@ -26,15 +29,13 @@ public:
     void setText(std::string text);
     // Inserts text at the cursor, as if it was typed.
     void insertText(std::string_view text);
+    // Replaces the text from `first` to the cursor.
+    void replaceBeforeCursor(std::size_t first, std::string_view text);
     void clear();
 
-    // Attaches an image file at the cursor, shown as "[Image #1]". Returns
-    // false when it is not one.
-    bool attachImage(const std::string& path);
-    // What follows the @ of the word at the cursor, or nothing for another word.
-    [[nodiscard]] std::optional<std::string_view> mention() const;
-    // Replaces that word with the file: the image, or else its path.
-    void completeMention(const std::string& path);
+    // Attaches an image file, shown as "[Image #1]" in place of the text from
+    // `first` to the cursor. Returns false when it is not one.
+    bool attachImage(const std::string& path, std::size_t first);
 
     // Bracketed paste takes precedence even over modal keyboard handlers.
     bool handlePaste(const tb_event& event);
