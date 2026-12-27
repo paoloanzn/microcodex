@@ -7,7 +7,6 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
-#include <cstdlib>
 #include <cstring>
 #include <expected>
 #include <optional>
@@ -31,8 +30,6 @@ namespace microcodex {
 
 namespace {
 
-// Set in the environment of every sub-agent the agent tool starts.
-constexpr std::string_view sub_agent_variable = "MICROCODEX_SUB_AGENT";
 // How much of a failed sub-agent's stderr its result keeps, from the end.
 constexpr std::size_t agent_error_tail_bytes = 4096;
 constexpr std::string_view conversation_line_prefix = "[conversation ";
@@ -140,11 +137,6 @@ constexpr Definition agent_tool{
 };
 
 }  // namespace builtin
-
-bool isSubAgent() {
-    const char* value = std::getenv(std::string(sub_agent_variable).c_str());
-    return value != nullptr && *value != '\0' && std::string_view(value) != "0";
-}
 
 }  // namespace microcodex
 

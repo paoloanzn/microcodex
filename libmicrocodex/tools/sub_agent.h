@@ -4,7 +4,9 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdlib>
 #include <string>
+#include <string_view>
 
 namespace microcodex {
 
@@ -28,8 +30,14 @@ protected:
     ~SubAgentParent() = default;
 };
 
+// Set in the environment of every sub-agent the agent tool starts.
+constexpr const char* sub_agent_variable = "MICROCODEX_SUB_AGENT";
+
 // Whether the agent tool of another MicroCodex started this process. Such a
 // process gets no ToolConnection::sub_agent_program, so sub-agents never nest.
-bool isSubAgent();
+inline bool isSubAgent() {
+    const char* value = std::getenv(sub_agent_variable);
+    return value != nullptr && *value != '\0' && std::string_view(value) != "0";
+}
 
 }  // namespace microcodex

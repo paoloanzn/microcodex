@@ -73,8 +73,8 @@ inline std::optional<std::uint64_t> fileSize(const std::string& path) {
 inline std::string currentDirectory() {
     std::string path(PATH_MAX, '\0');
     if (::getcwd(path.data(), path.size()) == nullptr) return {};
-    path.resize(path.find('\0'));
-    return path;
+    // A copy, so that a caller that keeps it does not keep the whole buffer.
+    return path.substr(0, path.find('\0'));
 }
 
 // Creates a directory and the ones missing above it. Returns whether there was
