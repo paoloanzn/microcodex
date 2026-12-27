@@ -6,14 +6,13 @@
 #include <algorithm>
 #include <cstddef>
 #include <expected>
-#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 #include "libmicrocodex/join_and_trim.h"
+#include "libmicrocodex/sessions/interactive.h"
 #include "libmicrocodex/size_optimization.h"
 
 MICROCODEX_SIZE_BEGIN
@@ -47,39 +46,30 @@ std::optional<CommandLine> parseCommandLine(const std::string_view input) {
 
 }  // namespace
 
-std::expected<void, std::string> SlashCommandRegistry::add(std::shared_ptr<const SlashCommand> command) {
-    if (!command) return std::unexpected("Slash command cannot be null");
-    const std::string_view name = command->name();
+std::expected<void, std::string> SlashCommandRegistry::add(const SlashCommand& command) {
+    const std::string_view name = command.name;
     if (!isValidName(name)) {
         return std::unexpected(concat({"Invalid slash command name '", name, "'"}));
     }
     const bool duplicate =
-        std::ranges::any_of(commands_, [name](const auto& existing) { return existing->name() == name; });
+        std::ranges::any_of(commands_, [name](const auto& existing) { return existing.name == name; });
     if (duplicate) return std::unexpected(concat({"Duplicate slash command '/", name, "'"}));
-    commands_.push_back(std::move(command));
+    commands_.push_back(command);
     return {};
 }
 
-std::optional<std::vector<CommandEffect>> SlashCommandRegistry::dispatch(const std::string_view input,
-                                                                         const CommandSnapshot& snapshot) const {
+std::optional<CommandResult> SlashCommandRegistry::dispatch(const std::string_view input, Session& session) const {
     const std::optional<CommandLine> line = parseCommandLine(input);
     if (!line) return std::nullopt;
-    const auto found =
-        std::ranges::find_if(commands_, [line](const auto& command) { return command->name() == line->name; });
-    if (found == commands_.end()) return std::nullopt;
+    const auto command = std::ranges::find(commands_, line->name, &SlashCommand::name);
+    if (command == commands_.end()) return std::nullopt;
 
-    const SlashCommand& command = **found;
-    const auto reject = [&command](const char* reason) {
-        // An initializer_list would copy the entire effect variant, including pickers.
-        std::vector<CommandEffect> effects;
-        effects.emplace_back(ShowError{concat({"'/", command.name(), "' ", reason})});
-        return effects;
+    const auto reject = [command](const std::string_view reason) {
+        return std::unexpected(concat({"'/", command->name, "' ", reason}));
     };
-    if (snapshot.turn_running && !command.availableDuringTurn()) {
-        return reject("is not available while a turn is running");
-    }
-    if (command.argumentHint().empty() && !line->arguments.empty()) return reject("takes no arguments");
-    return command.run(line->arguments, snapshot);
+    if (session.busy() && !command->during_turn) return reject("is not available while a turn is running");
+    if (command->hint.empty() && !line->arguments.empty()) return reject("takes no arguments");
+    return command->run(line->arguments, session);
 }
 
 std::vector<const SlashCommand*> SlashCommandRegistry::completions(const std::string_view input) const {
@@ -87,8 +77,8 @@ std::vector<const SlashCommand*> SlashCommandRegistry::completions(const std::st
     if (!input.starts_with('/')) return matches;
     const std::string_view prefix = input.substr(1);
     if (!std::ranges::all_of(prefix, isCommandNameCharacter)) return matches;
-    for (const auto& command : commands_) {
-        if (command->name().starts_with(prefix)) matches.push_back(command.get());
+    for (const SlashCommand& command : commands_) {
+        if (command.name.starts_with(prefix)) matches.push_back(&command);
     }
     return matches;
 }

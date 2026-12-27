@@ -15,7 +15,6 @@
 #include <string_view>
 #include <thread>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "libmicrocodex/command_execution/child_process.h"
@@ -339,29 +338,25 @@ std::expected<void, std::string> Session::answer(const std::vector<std::string>&
 }
 
 bool Session::runCommand(const std::string_view line) {
-    CommandSnapshot snapshot{.turn_running = busy_, .agent = std::nullopt, .background = api_.backgroundCommands()};
-    if (!busy_) {
-        if (auto status = api_.status()) snapshot.agent = std::move(*status);
-    }
-    std::optional<std::vector<CommandEffect>> effects = commands_.dispatch(line, snapshot);
-    if (!effects) return false;
-    for (CommandEffect& effect : *effects) {
-        std::visit([this](auto& chosen) { apply(chosen); }, effect);
+    auto result = commands_.dispatch(line, *this);
+    if (!result) return false;
+    if (!*result) {
+        show(CodexEventType::Error, std::move(result->error()));
+    } else if (!(*result)->empty()) {
+        show(CodexEventType::Notice, std::move(**result));
     }
     return true;
 }
 
-// Opens `picker`, or shows `empty` as an error when it has no options.
-void Session::openPicker(OpenPicker picker, const std::string_view empty) {
-    if (picker.options.empty()) {
-        show(CodexEventType::Error, std::string(empty));
-    } else {
-        view_.openPicker(std::move(picker));
-    }
+// Opens `picker`, or returns `empty` as an error when it has no options.
+std::expected<void, std::string> Session::openFilledPicker(OpenPicker picker, const std::string_view empty) {
+    if (picker.options.empty()) return std::unexpected(std::string(empty));
+    openPicker(std::move(picker));
+    return {};
 }
 
 // Opens a picker of recent user messages; choosing one runs /rewind or /fork with its turn.
-void Session::openTurnPicker(const bool fork) {
+std::expected<void, std::string> Session::openTurnPicker(const bool fork) {
     OpenPicker picker{.title = fork ? "Fork from" : "Rewind to"};
     const auto turns = api_.readHistoryBefore(api_.savedTurnCount(), std::size_t{64} * 1024);
     for (const SavedTurn& saved : turns.value_or(std::vector<SavedTurn>{})) {
@@ -373,8 +368,8 @@ void Session::openTurnPicker(const bool fork) {
                                   .command = rewindCommand(fork, saved.number)});
     }
     if (!picker.options.empty()) picker.selected = picker.options.size() - 1;
-    openPicker(std::move(picker),
-               fork ? "There is no earlier message to fork from" : "There is no earlier message to rewind to");
+    return openFilledPicker(std::move(picker), fork ? "There is no earlier message to fork from"
+                                                    : "There is no earlier message to rewind to");
 }
 
 // Opens a picker of the conversations the worker found, except the open one;
@@ -387,7 +382,8 @@ void Session::openConversationPicker() {
                                   .description = pickerLine(conversation.message),
                                   .command = "/resume " + conversation.metadata.id});
     }
-    openPicker(std::move(picker), "There is no earlier conversation in this directory");
+    const auto opened = openFilledPicker(std::move(picker), "There is no earlier conversation in this directory");
+    if (!opened) show(CodexEventType::Error, opened.error());
 }
 
 // Asks whether the files go back too, when the target turn has a workspace
@@ -407,85 +403,60 @@ bool Session::askToRestoreFiles(const std::uint64_t target, const bool fork) {
     return true;
 }
 
-void Session::apply(const ResetConversation& /*reset*/) {
-    if (auto reset = api_.resetConversation(); !reset) {
-        show(CodexEventType::Error, std::move(reset.error()));
-        return;
-    }
+std::expected<void, std::string> Session::newConversation() {
+    TRY_VOID(api_.resetConversation());
     reopen();
     show(CodexEventType::Status, "Conversation reset");
+    return {};
 }
 
-// Without a turn, opens a picker of recent user messages. With one whose
-// files can be restored, asks whether they should be. Then rewinds or forks
-// the agent, shows the shorter history and drafts that message again.
-void Session::apply(const RewindConversation& rewind) {
-    if (!rewind.turn) {
-        openTurnPicker(rewind.fork);
-        return;
-    }
-    const std::uint64_t target = *rewind.turn;
-    if (!rewind.restore_files && askToRestoreFiles(target, rewind.fork)) return;
-    const bool restore_files = rewind.restore_files.value_or(false);
+std::expected<void, std::string> Session::rewind(const std::optional<std::uint64_t> turn,
+                                                 const std::optional<bool> restore_files, const bool fork) {
+    if (!turn) return openTurnPicker(fork);
+    if (!restore_files && askToRestoreFiles(*turn, fork)) return {};
+    const bool with_files = restore_files.value_or(false);
 
     const std::optional<std::string> previous_id = api_.conversationId();
-    auto text = api_.rewindConversation(target, restore_files, rewind.fork);
-    if (!text) {
-        show(CodexEventType::Error, std::move(text.error()));
-        return;
-    }
+    TRY(text, api_.rewindConversation(*turn, with_files, fork));
     reopen();
-    if (rewind.fork && previous_id) {
+    if (fork && previous_id) {
         show(CodexEventType::Notice,
-             concat({"Forked from conversation ", *previous_id, " at turn ", std::to_string(target),
+             concat({"Forked from conversation ", *previous_id, " at turn ", std::to_string(*turn),
                      ". Resume the original with: microcodex resume ", *previous_id}));
     }
-    show(CodexEventType::Draft, std::move(*text));
-    show(CodexEventType::Status, concat({rewind.fork ? "Forked at turn " : "Rewound to turn ", std::to_string(target),
-                                         restore_files ? ", files restored" : ""}));
+    setDraft(std::move(text));
+    show(CodexEventType::Status, concat({fork ? "Forked at turn " : "Rewound to turn ", std::to_string(*turn),
+                                         with_files ? ", files restored" : ""}));
+    return {};
 }
 
-void Session::apply(const ResumeConversation& resume) {
-    if (resume.id.empty()) {
+std::expected<void, std::string> Session::resume(const std::string_view id) {
+    if (id.empty()) {
         start(Work::Listing);
-    } else if (auto resumed = api_.resumeConversation(resume.id); !resumed) {
-        show(CodexEventType::Error, std::move(resumed.error()));
-    } else {
-        reopen();
-        show(CodexEventType::Status, "Conversation resumed");
+        return {};
     }
+    TRY_VOID(api_.resumeConversation(id));
+    reopen();
+    show(CodexEventType::Status, "Conversation resumed");
+    return {};
 }
 
 // Copies the newest saved answer as the model wrote it, so it has neither the
 // screen's line breaks nor its indentation. Turns without one are passed over.
-void Session::apply(const CopyAnswer& /*copy*/) {
-    std::string answer;
-    for (std::size_t turn = api_.savedTurnCount(); turn > 0 && answer.empty(); --turn) {
+std::expected<void, std::string> Session::copyAnswer() {
+    for (std::size_t turn = api_.savedTurnCount(); turn > 0; --turn) {
         const auto saved = api_.readHistoryBefore(turn, 1);
         if (!saved || saved->empty()) break;
+        std::string answer;
         for (const std::string& item : saved->back().items) {
             auto message = responseMessage(item).value_or(std::nullopt);
             if (message && message->role == "assistant" && !message->text.empty()) answer = std::move(message->text);
         }
+        if (answer.empty()) continue;
+        show(CodexEventType::Copy, std::move(answer));
+        return {};
     }
-    const bool found = !answer.empty();
-    if (!found) answer = "There is no answer to copy";
-    show(found ? CodexEventType::Copy : CodexEventType::Error, std::move(answer));
-}
-
-void Session::apply(const StopBackgroundCommand& stop) {
-    if (api_.stopBackgroundCommand(stop.pid)) return;
-    show(CodexEventType::Error, concat({"No background command ", std::to_string(stop.pid), " is running"}));
-}
-
-void Session::apply(UpdateApi& update) {
-    // The worker thread owns the agent during a turn.
-    if (busy_) {
-        show(CodexEventType::Error, "The agent cannot change while a turn is running");
-        return;
-    }
-    auto result = update.apply(api_);
-    show(result ? CodexEventType::Notice : CodexEventType::Error, std::move(result ? *result : result.error()));
+    return std::unexpected("There is no answer to copy");
 }
 
 }  // namespace microcodex

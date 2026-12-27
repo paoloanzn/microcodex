@@ -955,9 +955,9 @@ bool TerminalUi::handleCommandMenuKey(const tb_event& event) {
     if (moveSelection(selected, matches.size(), event)) {
         command_selection_ = selected;
     } else if (event.key == TB_KEY_TAB) {
-        composer_.setText(concat({"/", command.name(), command.argumentHint().empty() ? "" : " "}));
+        composer_.setText(concat({"/", command.name, command.hint.empty() ? "" : " "}));
     } else if (event.key == TB_KEY_ENTER) {
-        composer_.setText(concat({"/", command.name()}));
+        composer_.setText(concat({"/", command.name}));
         submitInput();
     } else {
         return false;

@@ -103,9 +103,9 @@ std::vector<StyledLine> commandLines(const std::span<const SlashCommand* const> 
     std::vector<Choice> choices;
     choices.reserve(commands.size());
     for (const SlashCommand* command : commands) {
-        const std::string_view hint = command->argumentHint();
-        choices.push_back({.label = concat({"/", command->name(), hint.empty() ? "" : " ", hint}),
-                           .description = command->description()});
+        const std::string_view hint = command->hint;
+        choices.push_back({.label = concat({"/", command->name, hint.empty() ? "" : " ", hint}),
+                           .description = command->description});
     }
     std::vector<StyledLine> lines;
     appendChoices(lines, choices, selected, width);

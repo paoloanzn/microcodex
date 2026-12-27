@@ -162,9 +162,8 @@ void Server::printCommands() {
     std::string line = R"({"event":"commands","commands":[)";
     for (const SlashCommand* command : session_.commands().completions("/")) {
         nextElement(line);
-        json::append(line, R"({"name":$,"description":$,"arguments":$,"during_turn":$})", command->name(),
-                     command->description(), json::OmitIfEmpty{command->argumentHint()},
-                     command->availableDuringTurn());
+        json::append(line, R"({"name":$,"description":$,"arguments":$,"during_turn":$})", command->name,
+                     command->description, json::OmitIfEmpty{command->hint}, command->during_turn);
     }
     print(line + "]}");
 }

@@ -9,7 +9,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -22,6 +21,7 @@
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
 #include "libmicrocodex/model_requests/model_catalog.h"
+#include "libmicrocodex/sessions/interactive.h"
 #include "libmicrocodex/sessions/slash_commands.h"
 #include "libmicrocodex/size_optimization.h"
 #include "libmicrocodex/tools/registration.h"
@@ -31,6 +31,12 @@ MICROCODEX_SIZE_BEGIN
 
 namespace microcodex {
 namespace {
+
+// The result of a command that shows what it did itself.
+CommandResult done(std::expected<void, std::string> result) {
+    TRY_VOID(result);
+    return {};
+}
 
 // 258400 -> "258,400".
 std::string groupDigits(const std::size_t value) {
@@ -43,9 +49,9 @@ std::string groupDigits(const std::size_t value) {
     return grouped;
 }
 
-CommandEffect effortCommand(const std::string_view arguments, const CommandSnapshot& snapshot) {
+CommandResult effortCommand(const std::string_view arguments, Session& session) {
     if (arguments.empty()) {
-        const std::string_view current = snapshot.agent ? snapshot.agent->reasoning_effort : std::string_view{};
+        const std::string current = session.agent().reasoningEffort();
         OpenPicker picker{.title = "Reasoning effort"};
         for (const std::string_view level : reasoningEffortValues()) {
             if (level == current) picker.selected = picker.options.size();
@@ -55,14 +61,12 @@ CommandEffect effortCommand(const std::string_view arguments, const CommandSnaps
                 .command = "/effort " + std::string(level),
             });
         }
-        return picker;
+        session.openPicker(std::move(picker));
+        return {};
     }
-    auto valid = validateReasoningEffort(arguments, "/effort");
-    if (!valid) return ShowError{valid.error()};
-    return UpdateApi{[level = std::string(arguments)](CodexApi& api) -> std::expected<std::string, std::string> {
-        TRY_VOID(api.setReasoningEffort(level));
-        return "Reasoning effort set to " + level;
-    }};
+    TRY_VOID(validateReasoningEffort(arguments, "/effort"));
+    TRY_VOID(session.agent().setReasoningEffort(std::string(arguments)));
+    return concat({"Reasoning effort set to ", arguments});
 }
 
 // The notice after a change of the context limits, followed by what the next
@@ -80,11 +84,10 @@ std::string compactionText(const CodexApiStatus& agent) {
                                         : ", compacts at " + groupDigits(agent.compact_at_tokens);
 }
 
-CommandEffect contextCommand(const std::string_view arguments, const CommandSnapshot& snapshot) {
-    if (!snapshot.agent) return ShowError{"The agent status is not available"};
-    const CodexApiStatus& agent = *snapshot.agent;
+CommandResult contextCommand(const std::string_view arguments, Session& session) {
+    TRY(agent, session.agent().status());
     const std::size_t maximum = agent.maximum_context_window_tokens;
-    if (maximum == 0) return ShowError{"/context: the models catalog has no context window for " + agent.model};
+    if (maximum == 0) return std::unexpected("/context: the models catalog has no context window for " + agent.model);
     if (arguments.empty()) {
         OpenPicker picker{.title = concat({"Context window: ", groupDigits(agent.context_window_tokens), " tokens"})};
         // The default, a size in between, and the maximum, without repeats.
@@ -104,27 +107,25 @@ CommandEffect contextCommand(const std::string_view arguments, const CommandSnap
                 .command = "/context " + (standard ? "default" : std::to_string(tokens)),
             });
         }
-        return picker;
+        session.openPicker(std::move(picker));
+        return {};
     }
     const auto tokens =
         arguments == "default" ? std::optional<std::size_t>(0) : json::unsignedInteger<std::size_t>(arguments);
-    if (!tokens) return ShowError{"Usage: /context [tokens|default]"};
-    return UpdateApi{[tokens = *tokens](CodexApi& api) -> std::expected<std::string, std::string> {
-        TRY_VOID(api.setContextWindow(tokens));
-        TRY(status, api.status());
-        return limitsNotice(concat({"Context window set to ", groupDigits(status.context_window_tokens), " tokens",
-                                    compactionText(status)}),
-                            status);
-    }};
+    if (!tokens) return std::unexpected("Usage: /context [tokens|default]");
+    TRY_VOID(session.agent().setContextWindow(*tokens));
+    TRY(status, session.agent().status());
+    return limitsNotice(concat({"Context window set to ", groupDigits(status.context_window_tokens), " tokens",
+                                compactionText(status)}),
+                        status);
 }
 
-CommandEffect modelCommand(const std::string_view arguments, const CommandSnapshot& snapshot) {
-    if (!snapshot.agent) return ShowError{"The agent status is not available"};
-    const CodexApiStatus& agent = *snapshot.agent;
+CommandResult modelCommand(const std::string_view arguments, Session& session) {
+    TRY(agent, session.agent().status());
     if (agent.models.empty()) {
-        return ShowError{
+        return std::unexpected(
             "/model: the model list is not available, because the models catalog "
-            "could not be read at startup"};
+            "could not be read at startup");
     }
     if (arguments.empty()) {
         OpenPicker picker{.title = "Model"};
@@ -136,7 +137,8 @@ CommandEffect modelCommand(const std::string_view arguments, const CommandSnapsh
                 .command = "/model " + model,
             });
         }
-        return picker;
+        session.openPicker(std::move(picker));
+        return {};
     }
     if (std::ranges::find(agent.models, arguments) == agent.models.end()) {
         std::string list;
@@ -144,19 +146,17 @@ CommandEffect modelCommand(const std::string_view arguments, const CommandSnapsh
             if (!list.empty()) list += ", ";
             list += model;
         }
-        return ShowError{concat({"/model: unsupported model '", arguments, "' (expected one of: ", list, ")"})};
+        return std::unexpected(concat({"/model: unsupported model '", arguments, "' (expected one of: ", list, ")"}));
     }
-    return UpdateApi{[model = std::string(arguments)](CodexApi& api) -> std::expected<std::string, std::string> {
-        TRY_VOID(api.setModel(model));
-        TRY(status, api.status());
-        return limitsNotice("Model set to " + model, status);
-    }};
+    TRY_VOID(session.agent().setModel(std::string(arguments)));
+    TRY(status, session.agent().status());
+    return limitsNotice(concat({"Model set to ", arguments}), status);
 }
 
 // /rewind and /fork: [turn] [files|chat], where `files` also restores the
 // files and `chat` leaves them as they are.
-CommandEffect rewindOrFork(const std::string_view arguments, const bool fork) {
-    if (arguments.empty()) return RewindConversation{.turn = {}, .restore_files = {}, .fork = fork};
+CommandResult rewindOrFork(const std::string_view arguments, Session& session, const bool fork) {
+    if (arguments.empty()) return done(session.rewind({}, {}, fork));
     std::string_view turn_text = arguments;
     std::optional<bool> restore_files;
     for (const bool files : {true, false}) {
@@ -168,29 +168,30 @@ CommandEffect rewindOrFork(const std::string_view arguments, const bool fork) {
     }
     auto turn = json::unsignedInteger<std::uint64_t>(turn_text);
     if (!turn || *turn == 0) {
-        return ShowError{fork ? "Usage: /fork [turn] [files|chat]" : "Usage: /rewind [turn] [files|chat]"};
+        return std::unexpected(fork ? "Usage: /fork [turn] [files|chat]" : "Usage: /rewind [turn] [files|chat]");
     }
-    return RewindConversation{.turn = turn, .restore_files = restore_files, .fork = fork};
+    return done(session.rewind(turn, restore_files, fork));
 }
 
-CommandEffect rewindCommand(const std::string_view arguments, const CommandSnapshot& /*snapshot*/) {
-    return rewindOrFork(arguments, false);
+CommandResult rewindCommand(const std::string_view arguments, Session& session) {
+    return rewindOrFork(arguments, session, false);
 }
 
-CommandEffect forkCommand(const std::string_view arguments, const CommandSnapshot& /*snapshot*/) {
-    return rewindOrFork(arguments, true);
+CommandResult forkCommand(const std::string_view arguments, Session& session) {
+    return rewindOrFork(arguments, session, true);
 }
 
-CommandEffect resumeCommand(const std::string_view arguments, const CommandSnapshot& /*snapshot*/) {
-    return ResumeConversation{std::string(arguments)};
+CommandResult resumeCommand(const std::string_view arguments, Session& session) {
+    return done(session.resume(arguments));
 }
 
-CommandEffect psCommand(const std::string_view arguments, const CommandSnapshot& snapshot) {
+CommandResult psCommand(const std::string_view arguments, Session& session) {
     constexpr std::string_view stop = "stop ";
     if (arguments.empty()) {
-        if (snapshot.background.empty()) return ShowNotice{"No background command is running"};
+        const std::vector<BackgroundCommand> running = session.agent().backgroundCommands();
+        if (running.empty()) return "No background command is running";
         OpenPicker picker{.title = "Stop a background command"};
-        for (const BackgroundCommand& command : snapshot.background) {
+        for (const BackgroundCommand& command : running) {
             const std::string pid = std::to_string(command.pid);
             picker.options.push_back({
                 .label = pid,
@@ -198,17 +199,20 @@ CommandEffect psCommand(const std::string_view arguments, const CommandSnapshot&
                 .command = "/ps stop " + pid,
             });
         }
-        return picker;
+        session.openPicker(std::move(picker));
+        return {};
     }
     const auto pid = arguments.starts_with(stop) ? json::unsignedInteger<std::uint32_t>(arguments.substr(stop.size()))
                                                  : std::nullopt;
-    if (!pid) return ShowError{"Usage: /ps [stop pid]"};
-    return StopBackgroundCommand{static_cast<pid_t>(*pid)};
+    if (!pid) return std::unexpected("Usage: /ps [stop pid]");
+    if (!session.agent().stopBackgroundCommand(static_cast<pid_t>(*pid))) {
+        return std::unexpected(concat({"No background command ", std::to_string(*pid), " is running"}));
+    }
+    return {};
 }
 
-CommandEffect statusCommand(std::string_view /*arguments*/, const CommandSnapshot& snapshot) {
-    if (!snapshot.agent) return ShowError{"The agent status is not available"};
-    const CodexApiStatus& agent = *snapshot.agent;
+CommandResult statusCommand(std::string_view /*arguments*/, Session& session) {
+    TRY(agent, session.agent().status());
     std::string text =
         concat({"Model: ", agent.model, "\nReasoning effort: ", agent.reasoning_effort,
                 "\nSaved turns: ", std::to_string(agent.saved_turns), "\nContext: ", groupDigits(agent.context_tokens),
@@ -219,38 +223,35 @@ CommandEffect statusCommand(std::string_view /*arguments*/, const CommandSnapsho
         const auto tenths = static_cast<std::uint64_t>(std::llround(percent * 10.0));
         text += concat({" (", std::to_string(tenths / 10), ".", std::to_string(tenths % 10), "%)"});
     }
-    return ShowNotice{text + compactionText(agent)};
+    return text + compactionText(agent);
 }
 
-CommandEffect hooksCommand(const std::string_view arguments, const CommandSnapshot& /*snapshot*/) {
-    return UpdateApi{[action = std::string(arguments)](CodexApi& api) { return api.reviewHooks(action); }};
+CommandResult hooksCommand(const std::string_view arguments, Session& session) {
+    return session.agent().reviewHooks(arguments);
 }
 
-struct CommandDefinition {
-    std::string_view name;
-    std::string_view description;
-    std::string_view hint;
-    CommandEffect (&run)(std::string_view, const CommandSnapshot&);
-    bool during_turn = false;
-};
-
-// Stateless commands return a single effect without reading session state.
-template <typename Effect>
-CommandEffect simpleCommand(std::string_view /*arguments*/, const CommandSnapshot& /*snapshot*/) {
-    return Effect{};
+CommandResult compactCommand(std::string_view /*arguments*/, Session& session) {
+    session.compact();
+    return {};
 }
 
-constexpr auto commands = std::to_array<CommandDefinition>({
+CommandResult newCommand(std::string_view /*arguments*/, Session& session) { return done(session.newConversation()); }
+
+CommandResult copyCommand(std::string_view /*arguments*/, Session& session) { return done(session.copyAnswer()); }
+
+CommandResult quitCommand(std::string_view /*arguments*/, Session& session) {
+    session.quit();
+    return {};
+}
+
+constexpr auto commands = std::to_array<SlashCommand>({
     {.name = "model", .description = "Choose the model for the next turns", .hint = "[name]", .run = modelCommand},
     {.name = "effort", .description = "Choose how hard the model thinks", .hint = "[level]", .run = effortCommand},
     {.name = "context",
      .description = "Choose the size of the context window",
      .hint = "[tokens|default]",
      .run = contextCommand},
-    {.name = "compact",
-     .description = "Summarize the conversation context now",
-     .hint = {},
-     .run = simpleCommand<CompactConversation>},
+    {.name = "compact", .description = "Summarize the conversation context now", .hint = {}, .run = compactCommand},
     {.name = "rewind",
      .description = "Go back to an earlier message and edit it",
      .hint = "[turn] [files|chat]",
@@ -263,8 +264,8 @@ constexpr auto commands = std::to_array<CommandDefinition>({
      .description = "Continue an earlier conversation of this directory",
      .hint = "[id]",
      .run = resumeCommand},
-    {.name = "new", .description = "Start a new conversation", .hint = {}, .run = simpleCommand<ResetConversation>},
-    {.name = "copy", .description = "Copy the last answer", .hint = {}, .run = simpleCommand<CopyAnswer>},
+    {.name = "new", .description = "Start a new conversation", .hint = {}, .run = newCommand},
+    {.name = "copy", .description = "Copy the last answer", .hint = {}, .run = copyCommand},
     {.name = "status", .description = "Show the model, effort and context usage", .hint = {}, .run = statusCommand},
     {.name = "ps",
      .description = "List background commands and stop one",
@@ -275,31 +276,12 @@ constexpr auto commands = std::to_array<CommandDefinition>({
      .description = "Review and manage command hooks",
      .hint = "[trust|disable id]",
      .run = hooksCommand},
-    {.name = "quit", .description = "Exit MicroCodex", .hint = {}, .run = simpleCommand<Quit>, .during_turn = true},
+    {.name = "quit", .description = "Exit MicroCodex", .hint = {}, .run = quitCommand, .during_turn = true},
 });
 static_assert(builtin::distinctNames(commands));
 static_assert(std::ranges::all_of(commands, [](const auto& command) {
     return std::ranges::all_of(command.name, isCommandNameCharacter);
 }));
-
-class BuiltinCommand final : public SlashCommand {
-public:
-    explicit BuiltinCommand(const CommandDefinition& command) : command_(command) {}
-
-    [[nodiscard]] std::string_view name() const override { return command_.name; }
-    [[nodiscard]] std::string_view description() const override { return command_.description; }
-    [[nodiscard]] std::string_view argumentHint() const override { return command_.hint; }
-    [[nodiscard]] bool availableDuringTurn() const override { return command_.during_turn; }
-    [[nodiscard]] std::vector<CommandEffect> run(const std::string_view arguments,
-                                                 const CommandSnapshot& snapshot) const override {
-        std::vector<CommandEffect> effects;
-        effects.push_back(command_.run(arguments, snapshot));
-        return effects;
-    }
-
-private:
-    const CommandDefinition& command_;
-};
 
 }  // namespace
 
@@ -308,7 +290,7 @@ std::expected<SlashCommandRegistry, std::string> makeBuiltinSlashCommands() {
     for (const auto& command : commands) {
         // Preserve the original completions and prompt handling when no hooks exist.
         if (command.run == hooksCommand && !Hooks{}.configured()) continue;
-        TRY_VOID(registry.add(std::make_shared<BuiltinCommand>(command)));
+        TRY_VOID(registry.add(command));
     }
     return registry;
 }

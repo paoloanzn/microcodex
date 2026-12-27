@@ -95,6 +95,30 @@ public:
     // Also callable during a turn, from any thread.
     [[nodiscard]] Status status();
 
+    // --- What slash commands do. See SlashCommand. ---
+
+    // The agent itself. The worker thread owns it while the session is busy.
+    CodexApi& agent() { return api_; }
+    void openPicker(OpenPicker picker) { view_.openPicker(std::move(picker)); }
+    // Replaces the text the user is writing, without sending it.
+    void setDraft(std::string text) { show(CodexEventType::Draft, std::move(text)); }
+    std::expected<void, std::string> newConversation();
+    // Summarizes the conversation on the worker, without starting a user turn.
+    void compact() { start(Work::Compaction); }
+    // Goes back to just before turn `turn` and drafts its user message again.
+    // With `fork`, that happens in a new conversation and this one stays as it
+    // is. Without a turn it opens a picker of recent user messages. Without
+    // `restore_files` it asks whether the files go back too, when the turn has
+    // a workspace snapshot.
+    std::expected<void, std::string> rewind(std::optional<std::uint64_t> turn, std::optional<bool> restore_files,
+                                            bool fork);
+    // Continues the saved conversation `id`. Without one it opens a picker of
+    // this directory's conversations.
+    std::expected<void, std::string> resume(std::string_view id);
+    // Puts the last answer on the user's clipboard.
+    std::expected<void, std::string> copyAnswer();
+    void quit() { quit_ = true; }
+
 private:
     void show(CodexEventType type, std::string text);
     std::expected<void, std::string> showSavedItem(const std::string& turn_id, const std::string& item);
@@ -109,24 +133,10 @@ private:
     std::expected<void, std::string> run(const std::string& message);
     void finish();
 
-    void openPicker(OpenPicker picker, std::string_view empty);
-    void openTurnPicker(bool fork);
+    std::expected<void, std::string> openFilledPicker(OpenPicker picker, std::string_view empty);
+    std::expected<void, std::string> openTurnPicker(bool fork);
     void openConversationPicker();
     bool askToRestoreFiles(std::uint64_t target, bool fork);
-
-    // Carry out what a slash command decided, one function for each effect.
-    void apply(ShowNotice& notice) { show(CodexEventType::Notice, std::move(notice.text)); }
-    void apply(ShowError& error) { show(CodexEventType::Error, std::move(error.text)); }
-    void apply(SetComposerText& draft) { show(CodexEventType::Draft, std::move(draft.text)); }
-    void apply(const Quit& /*quit*/) { quit_ = true; }
-    void apply(const ResetConversation& reset);
-    void apply(const CompactConversation& /*compact*/) { start(Work::Compaction); }
-    void apply(const RewindConversation& rewind);
-    void apply(const ResumeConversation& resume);
-    void apply(const CopyAnswer& copy);
-    void apply(const StopBackgroundCommand& stop);
-    void apply(OpenPicker& picker) { view_.openPicker(std::move(picker)); }
-    void apply(UpdateApi& update);
 
     const SlashCommandRegistry& commands_;
     SessionView& view_;
