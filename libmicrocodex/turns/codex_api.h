@@ -99,9 +99,6 @@ struct CodexApiConfig {
     std::shared_ptr<ToolConnection> tool_connection;
 };
 
-// Uses a login for the model's requests.
-void applyOAuthCredentials(CodexApiConfig& config, const OAuthCredentials& credentials);
-
 // Reads the /models catalog into `config`, and renews the login first when the
 // server refuses the access token. An error also says when the catalog lacks
 // config.model. The built-in limits stay until selectModel().

@@ -59,26 +59,18 @@ struct microcodex_tool_call {
 };
 
 struct microcodex_config {
-    std::string model{microcodex::default_coding_model};
-    std::string reasoning_effort = "medium";
-    std::optional<bool> fast_mode;
-    std::optional<std::string> instructions;
-    microcodex::OAuthCredentials credentials;
-    std::string endpoint;
-    std::size_t context_window_tokens = 0;
-    std::optional<std::size_t> compact_at_tokens;
-    std::optional<std::size_t> retained_context_tokens;
-    std::optional<std::size_t> tool_timeout_seconds;
-    // Nothing until they were asked for, and empty when that failed.
-    std::optional<std::vector<microcodex::ModelContextLimits>> models;
-    std::vector<std::shared_ptr<const microcodex::ToolBase>> tools;
+    // What an agent starts with. Without an access token it uses the saved login.
+    microcodex::CodexApiConfig agent{.model = std::string(microcodex::default_coding_model),
+                                     .interactive = true,
+                                     .persist_conversation = false,
+                                     .workspace_snapshots = false,
+                                     .command_hooks = false};
+    bool own_instructions = false;
+    // Whether the models were asked for. There are none when that failed.
+    bool models_loaded = false;
     bool coding_tools = false;
     std::string sub_agent_program;
-    bool save_conversations = false;
     std::string resume_id;
-    bool save_snapshots = false;
-    bool one_shot = false;
-    bool sub_agent = false;
 };
 
 struct microcodex_agent {
@@ -161,6 +153,17 @@ char* copyString(const std::string_view string) {
     return copy;
 }
 
+// What the exception being handled says. One copy for all functions of the API.
+[[gnu::noinline]] std::string exceptionMessage() {
+    try {
+        throw;
+    } catch (const std::exception& exception) {
+        return exception.what();
+    } catch (...) {
+        return "Unknown error";
+    }
+}
+
 // Runs `function`, which returns an std::expected, and hands its error to the C
 // caller. Returns nothing after an error or an exception.
 template <typename Function>
@@ -173,10 +176,8 @@ auto valueOrError(char** error,
         auto result = function();
         if (result) return std::optional<typename decltype(function())::value_type>(std::move(*result));
         fail(result.error());
-    } catch (const std::exception& exception) {
-        fail(exception.what());
     } catch (...) {
-        fail("Unknown error");
+        fail(exceptionMessage());
     }
     return std::nullopt;
 }
@@ -248,20 +249,13 @@ microcodex_event emptyEvent(const microcodex_event_type type) {
     return {.type = type, .text = "", .turn_id = "", .call_id = "", .tool_name = ""};
 }
 
-// Reports an edit's hunks as the lines of a diff.
 void reportEdit(const microcodex_event_callback callback, void* context, microcodex_event event,
                 const EditResult& edit) {
-    std::vector<std::vector<std::string>> lines(edit.hunks.size());
-    std::vector<std::vector<const char*>> pointers(edit.hunks.size());
+    std::vector<std::vector<const char*>> lines(edit.hunks.size());
     std::vector<microcodex_hunk> hunks;
     for (const EditHunk& hunk : edit.hunks) {
-        std::vector<std::string>& texts = lines[hunks.size()];
-        if (hunk.context_before) texts.push_back(' ' + *hunk.context_before);
-        for (const std::string& line : hunk.removed_lines) texts.push_back('-' + line);
-        for (const std::string& line : hunk.added_lines) texts.push_back('+' + line);
-        if (hunk.context_after) texts.push_back(' ' + *hunk.context_after);
-        std::vector<const char*>& starts = pointers[hunks.size()];
-        for (const std::string& line : texts) starts.push_back(line.c_str());
+        std::vector<const char*>& starts = lines[hunks.size()];
+        for (const std::string& line : hunk.lines) starts.push_back(line.c_str());
         hunks.push_back({.old_start = hunk.old_start,
                          .new_start = hunk.new_start,
                          .lines = starts.data(),
@@ -339,26 +333,24 @@ CodexEventHandler eventHandler(const microcodex_event_callback callback, void* c
     return [callback, context](const CodexEvent& event) { report(callback, context, event); };
 }
 
-// Where the requests go, and the login they carry: the one set for the
-// configuration, or else the saved one.
-Status connect(CodexApiConfig& config, const microcodex_config& from) {
-    if (!from.endpoint.empty()) config.endpoint = from.endpoint;
-    applyOAuthCredentials(config, from.credentials);
+// Uses the saved login when `config` has none.
+Status logIn(CodexApiConfig& config) {
     if (!config.access_token.empty()) return {};
     TRY(saved, loadOAuthCredentials());
     if (!saved) return std::unexpected("Not logged in");
-    applyOAuthCredentials(config, *saved);
+    config.access_token = std::move(saved->access_token);
+    config.account_id = std::move(saved->account_id);
     return {};
 }
 
 Status loadModels(microcodex_config& config) {
-    CodexApiConfig request;
-    TRY_VOID(connect(request, config));
-    request.model = config.model;
+    CodexApiConfig request = config.agent;
+    TRY_VOID(logIn(request));
     auto loaded = loadModelCatalog(request);
-    config.models = std::move(request.models);
+    config.agent.models = std::move(request.models);
+    config.models_loaded = true;
     // The server may have asked for a new access token.
-    if (!config.credentials.access_token.empty()) config.credentials.access_token = std::move(request.access_token);
+    if (!config.agent.access_token.empty()) config.agent.access_token = std::move(request.access_token);
     return loaded;
 }
 
@@ -366,41 +358,25 @@ Status loadModels(microcodex_config& config) {
 // when the models have to be asked for here and that fails.
 std::expected<CodexApiConfig, std::string> agentConfig(const microcodex_config& from, const bool in_session,
                                                        const CodexEventHandler& events) {
-    CodexApiConfig config;
+    CodexApiConfig config = from.agent;
     if (from.coding_tools) {
-        config = makeCodingAgentConfig(from.model, in_session, from.sub_agent_program);
-    } else {
-        config.model = from.model;
-        config.command_hooks = false;
+        setUpCodingAgent(config, in_session, from.sub_agent_program);
+        if (from.own_instructions) config.instructions = from.agent.instructions;
     }
-    if (from.instructions) config.instructions = *from.instructions;
-    if (from.one_shot) {
+    if (!config.interactive) {
         config.instructions += "\n\nThis session ends with your turn, and background commands stop with it.";
     }
-    config.reasoning_effort = from.reasoning_effort;
-    config.fast_mode = from.fast_mode;
-    config.context_window_tokens = from.context_window_tokens;
-    config.compact_at_tokens_override = from.compact_at_tokens;
-    CompactionConfig& compaction = config.compaction;
-    // selectModel() does this too, but only for a model that the server lists.
-    compaction.compact_at_tokens = from.compact_at_tokens.value_or(compaction.compact_at_tokens);
-    compaction.retained_context_tokens = from.retained_context_tokens.value_or(compaction.retained_context_tokens);
-    config.tool_execution_timeout_seconds = from.tool_timeout_seconds.value_or(config.tool_execution_timeout_seconds);
-    config.tools.insert(config.tools.end(), from.tools.begin(), from.tools.end());
-    config.interactive = !from.one_shot;
-    config.persist_conversation = from.save_conversations;
-    config.workspace_snapshots = from.save_snapshots;
-    config.sub_agent = from.sub_agent;
     if (!from.resume_id.empty()) {
         TRY(path, conversationPath(from.resume_id));
         config.resume_conversation = std::move(path);
     }
 
-    TRY_VOID(connect(config, from));
-    if (from.models) {
-        config.models = *from.models;
-    } else if (const auto loaded = loadModelCatalog(config); !loaded && events) {
-        events({.type = CodexEventType::Notice, .text = concat({loaded.error(), ". Using built-in context limits."})});
+    TRY_VOID(logIn(config));
+    if (!from.models_loaded) {
+        if (const auto loaded = loadModelCatalog(config); !loaded && events) {
+            events(
+                {.type = CodexEventType::Notice, .text = concat({loaded.error(), ". Using built-in context limits."})});
+        }
     }
     selectModel(config, config.model);
     return config;
@@ -560,8 +536,8 @@ Status addTool(microcodex_config& config, std::string name, std::string descript
         !trim(std::string_view(parameters).substr(end)).empty()) {
         return std::unexpected(concat({"The parameters of the tool '", name, "' are not a JSON object"}));
     }
-    config.tools.push_back(std::make_shared<CallbackTool>(std::move(name), std::move(description),
-                                                          std::move(parameters), callback, context));
+    config.agent.tools.push_back(std::make_shared<CallbackTool>(std::move(name), std::move(description),
+                                                                std::move(parameters), callback, context));
     return {};
 }
 
@@ -639,10 +615,11 @@ microcodex_config* microcodex_config_new() { return std::make_unique<microcodex_
 void microcodex_config_free(microcodex_config* config) { const std::unique_ptr<microcodex_config> owner(config); }
 
 void microcodex_config_set_instructions(microcodex_config* config, const char* instructions) {
-    config->instructions = text(instructions);
+    config->agent.instructions = text(instructions);
+    config->own_instructions = true;
 }
-void microcodex_config_set_model(microcodex_config* config, const char* model) { config->model = text(model); }
-const char* microcodex_config_model(const microcodex_config* config) { return config->model.c_str(); }
+void microcodex_config_set_model(microcodex_config* config, const char* model) { config->agent.model = text(model); }
+const char* microcodex_config_model(const microcodex_config* config) { return config->agent.model.c_str(); }
 const char* microcodex_reasoning_efforts() {
     static const std::string efforts = reasoningEffortList();
     return efforts.c_str();
@@ -650,19 +627,21 @@ const char* microcodex_reasoning_efforts() {
 bool microcodex_config_set_reasoning_effort(microcodex_config* config, const char* effort, char** error) {
     return succeeds(error, [&]() -> Status {
         TRY_VOID(validateReasoningEffort(text(effort), "Reasoning effort"));
-        config->reasoning_effort = effort;
+        config->agent.reasoning_effort = effort;
         return {};
     });
 }
-void microcodex_config_set_fast_mode(microcodex_config* config, const bool on) { config->fast_mode = on; }
+void microcodex_config_set_fast_mode(microcodex_config* config, const bool on) { config->agent.fast_mode = on; }
 void microcodex_config_set_context_window(microcodex_config* config, const std::size_t tokens) {
-    config->context_window_tokens = tokens;
+    config->agent.context_window_tokens = tokens;
 }
 void microcodex_config_set_compact_at(microcodex_config* config, const std::size_t tokens) {
-    config->compact_at_tokens = tokens;
+    config->agent.compact_at_tokens_override = tokens;
+    // selectModel() does this too, but only for a model that the server lists.
+    config->agent.compaction.compact_at_tokens = tokens;
 }
 void microcodex_config_set_retained_context(microcodex_config* config, const std::size_t tokens) {
-    config->retained_context_tokens = tokens;
+    config->agent.compaction.retained_context_tokens = tokens;
 }
 bool microcodex_config_set_tool_timeout(microcodex_config* config, const std::size_t seconds, char** error) {
     return succeeds(error, [&]() -> Status {
@@ -670,25 +649,21 @@ bool microcodex_config_set_tool_timeout(microcodex_config* config, const std::si
         // overflow std::chrono::seconds, which disables the limit.
         constexpr std::size_t one_year = std::size_t{365} * 24 * 60 * 60;
         if (seconds > one_year) return std::unexpected("The time limit of a tool must not exceed 31536000 (one year)");
-        config->tool_timeout_seconds = seconds;
+        config->agent.tool_execution_timeout_seconds = seconds;
         return {};
     });
 }
 void microcodex_config_set_credentials(microcodex_config* config, const char* access_token, const char* account_id) {
-    config->credentials.access_token = text(access_token);
-    config->credentials.account_id = text(account_id);
+    config->agent.access_token = text(access_token);
+    config->agent.account_id = text(account_id);
 }
-void microcodex_config_set_endpoint(microcodex_config* config, const char* url) { config->endpoint = text(url); }
+void microcodex_config_set_endpoint(microcodex_config* config, const char* url) {
+    if (url != nullptr && *url != '\0') config->agent.endpoint = url;
+}
 bool microcodex_config_load_models(microcodex_config* config, char** error) {
     return succeeds(error, [config] { return loadModels(*config); });
 }
-bool microcodex_config_uses_fast_mode(const microcodex_config* config) {
-    CodexApiConfig agent;
-    agent.model = config->model;
-    agent.fast_mode = config->fast_mode;
-    if (config->models) agent.models = *config->models;
-    return usesFastMode(agent);
-}
+bool microcodex_config_uses_fast_mode(const microcodex_config* config) { return usesFastMode(config->agent); }
 
 bool microcodex_config_add_tool(microcodex_config* config, const char* name, const char* description,
                                 const char* parameters, const microcodex_tool_callback callback, void* context,
@@ -698,16 +673,17 @@ bool microcodex_config_add_tool(microcodex_config* config, const char* name, con
 }
 void microcodex_config_use_coding_tools(microcodex_config* config, const char* sub_agent_program) {
     config->coding_tools = true;
+    config->agent.command_hooks = true;
     config->sub_agent_program = text(sub_agent_program);
 }
-void microcodex_config_save_conversations(microcodex_config* config) { config->save_conversations = true; }
+void microcodex_config_save_conversations(microcodex_config* config) { config->agent.persist_conversation = true; }
 void microcodex_config_resume(microcodex_config* config, const char* conversation_id) {
     config->resume_id = text(conversation_id);
-    config->save_conversations = true;
+    config->agent.persist_conversation = true;
 }
-void microcodex_config_save_snapshots(microcodex_config* config) { config->save_snapshots = true; }
-void microcodex_config_set_one_shot(microcodex_config* config) { config->one_shot = true; }
-void microcodex_config_set_sub_agent(microcodex_config* config) { config->sub_agent = true; }
+void microcodex_config_save_snapshots(microcodex_config* config) { config->agent.workspace_snapshots = true; }
+void microcodex_config_set_one_shot(microcodex_config* config) { config->agent.interactive = false; }
+void microcodex_config_set_sub_agent(microcodex_config* config) { config->agent.sub_agent = true; }
 
 microcodex_conversations* microcodex_conversations_list(const bool here, char** error) {
     return valueOrError(error, [here] { return allConversations(here); }).value_or(nullptr);
@@ -818,9 +794,10 @@ microcodex_status* microcodex_session_status(microcodex_session* session) {
 }
 
 microcodex_dictation* microcodex_dictation_start(const microcodex_config* config) {
-    const std::string endpoint = config->endpoint.empty() ? CodexApiConfig{}.endpoint : config->endpoint;
+    const CodexApiConfig& agent = config->agent;
     // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): a Dictation cannot be moved into a std::unique_ptr.
-    return new microcodex_dictation{.dictation = Dictation(endpoint, config->credentials)};
+    return new microcodex_dictation{
+        .dictation = Dictation(agent.endpoint, {.access_token = agent.access_token, .account_id = agent.account_id})};
 }
 void microcodex_dictation_free(microcodex_dictation* dictation) {
     const std::unique_ptr<microcodex_dictation> owner(dictation);

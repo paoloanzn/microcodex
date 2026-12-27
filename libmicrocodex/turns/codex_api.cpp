@@ -157,11 +157,6 @@ bool usesFastMode(const CodexApiConfig& config) {
     return model != nullptr && model->has_fast_mode && config.fast_mode.value_or(model->fast_by_default);
 }
 
-void applyOAuthCredentials(CodexApiConfig& config, const OAuthCredentials& credentials) {
-    config.access_token = credentials.access_token;
-    config.account_id = credentials.account_id;
-}
-
 std::expected<void, std::string> loadModelCatalog(CodexApiConfig& config) {
     for (bool renewed = false;; renewed = true) {
         auto models = fetchModelContextLimits(config.endpoint, config.access_token, config.account_id);

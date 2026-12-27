@@ -74,7 +74,7 @@ The body is built by `CodexApi::buildRequestBody()`:
 
 ### AGENTS.md files
 
-At startup `makeCodingAgentConfig()` calls `loadInstructions()`
+At startup `setUpCodingAgent()` calls `loadInstructions()`
 (`agents_md.cpp`), which looks for instructions in these directories, in order:
 
 1. `$CODEX_HOME`, for every project.

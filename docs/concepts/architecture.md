@@ -90,7 +90,7 @@ flowchart TB
 | | `context_compaction.cpp` | `CodexApi`: when and how the context is compacted. See [context compaction](context-compaction.md). |
 | | `tool_batches.cpp` | Batch validation, parallel execution, cancellation, timeouts and ordered tool outputs. |
 | | `progress_events.cpp` | `CodexEventEmitter`, the one-way channel from `CodexApi` to whoever displays the turn. |
-| | `coding_agent_setup.cpp` | `makeCodingAgentConfig()`: the instructions and tools of a coding agent. |
+| | `coding_agent_setup.cpp` | `setUpCodingAgent()`: the instructions and tools of a coding agent. |
 | `sessions/` | `interactive.cpp` | `Session`: an interactive session without its screen, and `SessionView`, which the API turns into events for a front end. See [below](#one-session-several-front-ends). |
 | | `slash_commands.cpp` | The type of a command, validation, parsing and dispatch. |
 | | `builtin_commands.cpp` | Built-in [slash commands](terminal-ui.md#slash-commands) and their menu order. |
