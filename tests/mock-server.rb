@@ -1256,7 +1256,8 @@ def send_response(socket, status, reason, content_type, body, headers = "")
 end
 
 # tests/fuzz.rb loads this file for the helpers above and plays its own replies.
-return unless $PROGRAM_NAME == __FILE__
+# The macOS app's tests load it too, but to run it.
+return if defined?(Fuzz)
 
 abort "usage: mock-server.rb SCENARIO PORT_FILE REQUEST_DIR" unless ARGV.length == 3
 

@@ -26,6 +26,8 @@ require "optparse"
 require "pty"
 require "securerandom"
 require "tmpdir"
+
+module Fuzz; end # Tells mock-server.rb to define its helpers only.
 require_relative "mock-server"
 
 module Fuzz
