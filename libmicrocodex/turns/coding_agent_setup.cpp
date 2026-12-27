@@ -19,16 +19,14 @@ MICROCODEX_SIZE_BEGIN
 
 namespace microcodex {
 
-CodexApiConfig makeCodingAgentConfig(std::string model, const bool interactive, std::string sub_agent_program) {
-    CodexApiConfig config;
-    config.model = std::move(model);
+void setUpCodingAgent(CodexApiConfig& config, const bool interactive, std::string sub_agent_program) {
     config.instructions = std::string(codingAgentSystemPrompt());
     config.instructions += availableSkillsInstructions();
     config.user_instructions = loadInstructions();
     config.tool_connection = std::make_shared<ToolConnection>();
     config.tool_connection->sub_agent_program = std::move(sub_agent_program);
-    config.tools = makeCodingTools(config.tool_connection, interactive);
-    return config;
+    auto tools = makeCodingTools(config.tool_connection, interactive);
+    config.tools.insert(config.tools.begin(), tools.begin(), tools.end());
 }
 
 }  // namespace microcodex

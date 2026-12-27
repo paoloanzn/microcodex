@@ -13,9 +13,8 @@
 
 #include "app/terminal/styled_text.h"
 #include "libmicrocodex/join_and_trim.h"
-#include "libmicrocodex/sessions/slash_commands.h"
+#include "libmicrocodex/microcodex.h"
 #include "libmicrocodex/size_optimization.h"
-#include "libmicrocodex/tools/ask_user_question.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -61,12 +60,6 @@ StyledLine choicePrefix(const std::string_view label, const bool selected) {
     return prefix;
 }
 
-// One row of a picker, a question or the command menu.
-struct Choice {
-    std::string label;
-    std::string_view description;
-};
-
 // Adds the choices with their descriptions lined up. Of a long list it shows
 // a window that has the selected row in it.
 void appendChoices(std::vector<StyledLine>& lines, const std::span<const Choice> choices, const std::size_t selected,
@@ -78,34 +71,38 @@ void appendChoices(std::vector<StyledLine>& lines, const std::span<const Choice>
     for (std::size_t index = start; index < start + rows; ++index) {
         std::string label = choices[index].label;
         label.resize(label_width + 3, ' ');
-        const StyledSpan description{.text = std::string(choices[index].description), .foreground = muted_foreground};
+        const StyledSpan description{.text = choices[index].description, .foreground = muted_foreground};
         appendWrappedAfter(lines, choicePrefix(label, index == selected), {&description, 1}, width);
     }
 }
 
 }  // namespace
 
-std::vector<StyledLine> pickerLines(const OpenPicker& picker, const int width) {
+std::vector<Choice> copyChoices(const std::span<const microcodex_option> options) {
+    std::vector<Choice> choices;
+    choices.reserve(options.size());
+    for (const microcodex_option& option : options) {
+        choices.push_back({.label = option.label, .description = option.description, .command = option.command});
+    }
+    return choices;
+}
+
+std::vector<StyledLine> pickerLines(const Picker& picker, const int width) {
     std::vector<StyledLine> lines;
     const StyledSpan title{.text = picker.title, .foreground = TB_DEFAULT | TB_BOLD};
     appendWrappedAfter(lines, lineWithPrefix({{.text = "  "}}), {&title, 1}, width);
-    std::vector<Choice> choices;
-    choices.reserve(picker.options.size());
-    for (const PickerOption& option : picker.options) {
-        choices.push_back({.label = option.label, .description = option.description});
-    }
-    appendChoices(lines, choices, picker.selected, width);
+    appendChoices(lines, picker.choices, picker.selected, width);
     return lines;
 }
 
-std::vector<StyledLine> commandLines(const std::span<const SlashCommand* const> commands, const std::size_t selected,
+std::vector<StyledLine> commandLines(const std::span<const microcodex_command> commands, const std::size_t selected,
                                      const int width) {
     std::vector<Choice> choices;
     choices.reserve(commands.size());
-    for (const SlashCommand* command : commands) {
-        const std::string_view hint = command->hint;
-        choices.push_back({.label = concat({"/", command->name, hint.empty() ? "" : " ", hint}),
-                           .description = command->description});
+    for (const microcodex_command& command : commands) {
+        const std::string_view hint = command.arguments;
+        choices.push_back(
+            {.label = concat({"/", command.name, hint.empty() ? "" : " ", hint}), .description = command.description});
     }
     std::vector<StyledLine> lines;
     appendChoices(lines, choices, selected, width);
@@ -114,14 +111,14 @@ std::vector<StyledLine> commandLines(const std::span<const SlashCommand* const> 
 
 std::vector<StyledLine> questionLines(const OpenQuestions& open, const int width) {
     std::vector<StyledLine> lines;
-    const UserQuestion& question = open.current();
+    const Question& question = open.current();
     StyledLine prefix;
     if (!question.header.empty()) {
         appendSpan(prefix, concat({"  [", question.header, "]"}), question_foreground | TB_BOLD);
     }
     appendSpan(prefix, "  ");
     StyledLine text;
-    appendSpan(text, question.question, TB_DEFAULT | TB_BOLD);
+    appendSpan(text, question.text, TB_DEFAULT | TB_BOLD);
     if (open.questions.size() > 1) {
         appendSpan(
             text,
@@ -131,8 +128,8 @@ std::vector<StyledLine> questionLines(const OpenQuestions& open, const int width
     appendWrappedAfter(lines, prefix, text.spans, width);
 
     std::vector<Choice> choices;
-    choices.reserve(question.options.size());
-    for (const QuestionOption& option : question.options) {
+    choices.reserve(question.choices.size());
+    for (const Choice& option : question.choices) {
         const std::size_t index = choices.size();
         const std::string_view box = open.checked[index] ? "[x] " : "[ ] ";
         choices.push_back(

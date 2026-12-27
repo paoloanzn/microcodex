@@ -8,8 +8,8 @@
 #include <memory>
 #include <string_view>
 
+#include "app/terminal/choice_lists.h"
 #include "app/terminal/composer.h"
-#include "libmicrocodex/sessions/slash_commands.h"
 
 namespace microcodex {
 
@@ -38,7 +38,7 @@ public:
     // The number of matches, best first.
     [[nodiscard]] std::size_t size() const { return size_; }
     // The list, with paths shortened to fit a screen of this width. Folders end with '/'.
-    [[nodiscard]] OpenPicker list(int width) const;
+    [[nodiscard]] Picker list(int width) const;
     // Puts a path in the composer. A finished one gets a blank after it;
     // otherwise a folder stays open for more typing. Returns false when the
     // mention to finish is already typed in full.

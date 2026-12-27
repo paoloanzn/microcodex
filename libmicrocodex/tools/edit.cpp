@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <expected>
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -16,6 +15,7 @@
 
 #include "libmicrocodex/error_return.h"
 #include "libmicrocodex/files_and_output.h"
+#include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/size_optimization.h"
 #include "libmicrocodex/tools/argument_schema.h"
 #include "libmicrocodex/tools/declaration.h"
@@ -119,21 +119,17 @@ ChangedRange changedRange(const EditLines& lines, const std::pair<std::size_t, s
 }
 
 EditHunk makeHunk(const EditLines& lines, const ChangedRange& range) {
-    const std::vector<Line>& new_lines = lines.new_lines;
-    EditHunk hunk{
-        .old_start = range.old_first + 1,
-        .new_start = range.new_first + 1,
-        .context_before =
-            range.new_first == 0 ? std::nullopt : std::optional<std::string>(new_lines[range.new_first - 1].text),
-        .context_after = range.new_last < new_lines.size() ? std::optional<std::string>(new_lines[range.new_last].text)
-                                                           : std::nullopt,
+    EditHunk hunk{.old_start = range.old_first + 1, .new_start = range.new_first + 1, .lines = {}};
+    const auto add = [&hunk](const char marker, const std::vector<Line>& from, const std::size_t first,
+                             const std::size_t last) {
+        for (std::size_t index = first; index < std::min(last, from.size()); ++index) {
+            hunk.lines.push_back(concat({{&marker, 1}, from[index].text}));
+        }
     };
-    for (std::size_t index = range.old_first; index < range.old_last; ++index) {
-        hunk.removed_lines.emplace_back(lines.old_lines[index].text);
-    }
-    for (std::size_t index = range.new_first; index < range.new_last; ++index) {
-        hunk.added_lines.emplace_back(new_lines[index].text);
-    }
+    if (range.new_first != 0) add(' ', lines.new_lines, range.new_first - 1, range.new_first);
+    add('-', lines.old_lines, range.old_first, range.old_last);
+    add('+', lines.new_lines, range.new_first, range.new_last);
+    add(' ', lines.new_lines, range.new_last, range.new_last + 1);
     return hunk;
 }
 

@@ -63,7 +63,8 @@ ifeq ($(UNAME_S),Darwin)
 OPTIMIZATION += -flto
 DEAD_STRIP := -Wl,-dead_strip
 else ifeq ($(STATIC),1)
-OPTIMIZATION += -flto
+# zig turns -Oz into -Os, so clang gets it directly.
+OPTIMIZATION += -flto -Xclang -Oz
 DEAD_STRIP := -Wl,--gc-sections -static
 else
 OPTIMIZATION += -flto=auto
@@ -81,16 +82,20 @@ endif
 # The sources include each other by their path from the repository's root.
 CXXFLAGS := -std=c++23 -iquote . $(OPTIMIZATION) $(WARNINGS) -pthread $(PLATFORM_FLAGS) -isystem vendor/termbox2 \
 	-isystem vendor/md4c/src -isystem vendor/bearssl/inc
-CFLAGS   := -std=c17 $(OPTIMIZATION) -Wall -Wextra $(PLATFORM_FLAGS) -Ivendor/bearssl/inc -Ivendor/bearssl/src
+# No exception passes through the C sources, also not from md4c's callbacks, so
+# they need no unwind tables, which take 10 KiB.
+CFLAGS   := -std=c17 $(OPTIMIZATION) -Wall -Wextra $(PLATFORM_FLAGS) -Ivendor/bearssl/inc -Ivendor/bearssl/src \
+	-fno-asynchronous-unwind-tables -fno-unwind-tables
 LDFLAGS  := $(OPTIMIZATION) $(DEAD_STRIP) -pthread $(PLATFORM_FLAGS)
 LDLIBS   :=
 ifeq ($(STATIC),1)
 # libc++ 19 still marks std::jthread and std::stop_token experimental.
 # MICROCODEX_STATIC_RUNTIME enables size work in app/main.cpp that only applies when
-# libc++abi is linked statically. A lower inlining threshold than -Os's 50
-# saves another 11 KiB. Without unwind tables asked for, only the functions an
+# the C and C++ libraries are linked statically. Nothing needs the names of types
+# at run time (4 KiB). Inlining only what makes the code smaller, here and at the
+# link, saves 24 KiB. Without unwind tables asked for, only the functions an
 # exception can pass through get one, which saves 6 KiB.
-CXXFLAGS += -fexperimental-library -DMICROCODEX_STATIC_RUNTIME -mllvm -inline-threshold=25 \
+CXXFLAGS += -fexperimental-library -fno-rtti -DMICROCODEX_STATIC_RUNTIME -mllvm -inline-threshold=0 \
 	-fno-asynchronous-unwind-tables -fno-unwind-tables
 endif
 
@@ -109,39 +114,39 @@ STRIP ?= strip
 SELDOM_RUN_SOURCES := $(addprefix libmicrocodex/,login/oauth_sign_in.cpp \
 	$(addprefix tools/,ask_user_question.cpp edit.cpp glob.cpp read.cpp sub_agent.cpp write.cpp))
 UI_SOURCES  := app/serve.cpp \
-	$(addprefix libmicrocodex/sessions/,interactive.cpp builtin_commands.cpp slash_commands.cpp) \
-	$(addprefix app/terminal/,composer.cpp path_mentions.cpp shell_highlight.cpp styled_text.cpp termbox.cpp session_screen.cpp transcript.cpp choice_lists.cpp dictation.cpp markdown.cpp)
+	$(addprefix libmicrocodex/,sessions/interactive.cpp sessions/builtin_commands.cpp sessions/slash_commands.cpp dictation/recording.cpp) \
+	$(addprefix app/terminal/,composer.cpp path_mentions.cpp shell_highlight.cpp styled_text.cpp termbox.cpp session_screen.cpp transcript.cpp choice_lists.cpp markdown.cpp)
 # libmicrocodex/ is everything but the front ends, which are in app/. The
 # library never includes a file of the app.
 CPP_SOURCES := $(filter-out $(SELDOM_RUN_SOURCES) $(UI_SOURCES),$(wildcard app/*.cpp app/*/*.cpp libmicrocodex/*.cpp libmicrocodex/*/*.cpp)) \
 	$(SELDOM_RUN_SOURCES) $(UI_SOURCES)
-# The app uses the C++ headers, so the C API is only part of `make lib`.
-C_API_SOURCE := libmicrocodex/c_api.cpp
-APP_SOURCES  := $(filter-out $(C_API_SOURCE),$(CPP_SOURCES))
+# The app can use the library only through its API, like any other program. The
+# other headers here are small tools for text, files and errors.
+APP_MAY_INCLUDE := microcodex error_return files_and_output join_and_trim json size_optimization text_encoding
 HEADERS     := $(wildcard app/*.h app/*/*.h libmicrocodex/*.h libmicrocodex/*/*.h)
 BEARSSL_SOURCES := $(wildcard vendor/bearssl/src/*.c vendor/bearssl/src/*/*.c)
 C_SOURCES   := vendor/md4c/src/md4c.c $(BEARSSL_SOURCES)
 
-CPP_OBJECTS := $(patsubst %.cpp,$(BUILD_DIR)/%.cpp.o,$(APP_SOURCES))
+CPP_OBJECTS := $(patsubst %.cpp,$(BUILD_DIR)/%.cpp.o,$(CPP_SOURCES))
 C_OBJECTS   := $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(C_SOURCES))
 # BearSSL seeds its random generator with getentropy(), which strict C17 hides.
-# No exception passes through it, so it needs no unwind tables, which take 6 KiB.
-$(patsubst %.c,$(BUILD_DIR)/%.c.o,$(BEARSSL_SOURCES)) $(patsubst %.c,build/lib/%.c.o,$(BEARSSL_SOURCES)): CFLAGS += -D_DEFAULT_SOURCE \
-	-fno-asynchronous-unwind-tables -fno-unwind-tables
+$(patsubst %.c,$(BUILD_DIR)/%.c.o,$(BEARSSL_SOURCES)) $(patsubst %.c,build/lib/%.c.o,$(BEARSSL_SOURCES)): CFLAGS += -D_DEFAULT_SOURCE
 # Leave exception support enabled and keep the original objects first.
 # Zig 0.14.1 does not forward -mllvm from the C++ driver to the LTO
 # linker. Ask the driver for the native target's startup object, flags
 # and runtime libraries. Drop only the probe input and output arguments.
+# INLINING are the values that gave the smallest file. LLVM's own count a call
+# as more code than it is.
 # --icf=safe keeps one copy of functions that compile to the same code, the
 # first in link order. Its warning that it leaves the startup object alone is expected.
+INLINING := -mllvm -inline-threshold=5 -mllvm -inline-call-penalty=0 -mllvm -min-jump-table-entries=16
 HOOK_OBJECT := $(BUILD_DIR)/libmicrocodex/hooks/execution.cpp.o
 ifeq ($(STATIC),1)
-$(HOOK_OBJECT): CXXFLAGS += -Oz
 ZIG_LINK_DRIVER := $(CXX) $(LDFLAGS)
 zig_link_args = $(shell printf 'int main(){}\n' | $(ZIG_LINK_DRIVER) -v -x c++ - -o /dev/stdout 2>&1 >/dev/null | \
 	sed -n 's|^ld.lld \(.*\) -o /dev/stdout \(.*\) [^ ]*-stdin.o \(.*\)$$|\1 \2 \3|p')
 $(UNSTRIPPED_TARGET): private CXX := $(ZIG) ld.lld
-$(UNSTRIPPED_TARGET): private LDFLAGS := --icf=safe -mllvm -inline-threshold=25
+$(UNSTRIPPED_TARGET): private LDFLAGS := --icf=safe $(INLINING)
 $(UNSTRIPPED_TARGET): private LDLIBS = $(or $(zig_link_args),$(error Unable to determine Zig linker arguments))
 endif
 OBJECTS     := $(filter-out $(HOOK_OBJECT),$(CPP_OBJECTS)) $(C_OBJECTS) $(HOOK_OBJECT)
@@ -262,7 +267,12 @@ $(COMPILE_DB): FORCE
 
 # Lints every source with .clang-tidy, warnings as errors. Headers are checked
 # through the sources that include them.
-lint: $(LINT_STAMPS)
+lint: $(LINT_STAMPS) check-app-includes
+
+check-app-includes:
+	@! grep -rn '#include "libmicrocodex/' app | \
+		grep -v $(foreach header,$(APP_MAY_INCLUDE),-e '"libmicrocodex/$(header)\.h"') || \
+		{ echo 'The app must use the library through libmicrocodex/microcodex.h.'; exit 1; }
 
 build/lint/%.cpp.tidy: %.cpp $(HEADERS) .clang-tidy $(COMPILE_DB)
 	@mkdir -p $(dir $@)
@@ -327,4 +337,4 @@ FORCE:
 
 -include $(DEPENDENCIES) $(LIB_OBJECTS:.o=.d)
 
-.PHONY: all lib static clean test test-static fuzz footprint lint format format-check FORCE
+.PHONY: all lib static clean test test-static fuzz footprint lint check-app-includes format format-check FORCE

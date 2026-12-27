@@ -15,14 +15,17 @@ Usage:
   microcodex --ui (macOS)
   microcodex list
   microcodex show ID
-  microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
-  microcodex [--model MODEL] [--effort EFFORT]
-  microcodex [--model MODEL] [--effort EFFORT] PROMPT
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] resume ID [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] PROMPT
 
 Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
+
+Fast mode answers faster and can use more of your plan. Not every model has it.
+  MICROCODEX_FAST=1 or 0 turns it on or off when --fast is absent.
 ```
 
 Every command exits with status 0 on success and 1 on failure. Errors are
@@ -44,7 +47,7 @@ to use another directory. A newly launched app uses this CLI executable for
 ### Prompt and interactive session
 
 ```shell
-microcodex [--model MODEL] [--effort EFFORT] [PROMPT]
+microcodex [--model MODEL] [--effort EFFORT] [--fast] [PROMPT]
 ```
 
 With `PROMPT`, MicroCodex runs one turn, prints the answer to stdout and
@@ -66,6 +69,7 @@ The options must come before the prompt:
 |---|---|---|
 | `--model MODEL` | `gpt-6.3-astra` | Any model the account can use. A value that starts with `--` is rejected. |
 | `--effort EFFORT` | `medium` | One of the values below. Overrides `MICROCODEX_EFFORT`. |
+| `--fast` | from the model catalog | Turn [fast mode](#fast-mode) on. Overrides `MICROCODEX_FAST`. |
 
 The effort is sent as the request's `reasoning.effort`. In an interactive
 session, `/effort` changes it for the following turns. Two values are renamed
@@ -91,10 +95,28 @@ $ microcodex --effort bogus hi
 
 The usage text follows the error.
 
+#### Fast mode
+
+Fast mode makes the model answer faster, at about 1.5 or 2 times the speed. On
+most models it uses more of the plan's allowance. Requests then carry
+`"service_tier":"priority"`, as the official Codex client sends it.
+
+`--fast`, `MICROCODEX_FAST` and [`/fast`](#slash-commands) turn it on or off.
+Without any of them, the model catalog decides for each model, and most are not
+fast by default. The choice applies to every model of the session and to new
+[sub-agents](built-in-tools.md#agent), and is not saved.
+
+A model without a fast mode in the catalog runs at standard speed, also when
+the catalog could not be read. `--fast` then prints a warning:
+
+```text
+Warning: The models catalog has no fast mode for gpt-x. Using standard speed.
+```
+
 ### `resume`
 
 ```shell
-microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
+microcodex [--model MODEL] [--effort EFFORT] [--fast] resume ID [PROMPT]
 ```
 
 Continues a saved conversation. `ID` is the conversation ID printed by
@@ -112,7 +134,7 @@ new turn is saved. See
 ### `--continue`
 
 ```shell
-microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
+microcodex [--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]
 ```
 
 Like `resume`, for the conversation last used in the current directory.
@@ -122,7 +144,7 @@ none is left, it prints `There is no conversation to continue in this directory`
 ### `serve`
 
 ```shell
-microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
+microcodex [--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]
 ```
 
 Serves an interactive session to another program, for example a graphical
@@ -138,7 +160,7 @@ serves a web page runs `microcodex serve` itself and passes the lines on.
 ```text
 ← {"event":"commands","commands":[{"name":"model","description":"Choose the model for the next turns","arguments":"[name]","during_turn":false},…]}
 ← {"event":"conversation","id":"f96644a6-…"}
-← {"event":"status","busy":false,"model":"gpt-6.3-astra","effort":"medium","context_percent":0,"background_commands":0,"context_tokens":0,"context_limit_tokens":258400,"context_window_tokens":272000}
+← {"event":"status","busy":false,"model":"gpt-6.3-astra","effort":"medium","fast":false,"context_percent":0,"background_commands":0,"context_tokens":0,"context_limit_tokens":258400,"context_window_tokens":272000}
 → {"op":"send","text":"Fix the typo in edit-target.txt"}
 ← {"event":"status","busy":true,…}
 ← {"event":"user_message","text":"Fix the typo in edit-target.txt"}
@@ -163,7 +185,7 @@ Every event has its name under `event`. Empty fields are left out.
 |---|---|---|
 | `commands` | `commands`: `name`, `description`, `arguments`, `during_turn` | The slash commands, for a menu. Printed once, at the start. |
 | `conversation` | `id` | A conversation was opened: at the start, and after `/new`, `/resume`, `/rewind` and `/fork`. Clear the transcript; its history follows. |
-| `status` | `busy`, `model`, `effort`, `context_percent`, `background_commands`, `context_tokens`, `context_limit_tokens`, `context_window_tokens` | `context_tokens` estimates current use (as of the last request during a turn). `context_percent` is relative to the usable `context_limit_tokens`, not the configured `context_window_tokens` (0 if unknown). Printed when a value changes. `busy` is true while a turn, `/compact` or the search for conversations runs. |
+| `status` | `busy`, `model`, `effort`, `fast`, `context_percent`, `background_commands`, `context_tokens`, `context_limit_tokens`, `context_window_tokens` | `context_tokens` estimates current use (as of the last request during a turn). `context_percent` is relative to the usable `context_limit_tokens`, not the configured `context_window_tokens` (0 if unknown). Printed when a value changes. `busy` is true while a turn, `/compact` or the search for conversations runs. |
 | `user_message` | `turn`, `text` | A message was sent, or the running turn read a steering message. |
 | `turn_started` | `turn` | |
 | `text_delta` | `turn`, `text` | The next piece of the answer. |
@@ -261,6 +283,7 @@ there was no file.
 | `CODEX_HOME` | `~/.codex` | Directory for `auth.json`, `AGENTS.md`, `conversations/` and `skills/`. |
 | `HOME` | | Used for `~/.codex` when `CODEX_HOME` is unset. If neither is set, every command that needs `auth.json` fails with `Cannot find OAuth credentials path: HOME is not set`. |
 | `MICROCODEX_EFFORT` | `medium` | Reasoning effort when `--effort` is absent. Same values as `--effort`. It is checked after the credentials are loaded, and an error starts with `MICROCODEX_EFFORT:` and has no usage text. |
+| `MICROCODEX_FAST` | from the model catalog | `1` turns [fast mode](#fast-mode) on and `0` turns it off when `--fast` is absent. Any other value is an error, and an empty one counts as unset. |
 | `MICROCODEX_TOOL_EXECUTION_TIMEOUT_SECONDS` | `120` | Time limit for each call of a tool that has no limit of its own (see [timeouts](../concepts/tools.md#timeouts)); of the built-in tools, only `agent` has one. `0` disables it. The maximum is 31536000 (one year). |
 | `MICROCODEX_CONTEXT_WINDOW_TOKENS` | from the model catalog | [Context window](../concepts/context-compaction.md#limits) of every model, up to the model's maximum: a larger number uses the maximum. `0` uses each model's default. It has no effect on a model the catalog does not list. [`/context`](#slash-commands) changes it for the session. |
 | `MICROCODEX_COMPACT_AT_TOKENS` | from the model catalog | Context size that triggers compaction. It starts [in the background](../concepts/context-compaction.md#in-the-background) at 13/18 of this. `0` disables automatic compaction. It also applies after `/model`. |
@@ -385,6 +408,8 @@ command, so `/st` followed by Enter runs `/status`.
 | `/model NAME` | refused | Use `NAME` for the following turns, with its context limits. The change is saved, so `resume` continues with it. |
 | `/effort` | refused | Open a picker of the effort values, with the current one selected. |
 | `/effort LEVEL` | refused | Set the effort for the following turns. `LEVEL` is one of the [effort values](#prompt-and-interactive-session). |
+| `/fast` | refused | Turn [fast mode](#fast-mode) on, or off when it is on. |
+| `/fast on`, `/fast off` | refused | Turn fast mode on or off. `on` is an error for a model without a fast mode. |
 | `/context` | refused | Open a picker with the model's default context window, its maximum, and 500,000 tokens when that is between them. The title shows the current size. |
 | `/context TOKENS` | refused | Use a context window of `TOKENS`, up to the model's maximum, for the rest of the session, also after `/model` and for new sub-agents. `/context default` goes back to each model's default. |
 | `/compact` | refused | Compact all completed turns now, even when automatic compaction is off. The saved transcript is unchanged. |
@@ -397,14 +422,14 @@ command, so `/st` followed by Enter runs `/status`.
 | `/resume ID` | refused | Continue the conversation `ID` with its saved model. One of another directory is refused; use [`microcodex resume`](#resume) for it. |
 | `/new` | refused | Start a new conversation, like Ctrl-R. |
 | `/copy` | refused | Copy the last answer to the clipboard as the model wrote it, without the screen's line breaks and indentation. |
-| `/status` | refused | Show the model, effort, saved turns and context usage in tokens and as a percentage of the usable window. |
+| `/status` | refused | Show the model, effort, fast mode, saved turns and context usage in tokens and as a percentage of the usable window. |
 | `/ps` | allowed | Open a picker of the running [background commands](built-in-tools.md#background-commands), to stop one. |
 | `/ps stop PID` | allowed | Send `SIGTERM` to a background command. For one that is still there, the same again sends `SIGKILL`. |
 | `/hooks` | refused | Reload and [review command hooks](#command-hooks). |
 | `/hooks trust ID`, `/hooks disable ID` | refused | Save a decision for one command shown by `/hooks`. |
 | `/quit` | allowed | Quit, like Ctrl-Q. |
 
-The footer shows the current model and effort, and how full the context window
+The footer shows the current model and effort, `fast` in fast mode, and how full the context window
 is; during a turn, as of its last request. While background commands run, it
 also shows how many, as in `2 running /ps`. The command text is never sent
 to the model. Text that starts with `/` but does not name a command, such as

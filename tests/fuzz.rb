@@ -54,7 +54,7 @@ module Fuzz
     "ctrl-k" => "\x0b", "ctrl-l" => "\f", "ctrl-r" => "\x12", "ctrl-t" => "\x14", "ctrl-u" => "\x15", "ctrl-w" => "\x17"
   }.freeze
   COMMANDS = ["/status", "/model", "/model gpt-6.2-astra", "/model none", "/effort", "/effort high", "/context",
-              "/context 20000", "/context default", "/compact", "/compact", "/rewind", "/rewind 1", "/rewind 2 files", "/rewind 2 chat", "/rewind 99999999999999999999", "/fork",
+              "/context 20000", "/context default", "/fast", "/fast off", "/compact", "/compact", "/rewind", "/rewind 1", "/rewind 2 files", "/rewind 2 chat", "/rewind 99999999999999999999", "/fork",
               "/fork 1 chat", "/fork 2 files", "/resume", "/resume", "/resume none", "/new", "/new extra", "/copy", "/ps",
               "/quit"].freeze
   SIZES = [[1, 1], [2, 3], [5, 20], [24, 80], [40, 120], [200, 400]].freeze

@@ -38,7 +38,8 @@ struct OpenPicker {
 using CommandResult = std::expected<std::string, std::string>;
 
 // A command does its work by calling the session, which is the same for the
-// terminal UI and for `serve`. The texts must outlive the registry.
+// terminal UI and for `serve`. The texts are
+// string literals: the C API hands them out as they are.
 struct SlashCommand {
     // Lowercase letters, digits and '-', typed after the '/'.
     std::string_view name;
@@ -64,9 +65,7 @@ public:
     // `input` is not a command, so the caller can send it as a message.
     [[nodiscard]] std::optional<CommandResult> dispatch(std::string_view input, Session& session) const;
 
-    // The commands matching a composer input such as "/ef". Empty unless the
-    // input is a '/' followed by the start of a command name.
-    [[nodiscard]] std::vector<const SlashCommand*> completions(std::string_view input) const;
+    [[nodiscard]] const std::vector<SlashCommand>& commands() const { return commands_; }
 
 private:
     std::vector<SlashCommand> commands_;

@@ -261,25 +261,30 @@ command's name.
 3. Show the result with an event that both front ends already draw, such as
    `Notice`, `Status` or `Draft`, or with `openPicker()`.
 
+A new setting of the agent also needs a function in
+[`microcodex.h`](../../libmicrocodex/microcodex.h), so that an application can
+start with it.
+
 ### A new kind of dialog
 
 A picker chooses one row. Suppose a `/tags` command should let the user tick
 several rows with Space and apply them with Enter. Every front end has to show
 that. Give `SessionView` a function for it, such as `openChecklist()`, next to
-`openPicker()`, and `Session` one that calls it. In `serve.cpp`, that function prints
-an event with the rows, and the client sends the full line back. In `session_screen.cpp`,
+`openPicker()`, and `Session` one that calls it. In `microcodex.h`, add an event
+type and a struct with the rows, which `c_api.cpp` fills in. `serve.cpp` prints
+that event, and the client sends the full line back. In `session_screen.cpp`,
 the dialog also needs its own keys and drawing. Follow `picker_` and handle
 the new dialog in the same places:
 
 | Place in `TerminalUi` | What to add |
 |---|---|
 | Members | The open dialog, as a `std::optional` like `picker_`: its rows, the selected row and the ticks. |
-| The `SessionView` function, like `openPicker()` | Open it. Handle an empty list and a selected row that is out of range here, before any key can use them. |
+| `handleSessionEvent()`, and a function like `openPicker()` | Open it. Handle an empty list and a selected row that is out of range here, before any key can use them. |
 | `handleKey()` | Send it every key while it is open, except the ones that quit, redraw or scroll. |
 | A key handler, like `handlePickerKey()` | Change the selected row and the ticks. Esc closes the dialog without applying anything. Enter closes it and calls `runCommand()` with the full line, such as `/tags docs tests`. |
 | `overlayLines()` | Return the rows to draw. |
 | `footerLine()` | Show the keys that work in the dialog. |
-| `loop()` | Pass `false` to `session_.update()` while the dialog is open. Otherwise a background command that ends would start a turn under it. |
+| `loop()` | Pass `false` to `microcodex_session_update()` while the dialog is open. Otherwise a background command that ends would start a turn under it. |
 
 As with a picker, the command itself still checks the values and applies them. Key handlers only change state, and `render()` draws
 it; see
