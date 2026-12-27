@@ -41,7 +41,7 @@ replay_kinds() {
     return "$fuzz_status"
 }
 
-expect_process "T14.1: a session without a bug passes" 0 replay_kinds "$APP" 20 <<'STDOUT' 3<<'STDERR'
+expect_process "T15.1: a session without a bug passes" 0 replay_kinds "$APP" 20 <<'STDOUT' 3<<'STDERR'
 failed in 0 of 1 runs
 STDOUT
 STDERR
@@ -49,7 +49,7 @@ STDERR
 plant crash <<'BUG'
 kill -SEGV $$
 BUG
-expect_process "T14.2: a crash is reported" 1 replay_kinds "$fuzz_dir/crash" 20 <<'STDOUT' 3<<'STDERR'
+expect_process "T15.2: a crash is reported" 1 replay_kinds "$fuzz_dir/crash" 20 <<'STDOUT' 3<<'STDERR'
 exit: SIGSEGV
 failed in 1 of 1 runs
 STDOUT
@@ -58,7 +58,7 @@ STDERR
 plant hang <<'BUG'
 sleep 60
 BUG
-expect_process "T14.3: a program that does not end is reported" 1 replay_kinds "$fuzz_dir/hang" 6 <<'STDOUT' 3<<'STDERR'
+expect_process "T15.3: a program that does not end is reported" 1 replay_kinds "$fuzz_dir/hang" 6 <<'STDOUT' 3<<'STDERR'
 failed in 1 of 1 runs
 hang: did not start, react or exit in time
 STDOUT
@@ -67,7 +67,7 @@ STDERR
 plant terminal <<'BUG'
 printf '\033[?1049h'
 BUG
-expect_process "T14.4: a terminal that is not restored is reported" 1 \
+expect_process "T15.4: a terminal that is not restored is reported" 1 \
     replay_kinds "$fuzz_dir/terminal" 20 <<'STDOUT' 3<<'STDERR'
 failed in 1 of 1 runs
 terminal: terminal mode left on
@@ -79,7 +79,7 @@ for file in "$CODEX_HOME"/conversations/*.jsonl; do
     sed 's/Hello/Goodbye/' "$file" > "$file.new" && cat "$file.new" > "$file" && rm "$file.new"
 done
 BUG
-expect_process "T14.5: a changed conversation file is reported" 1 \
+expect_process "T15.5: a changed conversation file is reported" 1 \
     replay_kinds "$fuzz_dir/history" 20 <<'STDOUT' 3<<'STDERR'
 append-only: a saved record was changed or removed
 failed in 1 of 1 runs
@@ -92,7 +92,7 @@ for file in "$CODEX_HOME"/conversations/*.jsonl; do
     sed '2d' "$file" > "$file.new" && cat "$file.new" > "$file" && rm "$file.new"
 done
 BUG
-expect_process "T14.6: a damaged conversation file is reported" 1 \
+expect_process "T15.6: a damaged conversation file is reported" 1 \
     replay_kinds "$fuzz_dir/damage" 20 <<'STDOUT' 3<<'STDERR'
 append-only: a saved record was changed or removed
 conversation: show fails
@@ -106,7 +106,7 @@ if [ -d /proc/self ]; then
     plant settings <<'BUG'
 stty -echo
 BUG
-    expect_process "T14.7: terminal settings that are not restored are reported" 1 \
+    expect_process "T15.7: terminal settings that are not restored are reported" 1 \
         replay_kinds "$fuzz_dir/settings" 20 <<'STDOUT' 3<<'STDERR'
 failed in 1 of 1 runs
 terminal: terminal settings not restored
@@ -117,7 +117,7 @@ STDERR
 trap '' HUP
 sleep 60 > /dev/null 2>&1 &
 BUG
-    expect_process "T14.8: a process that is left running is reported" 1 \
+    expect_process "T15.8: a process that is left running is reported" 1 \
         replay_kinds "$fuzz_dir/leftovers" 20 <<'STDOUT' 3<<'STDERR'
 failed in 1 of 1 runs
 leftovers: process left running
@@ -130,6 +130,6 @@ print_twice() {
         "$RUBY" "$TEST_DIR/fuzz.rb" --seed 7 --print > "$fuzz_dir/second" &&
         cmp "$fuzz_dir/first" "$fuzz_dir/second"
 }
-expect_process "T14.9: a seed always gives the same session" 0 print_twice <<'STDOUT' 3<<'STDERR'
+expect_process "T15.9: a seed always gives the same session" 0 print_twice <<'STDOUT' 3<<'STDERR'
 STDOUT
 STDERR

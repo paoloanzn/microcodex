@@ -175,9 +175,11 @@ bool isInvisiblePasteCodepoint(const std::uint32_t codepoint) {
            codepoint == 0xfeff;
 }
 
-bool pasteNeedsSafeDisplay(const std::string_view paste) {
-    for (std::size_t offset = 0; offset < paste.size();) {
-        const auto [codepoint, length] = decodeCodepoint(paste, offset);
+}  // namespace
+
+bool needsSafeDisplay(const std::string_view text) {
+    for (std::size_t offset = 0; offset < text.size();) {
+        const auto [codepoint, length] = decodeCodepoint(text, offset);
         if (length == 0) {
             return true;
         }
@@ -188,8 +190,6 @@ bool pasteNeedsSafeDisplay(const std::string_view paste) {
     }
     return false;
 }
-
-}  // namespace
 
 void Composer::keepCursorOutsidePaste() {
     for (const auto& [placeholder, paste] : pending_pastes_) {
@@ -239,6 +239,11 @@ void Composer::insertText(const std::string_view text) {
     cursor_ += text.size();
 }
 
+void Composer::replaceBeforeCursor(const std::size_t first, const std::string_view text) {
+    eraseRange(first, cursor_);
+    insertText(text);
+}
+
 void Composer::insertPaste() {
     for (std::size_t position = paste_.find('\r'); position != std::string::npos;
          position = paste_.find('\r', position)) {
@@ -251,7 +256,7 @@ void Composer::insertPaste() {
     const auto character_count = static_cast<std::size_t>(
         std::ranges::count_if(paste_, [](const unsigned char byte) { return (byte & 0xc0) != 0x80; }));
     std::string displayed;
-    if (character_count > large_paste_character_threshold || pasteNeedsSafeDisplay(paste_)) {
+    if (character_count > large_paste_character_threshold || needsSafeDisplay(paste_)) {
         const std::string base = concat({"[Pasted Content ", std::to_string(character_count), " chars]"});
         displayed = base;
         for (std::size_t number = 2; input_.contains(displayed); ++number) {

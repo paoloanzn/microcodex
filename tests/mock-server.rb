@@ -468,6 +468,16 @@ def validate_scenario!(scenario, request_number, payload)
            "resumed request did not include the aborted turn marker")
   when "stream-error", "stream-drop"
     validate_coding_tools!(payload)
+  when "tool-drop"
+    validate_coding_tools!(payload)
+    if request_number == 2
+      assert(payload.fetch("input").include?({"type" => "function_call_output", "call_id" => "call_write",
+                                              "output" => "Created result.txt"}),
+             "the interrupted turn lost an earlier tool result")
+      validate_dropped_calls!(payload)
+    end
+  when "tool-drop-resume"
+    validate_dropped_calls!(payload)
   when "paste"
     validate_coding_tools!(payload)
     expected = "before\n#{"x" * 1001}\nafter"
@@ -488,6 +498,16 @@ def validate_scenario!(scenario, request_number, payload)
                 "say: Hello from speech"].fetch(request_number)
     assert(last_user_text(payload) == expected,
            "composer keybindings sent #{last_user_text(payload).inspect}, not #{expected.inspect}")
+  when "path-mentions"
+    # The folders of the test are in a directory that changes with every run.
+    sent = last_user_text(payload).gsub(%r{/\S*/mentions/}, "/mentions/")
+    expected = ["what is \"@\"", "see @src/alpha.txt and @not-there", "@one/2/3/4/edge.txt @beyond",
+                "@one/2/3/4/5/beyond.txt @one/2/",
+                "@secret @package @.hidden/secret.txt @node_modules/package.txt",
+                "@/mentions/outside/deep/far.txt @/mentions/user/home.txt @\"src/spaced name.txt\"",
+                "@src/loop/ @src/alpha.txt", "@src/later @src/later.txt", "@alpha",
+                "@src/loop/ @src/alpha.txt !"].fetch(request_number)
+    assert(sent.strip == expected, "path mentions sent #{sent.inspect}, not #{expected.inspect}")
   when "slash-commands"
     validate_coding_tools!(payload) unless [3, 4].include?(request_number)
     input = payload.fetch("input")
@@ -973,6 +993,36 @@ def binary_read_call_response
   )
 end
 
+# The stream drops after these calls and before response.completed, so neither
+# may run.
+DROPPED_CALLS = %w[call_dropped_1 call_dropped_2].map do |call_id|
+  {type: "function_call", call_id: call_id, name: "bash", arguments: JSON.generate(command: "touch #{call_id}")}
+end.freeze
+
+def dropped_calls_events
+  sse(*DROPPED_CALLS.map { |call| {type: "response.output_item.done", item: call} })
+end
+
+# The API rejects a request with a call that has no output.
+def validate_dropped_calls!(payload)
+  input = payload.fetch("input")
+  calls, outputs = %w[function_call function_call_output].map do |type|
+    input.select { |item| item["type"] == type }.map { |item| item["call_id"] }
+  end
+  assert(calls == outputs && calls.uniq == calls, "calls #{calls.inspect} were answered by #{outputs.inspect}")
+  first = input.index { |item| item["call_id"] == DROPPED_CALLS.first[:call_id] }
+  assert(first, "the request lost the calls of the dropped stream")
+  answers = DROPPED_CALLS.map do |call|
+    {type: "function_call_output", call_id: call[:call_id],
+     output: "Error: The turn was interrupted before this tool call ran"}
+  end
+  assert(input[first, 4] == JSON.parse(JSON.generate(DROPPED_CALLS + answers)),
+         "the dropped calls were replayed as #{input[first, 4].inspect}")
+  assert(input[first + 4].dig("content", 0, "text").start_with?("<turn_aborted>\nHTTP request failed: "),
+         "the marker does not follow the outputs of the dropped calls")
+  assert(last_user_text(payload) == "continue", "the request did not end with the new message")
+end
+
 def service_unavailable
   [503, "Service Unavailable", "application/json", JSON.generate(error: {message: "service unavailable"})]
 end
@@ -1022,6 +1072,8 @@ def response_for(scenario, request_number)
     [200, "OK", "text/event-stream", message_response("Edited paste received")]
   when "keybindings" # The last reply fills a large window.
     [200, "OK", "text/event-stream", message_response("Keys received " * (request_number == 3 ? 10_000 : 1))]
+  when "path-mentions"
+    [200, "OK", "text/event-stream", message_response("Keys received")]
   when "slash-commands"
     case request_number
     when 7 then [200, "OK", "text/event-stream", question_call_response("call_ask", QUESTIONS)]
@@ -1066,6 +1118,11 @@ def response_for(scenario, request_number)
   when "remote-503", "interrupt-retry" then service_unavailable
   when "remote-continue"
     [200, "OK", "text/event-stream", message_response("Continued after remote failure")]
+  when "tool-drop"
+    [200, "OK", "text/event-stream",
+     request_number.zero? ? tool_call_response : message_response("Continued after the drop")]
+  when "tool-drop-resume"
+    [200, "OK", "text/event-stream", message_response("Continued after the drop")]
   when "stream-error"
     [200, "OK", "text/event-stream",
      sse(
@@ -1264,7 +1321,7 @@ abort "usage: mock-server.rb SCENARIO PORT_FILE REQUEST_DIR" unless ARGV.length 
 scenario, port_file, request_directory = ARGV
 expected_requests = if COMPACTION_STEPS.key?(scenario)
                       COMPACTION_STEPS.fetch(scenario).length
-                    elsif %w[context-error-retry compaction-resume hooks steer background-serve rate-limit crash].include?(scenario)
+                    elsif %w[context-error-retry compaction-resume hooks steer background-serve rate-limit crash tool-drop].include?(scenario)
                       3
                     elsif %w[remote-503 tool-write-retry keybindings].include?(scenario)
                       4
@@ -1272,6 +1329,8 @@ expected_requests = if COMPACTION_STEPS.key?(scenario)
                       2
                     elsif scenario == "slash-commands"
                       13
+                    elsif scenario == "path-mentions"
+                      10
                     elsif %w[background receipt context-window].include?(scenario)
                       4
                     elsif scenario == "background-prompt"
@@ -1434,11 +1493,15 @@ while request_number < expected_requests
         rescue Errno::EPIPE, Errno::ECONNRESET
           nil
         end
-      elsif scenario == "stream-drop" && request_number.zero?
+      elsif (scenario == "stream-drop" && request_number.zero?) || (scenario == "tool-drop" && request_number == 1)
         # Declare more bytes than sent, then drop the connection: the client
         # must treat this as a transport failure and abort the turn without
         # retrying.
-        partial = sse(type: "response.output_text.delta", delta: "Partial then drop\n")
+        partial = if scenario == "tool-drop"
+                    dropped_calls_events
+                  else
+                    sse(type: "response.output_text.delta", delta: "Partial then drop\n")
+                  end
         socket.write(
           "HTTP/1.1 200 OK\r\n" \
           "Content-Type: text/event-stream\r\n" \

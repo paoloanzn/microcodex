@@ -166,6 +166,21 @@ module Fuzz
     [10, 10, 5_000, 200_000, 260_000].sample(random: rng)
   end
 
+  def self.tool_calls(rng)
+    Array.new(rng.rand(1..4)) do
+      name, arguments = TOOL_CALLS.to_a.sample(random: rng)
+      [name, rng.rand < 0.05 ? "{not json" : JSON.generate(arguments.call(rng))]
+    end
+  end
+
+  def self.tool_call_events(reply, calls)
+    items = calls.each_with_index.map do |(name, arguments), index|
+      {type: "response.output_item.done",
+       item: {type: "function_call", call_id: "call_#{reply.number}_#{index}", name: name, arguments: arguments}}
+    end
+    sse(*items)
+  end
+
   # What the model, or the network in front of it, can do with one request.
   REPLIES = {
     "text" => Step.new(
@@ -173,20 +188,15 @@ module Fuzz
       perform: ->(reply, step) { reply.answer(step["text"], step["tokens"]) }
     ),
     "tools" => Step.new(
-      weight: 30,
-      generate: lambda { |rng|
-        calls = Array.new(rng.rand(1..4)) do
-          name, arguments = TOOL_CALLS.to_a.sample(random: rng)
-          [name, rng.rand < 0.05 ? "{not json" : JSON.generate(arguments.call(rng))]
-        end
-        {"calls" => calls, "tokens" => usage(rng), **transport(rng)}
-      },
+      weight: 30, generate: ->(rng) { {"calls" => tool_calls(rng), "tokens" => usage(rng), **transport(rng)} },
+      perform: ->(reply, step) { reply.events(tool_call_events(reply, step["calls"]) + sse(completed(input_tokens: step["tokens"]))) }
+    ),
+    # The connection ends after the calls, but before the model says it is done.
+    "tools-drop" => Step.new(
+      weight: 4, generate: ->(rng) { {"calls" => tool_calls(rng)} },
       perform: lambda { |reply, step|
-        items = step["calls"].each_with_index.map do |(name, arguments), index|
-          {type: "response.output_item.done",
-           item: {type: "function_call", call_id: "call_#{reply.number}_#{index}", name: name, arguments: arguments}}
-        end
-        reply.events(sse(*items, completed(input_tokens: step["tokens"])))
+        calls = tool_call_events(reply, step["calls"])
+        reply.cut(calls + sse(completed), calls.bytesize)
       }
     ),
     # The connection ends early: at once when "keep" is 0, else partway.

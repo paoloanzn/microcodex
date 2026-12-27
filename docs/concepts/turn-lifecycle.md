@@ -206,6 +206,11 @@ was cut off by the output token limit:
   {"type":"message","role":"user","content":[{"type":"input_text","text":"<turn_aborted>\nThe Codex response was incomplete: max_output_tokens\n</turn_aborted>"}]}]}
 ```
 
+If the stream stopped after function calls arrived but before
+`response.completed`, the calls never run. `answerSkippedCalls()` gives each
+one the output `Error: The turn was interrupted before this tool call ran`,
+placed before the marker, so the next request stays valid.
+
 If the stream stopped after text deltas but before the final message item,
 `request()` adds an assistant message built from the streamed text, so the
 partial answer is not lost.

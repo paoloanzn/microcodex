@@ -118,5 +118,5 @@ cannot be replayed.
 
 A check gets the `Run` and returns its problems as `"kind: detail"`. Keep the
 kind the same from run to run, because failures of the same kind are treated as
-one bug. Then plant a bug for the new check in `tests/014-fuzz.sh`: a check that
+one bug. Then plant a bug for the new check in `tests/015-fuzz.sh`: a check that
 never fails looks the same as one that does not work.

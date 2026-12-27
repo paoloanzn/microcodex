@@ -66,7 +66,9 @@ One terminal turn: completed or interrupted. A failed turn is never written.
 The items are the turn's user message, every item the model returned
 (messages, reasoning, function calls), the `function_call_output` for every
 call, and, for an interrupted turn, a final `<turn_aborted>` user message.
-Every `function_call` in a saved turn has a matching output.
+Every `function_call` in a saved turn has a matching output. Earlier versions
+could save an interrupted turn whose last calls have none. `resume` adds the
+missing outputs in memory, without running the calls or changing the file.
 
 ### `checkpoint`
 

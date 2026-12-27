@@ -14,6 +14,10 @@
 
 namespace microcodex::ui {
 
+// Whether the text has control or invisible characters, which must stay out of
+// termbox's display buffer.
+bool needsSafeDisplay(std::string_view text);
+
 // Only the composer edits the display buffer, byte cursor and the hidden
 // paste payloads. Rendering sees labels; submission sees the expanded text.
 class Composer {
@@ -25,6 +29,8 @@ public:
     void setText(std::string text);
     // Inserts text at the cursor, as if it was typed.
     void insertText(std::string_view text);
+    // Replaces the text from `first` to the cursor.
+    void replaceBeforeCursor(std::size_t first, std::string_view text);
     void clear();
 
     // Bracketed paste takes precedence even over modal keyboard handlers.

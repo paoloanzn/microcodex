@@ -500,6 +500,8 @@ std::expected<ResumedConversation, std::string> ConversationFile::resume() {
 
     for (std::uint64_t number = first_turn; number <= turns_.size(); ++number) {
         TRY(turn, readTurn(turns_[number - 1]));
+        // Earlier versions saved an interrupted turn without these outputs.
+        answerSkippedCalls(turn.items);
         std::size_t index = number == first_turn ? resumed.skipped_items : 0;
         if (index > turn.items.size()) return std::unexpected("Compaction checkpoint covers more than its turn");
         for (; index < turn.items.size(); ++index) resumed.input_items.push_back(std::move(turn.items[index]));
@@ -563,9 +565,11 @@ std::expected<ConversationList, std::string> listConversations(const bool recent
     io::DirectoryReader names(directory);
     // Nothing was saved yet.
     if (names.error() == ENOENT) return conversations;
-    while (const std::optional<std::string> name = names.next()) {
-        const std::string path = io::join(directory, *name);
-        if (!isConversationFilename(*name) || !io::isRegularFile(path)) continue;
+    for (;;) {
+        const std::string_view name = names.next();
+        if (name.empty()) break;
+        const std::string path = io::join(directory, name);
+        if (!isConversationFilename(name) || !io::isRegularFile(path)) continue;
         io::LineReader records(path);
         std::string line;
         records.getline(line);
