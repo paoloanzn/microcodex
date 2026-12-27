@@ -78,6 +78,9 @@ runs inside this repository, so `tests/run.sh` sets
 `MICROCODEX_WORKSPACE_SNAPSHOTS=0` and only these cases turn it back on.
 `tests/run.sh` puts a stand-in for `gh` first on `PATH`, so no case asks GitHub
 about a pull request. It prints the file that `TEST_PULL_REQUEST_FILE` names.
+The path mention scenario types `@` mentions in a scratch directory. The mock
+server checks the paths that Enter and Tab inserted, and a file made after a
+folder was read shows that going back to the folder does not read it again.
 Serve scenarios drive `microcodex serve` through stdin and compare its JSON
 event lines: a tool turn with edit display data, rejected commands, an
 interrupt sent on stdin followed by a turn that continues the conversation, and

@@ -184,18 +184,18 @@ std::vector<SkillMetadata> discoverCodexSkills() {
     levels.push_back({.path = root, .names = io::DirectoryReader(root)});
     std::vector<SkillMetadata> skills;
     for (std::size_t entries = 0; !levels.empty() && entries < maximum_skill_entries;) {
-        const std::optional<std::string> name = levels.back().names.next();
-        if (!name) {
+        const std::string_view name = levels.back().names.next();
+        if (name.empty()) {
             levels.pop_back();
             continue;
         }
         ++entries;
-        std::string path = io::join(levels.back().path, *name);
+        std::string path = io::join(levels.back().path, name);
         if (io::isDirectory(path)) {
             if (levels.size() > maximum_scan_depth) continue;
             io::DirectoryReader names(path);
             levels.push_back({.path = std::move(path), .names = std::move(names)});
-        } else if (*name == "SKILL.md" && io::isRegularFile(path)) {
+        } else if (name == "SKILL.md" && io::isRegularFile(path)) {
             if (auto skill = readSkillMetadata(path)) skills.push_back(std::move(*skill));
         }
     }

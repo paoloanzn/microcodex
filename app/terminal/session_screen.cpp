@@ -31,6 +31,7 @@
 #include "app/terminal/choice_lists.h"
 #include "app/terminal/composer.h"
 #include "app/terminal/dictation.h"
+#include "app/terminal/path_mentions.h"
 #include "app/terminal/styled_text.h"
 #include "app/terminal/termbox.h"
 #include "app/terminal/transcript.h"
@@ -349,6 +350,7 @@ private:
 
     // Drawing. The parts return lines; render() puts them on screen.
     [[nodiscard]] StyledLine workingLine() const;
+    [[nodiscard]] std::string_view footerKeys(bool menu_open) const;
     [[nodiscard]] StyledLine footerLine(bool menu_open) const;
     [[nodiscard]] std::vector<StyledLine> overlayLines(int width) const;
     [[nodiscard]] Prompt promptLines(int width) const;
@@ -377,6 +379,7 @@ private:
     void answerQuestion(OpenQuestions& open);
     void handlePickerKey(OpenPicker& picker, const tb_event& event);
     bool handleCommandMenuKey(const tb_event& event);
+    bool handleMentionKey(const tb_event& event);
     bool handleSessionKey(const tb_event& event);
     void handleComposerKey(const tb_event& event);
     void interruptOrClearInput();
@@ -392,9 +395,12 @@ private:
     ui::Composer composer_;
     // The transcript entry whose message Up or Down put in the composer.
     std::size_t recalled_ = 0;
-    // Selected row of the command menu. The menu's entries are not stored:
-    // they are recomputed from the input, so they always match the composer.
+    // Selected row of the command menu, or of the paths for an `@` mention. The
+    // menu's entries are not stored: they are recomputed from the input, so they
+    // always match the composer.
     std::size_t command_selection_ = 0;
+    // The paths for the `@` mention at the cursor.
+    PathMentions mentions_;
     // The open slash-command picker. While it is set it takes the keys.
     std::optional<OpenPicker> picker_;
     // The open ask_user_question panel. While it is set it takes the keys.
@@ -492,7 +498,10 @@ void TerminalUi::show(const CodexEvent& event) {
             break;
 
         case CodexEventType::Status: status_ = event.text; break;
-        case CodexEventType::Draft: composer_.setText(event.text); break;
+        case CodexEventType::Draft:
+            composer_.setText(event.text);
+            mentions_.dismiss();
+            break;
         case CodexEventType::Copy:
             copyToClipboard(event.text);
             status_ = "Copied to clipboard";
@@ -597,6 +606,21 @@ StyledLine TerminalUi::workingLine() const {
     return line;
 }
 
+// The keys that work right now.
+std::string_view TerminalUi::footerKeys(const bool menu_open) const {
+    if (question_) {
+        return question_->current().multi_select
+                   ? "↑ / ↓ select   space toggle   enter confirm   type for other   esc dismiss"
+                   : "↑ / ↓ select   enter choose   type for other   esc dismiss";
+    }
+    if (picker_) return "↑ / ↓ select   enter choose   esc close";
+    if (mentions_.size() != 0) return "↑ / ↓ select   tab open folder   enter insert   esc close";
+    if (menu_open) return "↑ / ↓ select   tab complete   enter run";
+    if (dictation_) return dictation_->recording() ? "ctrl + g finish   esc discard" : "esc discard";
+    return session_.busy() ? "esc / ctrl + c interrupt   ctrl + q quit"
+                           : "enter send   ctrl + j newline   ctrl + r reset   ctrl + d quit";
+}
+
 StyledLine TerminalUi::footerLine(const bool menu_open) const {
     const bool active = session_.busy();
     std::string text = "  ";
@@ -605,19 +629,7 @@ StyledLine TerminalUi::footerLine(const bool menu_open) const {
         concat({agent_.model, " ", agent_.effort, "  ·  ", std::to_string(agent_.context.percent), "% context  ·  "});
     if (agent_.background_commands != 0) text += std::to_string(agent_.background_commands) + " running /ps  ·  ";
 
-    std::string keys = active ? "esc / ctrl + c interrupt   ctrl + q quit"
-                              : "enter send   ctrl + j newline   ctrl + r reset   ctrl + d quit";
-    if (question_) {
-        keys = question_->current().multi_select
-                   ? "↑ / ↓ select   space toggle   enter confirm   type for other   esc dismiss"
-                   : "↑ / ↓ select   enter choose   type for other   esc dismiss";
-    } else if (picker_) {
-        keys = "↑ / ↓ select   enter choose   esc close";
-    } else if (menu_open) {
-        keys = "↑ / ↓ select   tab complete   enter run";
-    } else if (dictation_) {
-        keys = dictation_->recording() ? "ctrl + g finish   esc discard" : "esc discard";
-    }
+    std::string keys(footerKeys(menu_open));
     if (scroll_ != 0) keys += "   scroll " + std::to_string(scroll_);
 
     StyledLine line;
@@ -639,11 +651,16 @@ StyledLine TerminalUi::footerLine(const bool menu_open) const {
     return line;
 }
 
-// The open questions or picker, or the commands matching the composer
-// input, wrapped to the terminal width.
+// The open questions or picker, or the paths or commands matching the
+// composer input, wrapped to the terminal width.
 std::vector<StyledLine> TerminalUi::overlayLines(const int width) const {
     if (question_) return questionLines(*question_, width);
     if (picker_) return pickerLines(*picker_, width);
+    if (mentions_.size() != 0) {
+        OpenPicker paths = mentions_.list(width);
+        paths.selected = command_selection_;
+        return pickerLines(paths, width);
+    }
     const std::vector<const SlashCommand*> matches = session_.commands().completions(composer_.text());
     if (matches.empty()) return {};
     return commandLines(matches, std::min(command_selection_, matches.size() - 1), width);
@@ -865,7 +882,7 @@ void TerminalUi::handleKey(const tb_event& event) {
         handleQuestionKey(*question_, event);
     } else if (modal && picker_) {
         handlePickerKey(*picker_, event);
-    } else if (!handleCommandMenuKey(event) && !handleSessionKey(event)) {
+    } else if (!handleCommandMenuKey(event) && !handleMentionKey(event) && !handleSessionKey(event)) {
         handleComposerKey(event);
     }
     // Editing the filter starts the command menu from its first entry.
@@ -965,6 +982,19 @@ bool TerminalUi::handleCommandMenuKey(const tb_event& event) {
     return true;
 }
 
+// Up and Down select a path, Enter inserts it, and Tab inserts it but keeps a
+// folder open. Enter on a path that is already typed in full sends the message.
+bool TerminalUi::handleMentionKey(const tb_event& event) {
+    if (mentions_.size() == 0) return false;
+    if (moveSelection(command_selection_, mentions_.size(), event)) return true;
+    if (event.key == TB_KEY_ESC) {
+        mentions_.dismiss();
+        return true;
+    }
+    if (event.key != TB_KEY_TAB && event.key != TB_KEY_ENTER) return false;
+    return mentions_.insert(composer_, command_selection_, event.key == TB_KEY_ENTER);
+}
+
 // Session shortcuts, sending and scrolling run before ordinary composer edits.
 bool TerminalUi::handleSessionKey(const tb_event& event) {
     // Page keys scroll by a screen, the mouse wheel by three rows.
@@ -1039,6 +1069,8 @@ void TerminalUi::recallMessage(const bool older) {
     if (index < entries.size()) {
         recalled_ = index;
         composer_.setText(entries[index].text);
+        // Up and Down go on to the next message.
+        mentions_.dismiss();
     } else if (!older) {
         composer_.clear();
     }
@@ -1049,11 +1081,13 @@ std::expected<void, std::string> TerminalUi::loop() {
         applyPendingEvents();
         session_.update(!picker_ && !question_);
         updateDictation();
+        if (mentions_.update(composer_, dirty_, command_selection_)) dirty_ = true;
         if (dirty_) TRY_VOID(checkTerminal(render(), "Could not render terminal UI"));
 
         const bool active = session_.busy();
         tb_event event{};
-        const int polled = terminal::peekEvent(&event, active ? animation_frame_milliseconds : idle_poll_milliseconds);
+        const bool waiting = active || mentions_.searching();
+        const int polled = terminal::peekEvent(&event, waiting ? animation_frame_milliseconds : idle_poll_milliseconds);
         if (polled == TB_OK) {
             handleEvent(event);
         } else if (polled == TB_ERR_NO_EVENT) {
