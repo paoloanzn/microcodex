@@ -89,6 +89,7 @@ public:
     struct Status {
         std::string model;
         std::string effort;
+        bool fast = false;
         CodexApi::ContextUsage context{};
         std::size_t background_commands = 0;
     };

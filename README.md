@@ -85,6 +85,10 @@ Accepted values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`,
 rejected with an error. The value is sent to the API as the request's
 `reasoning.effort` field, the same field the official Codex client uses.
 
+For faster answers, pass `--fast`, set `MICROCODEX_FAST=1` or type `/fast` in a
+session. Fast mode uses more of your plan on most models, and not every model
+has it.
+
 > [!WARNING]
 > MicroCodex is not a sandbox. Before starting the user's shell, it applies a
 > simple lexical denylist that blocks forced file removal (`rm -f`/`rm -rf`),

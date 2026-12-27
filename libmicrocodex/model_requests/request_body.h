@@ -37,6 +37,7 @@ struct ModelRequestBody {
     bool may_call_tools;
     // As the user named it.
     std::string_view reasoning_effort;
+    bool fast_mode;
     std::string_view session_id;
     std::string_view installation_id;
     std::uint64_t compaction_generation;

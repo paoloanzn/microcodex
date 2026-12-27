@@ -597,13 +597,19 @@ StyledLine TerminalUi::workingLine() const {
     return line;
 }
 
+// The settings and usage in the footer.
+std::string agentSummary(const Session::Status& agent) {
+    std::string text = concat({agent.model, " ", agent.effort, agent.fast ? " fast" : "", "  ·  ",
+                               std::to_string(agent.context.percent), "% context  ·  "});
+    if (agent.background_commands != 0) text += std::to_string(agent.background_commands) + " running /ps  ·  ";
+    return text;
+}
+
 StyledLine TerminalUi::footerLine(const bool menu_open) const {
     const bool active = session_.busy();
     std::string text = "  ";
     if (!active && status_ != "Ready") text += status_ + "  ·  ";
-    text +=
-        concat({agent_.model, " ", agent_.effort, "  ·  ", std::to_string(agent_.context.percent), "% context  ·  "});
-    if (agent_.background_commands != 0) text += std::to_string(agent_.background_commands) + " running /ps  ·  ";
+    text += agentSummary(agent_);
 
     std::string keys = active ? "esc / ctrl + c interrupt   ctrl + q quit"
                               : "enter send   ctrl + j newline   ctrl + r reset   ctrl + d quit";

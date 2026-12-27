@@ -410,6 +410,17 @@ def validate_scenario!(scenario, request_number, payload)
            "MICROCODEX_EFFORT was not sent as reasoning.effort")
     assert(input_text(payload) == "Say hello with env effort",
            "CLI prompt arguments were not joined and sent")
+  when "fast", "standard-speed"
+    validate_coding_tools!(payload)
+    assert(payload["service_tier"] == (scenario == "fast" ? "priority" : nil),
+           "service_tier was #{payload["service_tier"].inspect}")
+    assert(input_text(payload) == "Say hello", "CLI prompt arguments were not joined and sent")
+  when "fast-serve"
+    # Each turn asks a sub-agent: its request is the second of three.
+    assert(payload["service_tier"] == (request_number < 3 ? nil : "priority"),
+           "request #{request_number} had the service_tier #{payload["service_tier"].inspect}")
+    assert(tool_names(payload).include?("agent") == (request_number % 3 != 1),
+           "request #{request_number} did not come from the expected agent")
   when "effort-persistent"
     validate_coding_tools!(payload)
     assert(payload.dig("reasoning", "effort") == "disabled",
@@ -1011,6 +1022,14 @@ def response_for(scenario, request_number)
   when "hostname-v4", "hostname-v6" then [200, "OK", "text/event-stream", message_response("Hello by name")]
   when "effort" then [200, "OK", "text/event-stream", text_response]
   when "effort-env" then [200, "OK", "text/event-stream", text_response]
+  when "fast", "standard-speed" then [200, "OK", "text/event-stream", text_response]
+  when "fast-serve"
+    body = case request_number
+           when 0, 3 then sub_agent_call_response(task: "Say hello")
+           when 1, 4 then message_response("Hello")
+           else message_response("Done", input_tokens: request_number == 2 ? 120_000 : 130_000)
+           end
+    [200, "OK", "text/event-stream", body]
   when "effort-persistent" then [200, "OK", "text/event-stream", text_response]
   when "effort-ultra" then [200, "OK", "text/event-stream", text_response]
   when "agents-md", "agents-md-override"
@@ -1179,7 +1198,9 @@ def models_response(scenario)
       context_window: 272_000,
       max_context_window: 872_000,
       effective_context_window_percent: nil,
-      auto_compact_token_limit: nil
+      auto_compact_token_limit: nil,
+      service_tiers: [{id: "priority", name: "Fast", description: "2x speed, increased usage"}],
+      default_service_tier: nil
     },
     {
       slug: "gpt-6.2-sol",
@@ -1193,14 +1214,18 @@ def models_response(scenario)
       context_window: 272_000,
       max_context_window: 872_000,
       effective_context_window_percent: nil,
-      auto_compact_token_limit: nil
+      auto_compact_token_limit: nil,
+      service_tiers: [{id: "priority", name: "Fast", description: "2x speed, increased usage"}],
+      default_service_tier: nil
     },
     {
       slug: "gpt-6-sol",
       context_window: 400_000,
       max_context_window: 400_000,
       effective_context_window_percent: 95,
-      auto_compact_token_limit: nil
+      auto_compact_token_limit: nil,
+      service_tiers: [{id: "priority", name: "Fast", description: "2x speed, increased usage"}],
+      default_service_tier: "priority"
     },
     {
       slug: "gpt-6-astra",
@@ -1271,7 +1296,7 @@ expected_requests = if COMPACTION_STEPS.key?(scenario)
                       4
                     elsif scenario == "background-prompt"
                       100
-                    elsif scenario == "workspace-snapshots"
+                    elsif %w[workspace-snapshots fast-serve].include?(scenario)
                       6
                     elsif scenario == "sub-agent"
                       5
@@ -1357,7 +1382,7 @@ while request_number < expected_requests
       FileUtils.mkdir_p(request_directory)
       if request_line.start_with?("GET ")
         # Every MicroCodex process queries it once, and a sub-agent is another process.
-        assert(!models_requested || scenario.start_with?("sub-agent", "crash", "context-window"), "models endpoint was queried more than once")
+        assert(!models_requested || scenario.start_with?("sub-agent", "crash", "context-window", "fast-serve"), "models endpoint was queried more than once")
         validate_models_request!(request_line, headers)
         models_requested = true
         File.binwrite(File.join(request_directory, "models-request.txt"),

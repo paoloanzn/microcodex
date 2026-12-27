@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdlib>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -20,10 +21,11 @@ public:
     SubAgentParent(SubAgentParent&&) = delete;
     SubAgentParent& operator=(SubAgentParent&&) = delete;
 
-    // The model, reasoning effort and context window setting of its next
-    // request. The window is zero for the model's default.
+    // The model, reasoning effort, fast mode and context window settings of its
+    // next request. Fast mode is empty and the window zero for the model's default.
     [[nodiscard]] virtual std::string model() const = 0;
     [[nodiscard]] virtual std::string reasoningEffort() const = 0;
+    [[nodiscard]] virtual std::optional<bool> fastModeChoice() const = 0;
     [[nodiscard]] virtual std::size_t requestedContextWindow() const = 0;
 
 protected:

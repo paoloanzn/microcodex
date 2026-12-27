@@ -27,6 +27,9 @@ constexpr std::size_t percentage(const std::size_t value, const std::size_t perc
     return (value / 100 * percent) + (value % 100 * percent / 100);
 }
 
+// What the API calls fast mode, in the catalog and in a request.
+inline constexpr std::string_view fast_service_tier = "priority";
+
 struct ModelContextLimits {
     // Where compaction starts without a lower threshold of the model's own.
     static constexpr std::size_t usual_compact_at_percent = 90;
@@ -37,6 +40,9 @@ struct ModelContextLimits {
     std::size_t effective_context_window_percent;
     // The model's own compaction threshold, or the largest number without one.
     std::size_t compact_at_tokens;
+    // Whether the model has a fast mode, and uses it unless the user says otherwise.
+    bool has_fast_mode = false;
+    bool fast_by_default = false;
 
     // The window to use when the user asked for `requested` tokens: never more
     // than the model's maximum, and its default for zero.

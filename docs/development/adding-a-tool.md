@@ -276,7 +276,7 @@ A timed-out worker can outlive the session. Do not retain references to
 or immutable owned data. A function that takes a `ToolConnection&` after the
 `std::stop_token` gets what the built-in tools of one agent share with it
 (`registration.h`). `bash` keeps its background commands there. `agent` reads
-the parent's model and effort through it. Its own timeout is disabled, so the
+the parent's model, effort and fast mode through it. Its own timeout is disabled, so the
 session waits for it even after an interruption. Never keep session state in a
 global: a process can have several agents.
 

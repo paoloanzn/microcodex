@@ -74,7 +74,7 @@ flowchart TB
 | | `workspace_snapshot.cpp` | The git trees that record the files before each turn, and restoring them for `/rewind` and `/fork`. See [workspace snapshots](conversation-state.md#workspace-snapshots). |
 | `model_requests/` | `request_body.cpp` | The headers and the JSON body of a request. |
 | | `response_stream.cpp` | HTTP attempts, server-sent event parsing, retry decisions and partial responses. |
-| | `model_catalog.cpp` | Fetches `/models`, which has each model's context window, and checks reasoning efforts. |
+| | `model_catalog.cpp` | Fetches `/models`, which has each model's context window and fast mode, and checks reasoning efforts. |
 | `instructions/` | `system_prompt.cpp`, `skill_discovery.cpp`, `agents_md.cpp` | The base instructions, the catalog of `SKILL.md` files appended to them, and the `AGENTS.md` loader. |
 | `hooks/` | `discovery.cpp` | Reads the `hooks.json` files, remembers which hooks are trusted and finds the ones for an event. |
 | | `execution.cpp` | `Hooks`: runs them and reads their decisions. |
@@ -114,14 +114,14 @@ one row in a table.
 `main()` calls `run()` in `app/main.cpp`, which first tries the subcommands that do
 not start an agent. Otherwise it builds a session in this order:
 
-1. Parse `--model`, `--effort`, `--continue`, `resume ID` and the prompt words.
+1. Parse `--model`, `--effort`, `--fast`, `--continue`, `resume ID` and the prompt words.
 2. For `resume` and `--continue`, read the conversation's metadata, take its model unless
    `--model` was given, and change to its saved working directory.
 3. Load `auth.json`. Without credentials the command stops with
    `Not logged in. Run 'EXECUTABLE login' first.`, where `EXECUTABLE` is the
    path the binary was started with.
 4. Build the config with `makeCodingAgentConfig()`, then apply, in order:
-   `MICROCODEX_EFFORT`, `MICROCODEX_API_ENDPOINT`, the model catalog's
+   `MICROCODEX_EFFORT`, `MICROCODEX_FAST`, `MICROCODEX_API_ENDPOINT`, the model catalog's
    context limits, and the compaction and timeout variables. A failed catalog
    request only prints a warning and keeps the built-in limits.
 5. With a prompt, run one turn and print the answer (`runPrompt()`).

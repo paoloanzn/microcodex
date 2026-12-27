@@ -171,11 +171,11 @@ void Server::printCommands() {
 void Server::printStatus() {
     const Session::Status status = session_.status();
     const auto& context = status.context;
-    std::string line =
-        json::object(R"({"event":"status","busy":$,"model":$,"effort":$,"context_percent":$,"background_commands":$,)"
-                     R"("context_tokens":$,"context_limit_tokens":$,"context_window_tokens":$})",
-                     session_.busy(), status.model, status.effort, context.percent, status.background_commands,
-                     context.tokens, context.limit, context.window);
+    std::string line = json::object(
+        R"({"event":"status","busy":$,"model":$,"effort":$,"fast":$,"context_percent":$,"background_commands":$,)"
+        R"("context_tokens":$,"context_limit_tokens":$,"context_window_tokens":$})",
+        session_.busy(), status.model, status.effort, status.fast, context.percent, status.background_commands,
+        context.tokens, context.limit, context.window);
     if (line == status_) return;
     status_ = std::move(line);
     print(status_);

@@ -65,6 +65,7 @@ The body is built by `CodexApi::buildRequestBody()`:
 | `input` | The [AGENTS.md](#agentsmd-files) message when there is one, then every item in `context_.items`, in order. |
 | `tools`, `tool_choice`, `parallel_tool_calls` | The tool definitions, `"auto"` and `true`. Only a request for a [text summary](context-compaction.md#the-text-summary) has `"none"`. |
 | `reasoning` | `{"effort": …}`. The value `persistent` is sent as `disabled`, and `ultra` as `max`. |
+| `service_tier` | `"priority"` in [fast mode](../reference/cli.md#fast-mode), otherwise left out. |
 | `store` | `false`: the server keeps nothing, so every request carries the full conversation. |
 | `stream` | `true`. |
 | `include` | `["reasoning.encrypted_content"]`, so reasoning items can be replayed. |

@@ -62,16 +62,18 @@ void printUsage(const std::string_view executable) {
              "--ui (macOS)",
              "list",
              "show ID",
-             "[--model MODEL] [--effort EFFORT] resume ID [PROMPT]",
-             "[--model MODEL] [--effort EFFORT] --continue [PROMPT]",
-             "[--model MODEL] [--effort EFFORT] serve [resume ID]",
-             "[--model MODEL] [--effort EFFORT]",
-             "[--model MODEL] [--effort EFFORT] PROMPT",
+             "[--model MODEL] [--effort EFFORT] [--fast] resume ID [PROMPT]",
+             "[--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]",
+             "[--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]",
+             "[--model MODEL] [--effort EFFORT] [--fast]",
+             "[--model MODEL] [--effort EFFORT] [--fast] PROMPT",
          }) {
         io::out() << "  " << executable << ' ' << arguments << '\n';
     }
     io::out() << "\nEffort values: " << reasoningEffortList() << " (default: medium)\n"
-              << "  MICROCODEX_EFFORT selects the effort when --effort is absent.\n";
+              << "  MICROCODEX_EFFORT selects the effort when --effort is absent.\n"
+              << "\nFast mode answers faster and can use more of your plan. Not every model has it.\n"
+              << "  MICROCODEX_FAST=1 or 0 turns it on or off when --fast is absent.\n";
 }
 
 // The command line, read from the front.
@@ -101,6 +103,7 @@ private:
 struct AgentRequest {
     std::optional<std::string> model;
     std::optional<std::string> reasoning_effort;
+    bool fast = false;
     bool serve = false;
     // Empty for --continue, until prepareResume() finds the conversation.
     std::optional<std::string> resume_id;
@@ -120,6 +123,8 @@ std::expected<AgentRequest, std::string> parseAgentRequest(Arguments arguments) 
         } else if (arguments.take("--effort")) {
             request.reasoning_effort = arguments.next();
             TRY_VOID(validateReasoningEffort(*request.reasoning_effort, "--effort"));
+        } else if (arguments.take("--fast")) {
+            request.fast = true;
         } else if (arguments.take("--continue")) {
             request.resume_id.emplace();
         } else {
@@ -420,6 +425,13 @@ std::expected<CodexApiConfig, std::string> configureAgent(AgentRequest& request,
         TRY_VOID(validateReasoningEffort(effort, "MICROCODEX_EFFORT"));
         config.reasoning_effort = effort;
     }
+    const std::string_view fast = io::environmentValue("MICROCODEX_FAST");
+    if (request.fast) {
+        config.fast_mode = true;
+    } else if (!fast.empty()) {
+        if (fast != "0" && fast != "1") return std::unexpected("MICROCODEX_FAST must be 1 or 0");
+        config.fast_mode = fast == "1";
+    }
     // Keep transport selection at the executable boundary so black-box tests
     // can exercise the real CLI against a deterministic loopback server. The
     // default remains the production Codex endpoint.
@@ -431,6 +443,9 @@ std::expected<CodexApiConfig, std::string> configureAgent(AgentRequest& request,
     }
     TRY_VOID(applyEnvironment(config));
     selectModel(config, config.model);
+    if (request.fast && !usesFastMode(config)) {
+        io::err() << "Warning: The models catalog has no fast mode for " << config.model << ". Using standard speed.\n";
+    }
     return config;
 }
 

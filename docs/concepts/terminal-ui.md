@@ -349,7 +349,7 @@ Text that does not name a registered command is sent as a
 normal message. For a known command, the registry first checks
 `during_turn` and whether arguments were given to a command that
 takes none, and returns an error if either check fails. The UI then
-clears the composer, and reads the model, effort,
+clears the composer, and reads the model, effort, fast mode,
 context use and number of background commands back for the footer
 (`refreshAgentStatus()`).
 

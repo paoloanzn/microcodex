@@ -69,6 +69,14 @@ std::string modelsError(const std::string_view body, const long status) {
     return message;
 }
 
+// Whether the "service_tiers" of a model include the fast one. They are
+// optional, so a list that cannot be read counts as none.
+bool hasFastTier(const std::string_view model) {
+    const auto tiers = json::jsonArrayElements(json::valueAt(model, {"service_tiers"}).value_or("[]"));
+    return tiers && std::ranges::any_of(
+                        *tiers, [](const auto tier) { return json::stringAt(tier, {"id"}) == fast_service_tier; });
+}
+
 std::expected<ModelContextLimits, std::string> parseModelEntry(const std::string_view element) {
     json::Reader entry(element);
     std::string name = entry.string("slug");
@@ -89,12 +97,15 @@ std::expected<ModelContextLimits, std::string> parseModelEntry(const std::string
         return std::unexpected(concat({"Model '", name, "' has an invalid compaction limit"}));
     }
 
+    const bool has_fast_mode = hasFastTier(element);
     return ModelContextLimits{
         .name = std::move(name),
         .context_window_tokens = window,
         .maximum_context_window_tokens = maximum_window,
         .effective_context_window_percent = usable_percent,
         .compact_at_tokens = compact_at.value_or(std::numeric_limits<std::size_t>::max()),
+        .has_fast_mode = has_fast_mode,
+        .fast_by_default = has_fast_mode && json::stringAt(element, {"default_service_tier"}) == fast_service_tier,
     };
 }
 
