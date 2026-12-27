@@ -64,6 +64,11 @@ std::string summaryItem(std::string_view summary);
 // The message that ends an interrupted turn.
 std::string turnAbortedItem(std::string_view reason);
 std::string toolOutputItem(const CodexToolOutput& output);
+// The stream of an interrupted turn can end after its tool calls arrived and
+// before they ran. The API rejects a call without an output, so this adds one
+// for each of them before the marker that ends `items`. Other items stay as
+// they are.
+void answerSkippedCalls(std::vector<std::string>& items);
 
 std::expected<std::string, std::string> responseItemType(std::string_view item);
 std::expected<std::optional<ResponseMessage>, std::string> responseMessage(std::string_view item);

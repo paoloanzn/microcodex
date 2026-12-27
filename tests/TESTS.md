@@ -54,7 +54,9 @@ execution, transcript replay, and final output together.
 socket before sending headers or partway through a declared response body,
 and can return HTTP 503 on selected attempts. The tests check the retry
 delays, compare the requests sent after a tool call, and verify that recovery
-leaves one clean saved turn. A rate limit is waited out for as long as the
+leaves one clean saved turn. A stream that drops after tool calls must not run
+them, and the next request, also after reopening the conversation, must have
+one output for each. A rate limit is waited out for as long as the
 server asks.
 Login scenarios make the mock server refuse the saved token and play the login
 server too, through `MICROCODEX_OAUTH_ISSUER`. They check that the login is
