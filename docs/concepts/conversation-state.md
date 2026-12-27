@@ -27,7 +27,7 @@ history between requests. The client must replay every earlier item
 unchanged, including the ones it cannot read. Holding the original bytes and
 never re-encoding them makes that automatic.
 
-When code needs to look inside an item, `response-item.h` provides typed
+When code needs to look inside an item, `history_items.h` provides typed
 views that parse on demand:
 
 ```cpp
@@ -123,7 +123,7 @@ for what is kept.
 
 ## The file on disk
 
-`ConversationFile` (`jsonl-file.h`) is the only durable copy of a
+`ConversationFile` (`jsonl_log.h`) is the only durable copy of a
 conversation. It is a JSONL file at `$CODEX_HOME/conversations/<id>.jsonl`:
 one JSON record per line, appended and never rewritten.
 
@@ -198,7 +198,7 @@ of the original, and `CodexApi` appends the `rewind` record there instead.
 ### Workspace snapshots
 
 Before a turn's first request, `CodexApi` calls `captureWorkspaceSnapshot()`
-(`workspace-snapshot.cpp`). When the working directory or a parent holds a
+(`workspace_snapshot.cpp`). When the working directory or a parent holds a
 `.git` entry, it asks git for the git directory, copies the index to a
 temporary file there, stages every file into that copy with `git add --all`, writes
 it with `git write-tree` and keeps the tree alive with a reference under

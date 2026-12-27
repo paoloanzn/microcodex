@@ -10,9 +10,9 @@ It works as in Codex: the server compacts the conversation, usually in the
 background while the turn goes on, and the user's own messages stay word for
 word. When the server cannot do it, the model writes a text summary instead.
 
-`context-compaction.cpp` holds the parts without I/O: the thresholds, the
-choice of the messages to keep and the summary prompt. `CodexApi` (`api.cpp`)
-does the rest.
+All of it is in `context_compaction.cpp`: the thresholds, the choice of the
+messages to keep, the summary prompt, and the functions of `CodexApi` that
+compact.
 
 ## Limits
 
@@ -26,7 +26,7 @@ does the rest.
 
 The built-in values are a fallback for a model with a 272,000-token window.
 Before an online run, `main.cpp` replaces the first two with values from the
-`/models` endpoint (`model-catalog.cpp`):
+`/models` endpoint (`model_catalog.cpp`):
 
 - `context_limit_tokens` = `context_window` × `effective_context_window_percent`
   (95% when the model does not say);

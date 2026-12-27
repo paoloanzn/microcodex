@@ -2,7 +2,8 @@
 
 A **turn** starts with one user message and ends when the model answers
 without calling a tool, or when something stops it. This page follows
-`CodexApi::sendUserMessage()` in `api.cpp` through a turn. The data the turn
+`CodexApi::sendUserMessage()` in `codex_api.cpp` through a turn, and the loop
+inside it in `model_tool_loop.cpp`. The data the turn
 reads and writes is described in [conversation state](conversation-state.md).
 How tools run is in [tools](tools.md).
 
@@ -73,7 +74,7 @@ The body is built by `CodexApi::buildRequestBody()`:
 ### AGENTS.md files
 
 At startup `makeCodingAgentConfig()` calls `loadInstructions()`
-(`skills.cpp`), which looks for instructions in these directories, in order:
+(`agents_md.cpp`), which looks for instructions in these directories, in order:
 
 1. `$CODEX_HOME`, for every project.
 2. Each directory from the root of the git repository, the nearest one that
@@ -225,7 +226,7 @@ on disk are not undone.
 
 ## Events
 
-A front end sees a turn as a sequence of `CodexEvent` values (`event-emitter.h`).
+A front end sees a turn as a sequence of `CodexEvent` values (`progress_events.h`).
 A successful turn with one tool call emits:
 
 ```text
@@ -289,7 +290,7 @@ message that was not read. One-shot mode and manual compaction take none.
 
 The end of a [background command](../reference/built-in-tools.md#background-commands)
 reaches the model the same way. No thread watches the commands: each
-agent has its own table of them (`BackgroundCommands` in `bash.h`), and `takeSteer()` asks it for one that has ended when no
+agent has its own table of them (`BackgroundCommands` in `user_shell.h`), and `takeSteer()` asks it for one that has ended when no
 steering message is waiting. The turn calls it after each batch of tool calls.
 While no turn runs, `Session::update()` calls it about four times a second, and starts a turn with the message it gets.
 

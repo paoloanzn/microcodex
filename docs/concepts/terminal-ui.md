@@ -1,8 +1,8 @@
 # Terminal UI
 
 `microcodex` with no prompt starts an interactive session, implemented in
-`ui.cpp` by `runInteractive()`. What the session does, as opposed to how it
-looks, is in `session.cpp`, which
+`session_screen.cpp` by `runInteractive()`. What the session does, as opposed to how it
+looks, is in `interactive.cpp`, which
 [`serve` uses too](architecture.md#one-session-several-front-ends). This page explains the state-and-events model
 the UI is built on, how the UI talks to the agent, how its main loop works,
 how a transcript becomes terminal rows, and how slash commands run. The keys
@@ -15,7 +15,7 @@ The UI follows one simple model: **the screen is a function of a single state
 value, and that state only changes in response to events.** This is the
 pattern known as a state reducer (or event/reducer architecture).
 
-- **State**: one class, `TerminalUi` in `ui.cpp`, holds everything the screen
+- **State**: one class, `TerminalUi` in `session_screen.cpp`, holds everything the screen
   shows: the transcript, the composer text and cursor, the status line, the
   scroll offset, and a `dirty_` flag that says the screen is out of date.
 - **Events**: there are two sources. The agent produces `CodexEvent`s (text
@@ -164,7 +164,7 @@ had. A `Conversation` event before them clears the transcript.
 
 ## From entries to rows
 
-Rendering works in **styled lines**. A `StyledLine` (`styled-text.h`) is one
+Rendering works in **styled lines**. A `StyledLine` (`styled_text.h`) is one
 terminal row: a list of `StyledSpan` (text plus a termbox color and
 attribute), an optional background, and whether that background fills the
 row. Every renderer produces styled lines, already wrapped to the terminal
@@ -173,8 +173,8 @@ width:
 | Content | Renderer |
 |---|---|
 | Assistant text | `renderMarkdown()` (`markdown.cpp`), which walks md4c's parser callbacks. |
-| `bash` commands | `highlightShell()` (`shell-highlight.cpp`), a lexer that colors command names, keywords, options, strings, variables, operators and comments. |
-| `edit` results | `appendEditLines()` in `ui.cpp`, which draws the hunks of the `EditResult` with line numbers and colored backgrounds. |
+| `bash` commands | `highlightShell()` (`shell_highlight.cpp`), a lexer that colors command names, keywords, options, strings, variables, operators and comments. |
+| `edit` results | `appendEditLines()` in `transcript.cpp`, which draws the hunks of the `EditResult` with line numbers and colored backgrounds. |
 | Everything else, and the composer | `wrapStyledText()`, which also says where the cursor lands. |
 
 `transcriptLines()` concatenates the lines of every entry. `render()` then
@@ -259,121 +259,75 @@ dragging (Option on macOS).
 
 ## Slash commands
 
-A slash command never changes the UI or the agent itself. It returns a list
-of **effects**, plain values that describe what should happen, and `Session`
-carries each kind out in its own `Session::apply()`. This is the agent
-event path in reverse: `CodexEvent`s are data the agent hands to a front end,
-and effects are data a command hands to the session. Commands are therefore
-plain functions of their input, and the code that parses, lists and draws
-commands never names a specific one.
+A slash command is a function that calls the `Session`, for example to open a
+picker or to change the agent, and returns a text to show or an error. `Session`
+is the same for the terminal UI and for `serve`, so a command works in both and
+never names a front end. The code that parses, lists and draws commands never
+names a specific command.
 
 The code is split in three:
 
-- `slash-command.h` defines the `SlashCommand` interface, registry interface
-  and effect types. `slash-command.cpp` implements parsing and dispatch.
-- `builtin-commands.cpp` holds the built-in handlers and the `commands` table.
-  A shared `BuiltinCommand` wraps each handler's single effect in a list.
-  The table checks names at compile time. No command depends on termbox.
-- `session.cpp` asks the registry for effects and carries them out. `ui.cpp`
-  draws the menu and the picker, and `serve.cpp` prints them as JSON.
+- `slash_commands.h` defines `SlashCommand` and `SlashCommandRegistry`.
+  `slash_commands.cpp` implements parsing and dispatch.
+- `builtin_commands.cpp` holds the built-in commands and the `commands` table,
+  which checks names at compile time.
+- `interactive.cpp` has what the commands do to a session. `session_screen.cpp`
+  shows the menu and the picker, and `serve.cpp` prints them as JSON.
 
 `main.cpp` builds the registry with `makeBuiltinSlashCommands()` and passes it
 to the front end.
 
 ### A command
 
-A command is a `SlashCommand` subclass. The registry rejects a name that is
-empty, uses characters other than lowercase letters, digits and `-`, or is
-already registered.
+A command is a `SlashCommand`. The registry rejects a name that is empty, uses
+characters other than lowercase letters, digits and `-`, or is already
+registered.
 
-| Method | Default | Meaning |
+| Field | Default | Meaning |
 |---|---|---|
-| `name()` | required | The text after `/`, such as `effort`. |
-| `description()` | required | Shown in the menu. |
-| `argumentHint()` | none | Shown after the name, such as `[level]`. A command without a hint takes no arguments. |
-| `availableDuringTurn()` | `false` | Whether the command may run while a turn is running. |
-| `run(arguments, snapshot)` | required | Returns the effects. `arguments` is the text after the name, trimmed. |
+| `name` | required | The text after `/`, such as `effort`. |
+| `description` | required | Shown in the menu. |
+| `hint` | none | Shown after the name, such as `[level]`. A command without a hint takes no arguments. |
+| `run` | required | The function. It gets the text after the name, trimmed, and the `Session`. |
+| `during_turn` | `false` | Whether the command may run while a turn is running. |
 
-`run()` reads the agent only through its `CommandSnapshot`: whether a turn is
-running and, when none is, a `CodexApiStatus` with the model, effort, saved
-turn count, context size and the models of the model catalog. During a turn the agent's state belongs to the
-worker thread, so the snapshot has no status then. The status is a copy, not
-a reference into `CodexApi`.
+`run` returns a `CommandResult`: a text that is shown as a notice, nothing when
+it is empty, or an error, which is shown as one.
 
 ### Rules for commands
 
-`run()` is meant to be a pure function: the same arguments and snapshot always
-give the same effects, and calling it changes nothing. The types enforce part
-of this:
+- **A command owns no state.** It is a free function. State it needs across
+  calls, such as a toggle, belongs in `Session` or `CodexApi`.
+- **The agent belongs to the turn while one runs.** Only commands without
+  `during_turn` may use everything in `Session::agent()`, because they never
+  run while the worker thread does. The others may only call what is safe from
+  any thread, such as `backgroundCommands()`.
+- **No slow work.** Commands run on the main thread, between two frames, so a
+  slow file or network call freezes the screen. Work like that runs on the
+  worker thread, as `/compact` does for its request and `/resume` for its list
+  of conversations.
 
-- `run()` is `const`, and the registry holds `std::shared_ptr<const SlashCommand>`,
-  so a registered command is never modified.
-- `run()` receives no `Session` and no `CodexApi`, only the arguments and the
-  snapshot, so it cannot reach either one.
+### What a command can do
 
-The rest is a convention that review has to check, because `const` does not
-prevent `mutable` members, global variables or I/O:
-
-- **A command owns no state.** The built-in handlers are free functions.
-  State a command needs across calls, such as a toggle, belongs in `Session`
-  or `CodexApi`: the command reads it through the snapshot and changes it by
-  returning an effect.
-- **Every change is a returned effect.** A command describes what should
-  happen and `Session` decides whether and when it happens, for example never
-  while a turn is running.
-- **No I/O in `run()`.** `run()` runs on the main thread, between two frames,
-  so a slow file or network call freezes the screen. Work like that needs an
-  effect that the UI runs on the worker thread, as `/compact` does for its
-  request and `/resume` for its list of conversations.
-
-### Effects
-
-| Effect | What `Session` does |
+| `Session` function | What it does |
 |---|---|
-| `ShowNotice{text}`, `ShowError{text}` | Shows a `Notice` or `Error` event. |
-| `SetComposerText{text}` | Shows a `Draft` event, which replaces the editable input without submitting. |
-| `ResetConversation` | Calls `CodexApi::resetConversation()` and shows the new, empty conversation. |
-| `CompactConversation` | Starts a compaction request on the turn worker. The session stays responsive and shows a notice or error when the request finishes. |
-| `RewindConversation{turn, restore_files, fork}` | Without a turn, opens a picker of recent user messages. With one whose turn has a workspace snapshot and no `restore_files`, opens a picker that asks whether the files go back too. Otherwise calls `CodexApi::rewindConversation()`, with `fork` set for `/fork`, reloads the transcript and puts that turn's message in the composer. |
-| `ResumeConversation{id}` | Without an ID, has the turn worker list the directory's conversations, because that reads a file for each one, and then opens a picker of them. With one, calls `CodexApi::resumeConversation()`, which also brings back the conversation's model, and reloads the transcript. |
-| `CopyAnswer` | Shows a `Copy` event with the last assistant message of the newest saved turn that has one, or an error when there is none. The terminal UI puts its text on the clipboard. |
-| `StopBackgroundCommand{pid}` | Calls `stopBackgroundCommand()`, and shows an error when no such command runs. The model hears of it like of any [ended command](turn-lifecycle.md#background-commands). |
-| `Quit` | Ends the session. |
-| `OpenPicker{title, options, selected}` | Opens a picker. Each option holds a full command line, such as `/effort high`. |
-| `UpdateApi{apply}` | Calls `apply(CodexApi&)` on the main thread, and shows the text it returns as a notice or an error. Refused while a turn is running. |
+| `agent()` | The `CodexApi`, to read its status or change a setting, such as `setModel()`. |
+| `openPicker({title, options, selected})` | Opens a picker. Each option holds a full command line, such as `/effort high`. |
+| `setDraft(text)` | Shows a `Draft` event, which replaces the editable input without submitting. |
+| `newConversation()` | Calls `CodexApi::resetConversation()` and shows the new, empty conversation. |
+| `compact()` | Starts a compaction request on the worker. The session stays responsive and shows a notice or error when the request finishes. |
+| `rewind(turn, restore_files, fork)` | Without a turn, opens a picker of recent user messages. With one whose turn has a workspace snapshot and no `restore_files`, opens a picker that asks whether the files go back too. Otherwise calls `CodexApi::rewindConversation()`, with `fork` set for `/fork`, reloads the transcript and puts that turn's message in the composer. |
+| `resume(id)` | Without an ID, has the worker list the directory's conversations, because that reads a file for each one, and then opens a picker of them. With one, calls `CodexApi::resumeConversation()`, which also brings back the conversation's model, and reloads the transcript. |
+| `copyAnswer()` | Shows a `Copy` event with the last assistant message of the newest saved turn that has one, or returns an error when there is none. The terminal UI puts its text on the clipboard. |
+| `quit()` | Ends the session. |
 
 A picker option runs its command line exactly as if the user had typed it, so
 a picker needs no callbacks and the command validates its argument in one
-place. `/effort` with no argument returns an `OpenPicker` whose options are
+place. `/effort` with no argument opens a picker whose options are
 `/effort none` to `/effort persistent`. Choosing one runs that command, which
-returns an `UpdateApi` that calls `CodexApi::setReasoningEffort()`. `/model`
-works the same way with the catalog's models and `CodexApi::setModel()`, and
-`/context` with `CodexApi::setContextWindow()`.
-
-`UpdateApi` is the one effect that carries code. The command only builds the
-function, and nothing runs until `Session` calls it:
-
-```cpp
-// In effortCommand(): builds the function and returns it, without calling it.
-return microcodex::UpdateApi{
-    [level = std::string(arguments)](microcodex::CodexApi& api) -> std::expected<std::string, std::string> {
-        TRY_VOID(api.setReasoningEffort(level));  // Returns the error, if any.
-        return "Reasoning effort set to " + level;
-    }};
-```
-
-The function captures `level` by value, so it stays valid after `run()`
-returns. `Session::apply()` refuses it while a turn is running, and
-otherwise calls `apply(api)` and shows the returned text. So `run()` stays
-pure, and the change to the agent happens later, in the session.
-
-The cost is that a `std::function` cannot be inspected. A test can check that
-`run("high", snapshot)` returned an `UpdateApi`, but not what it will do
-without calling it on a real `CodexApi`. When that matters, add a dedicated
-effect such as `SetReasoningEffort{level}`, which is plain data. That costs
-one more variant case and one more `Session::apply()`; without it `session.cpp`
-does not compile.
-`UpdateApi` remains the general fallback.
+calls `CodexApi::setReasoningEffort()`. `/model` works the same way with the
+catalog's models and `CodexApi::setModel()`, and `/context` with
+`CodexApi::setContextWindow()`.
 
 ### Running a command
 
@@ -382,20 +336,20 @@ flowchart LR
     enter["Enter"] --> submit["submitInput()"]
     submit --> dispatch["Session::runCommand()<br/>registry.dispatch()"]
     dispatch -->|"not a command"| turn["Session::send()"]
-    dispatch -->|"refused or bad arguments"| error["ShowError"]
+    dispatch -->|"refused or bad arguments"| result["CommandResult"]
     dispatch -->|"allowed"| run["command.run()"]
-    run --> effects["effects"]
-    error --> effects
-    effects --> apply["Session::apply()"] -->|"SessionView"| state[("TerminalUi")]
-    apply -. "UpdateApi, ResetConversation, CompactConversation, RewindConversation, ResumeConversation" .-> api["CodexApi"]
+    run -->|"agent(), openPicker(), rewind(), …"| session["Session"]
+    run --> result
+    result -->|"notice or error"| state[("TerminalUi")]
+    session -->|"SessionView"| state
 ```
 
 `SlashCommandRegistry::dispatch()` reads the name up to the first whitespace.
 Text that does not name a registered command is sent as a
 normal message. For a known command, the registry first checks
-`availableDuringTurn()` and whether arguments were given to a command that
-takes none, and returns an error effect if either check fails. The UI then
-clears the composer, applies the effects in order, and reads the model, effort,
+`during_turn` and whether arguments were given to a command that
+takes none, and returns an error if either check fails. The UI then
+clears the composer, and reads the model, effort,
 context use and number of background commands back for the footer
 (`refreshAgentStatus()`).
 
@@ -424,7 +378,7 @@ visible. The footer shows their keys.
 [built-in tools](../reference/built-in-tools.md#ask_user_question)) does not
 block its turn. When one of its calls finishes successfully, `Session`
 reads the call's arguments with `readUserQuestions()` from
-`ask-user-question.h`, the same reader the tool itself uses, and keeps
+`ask_user_question.h`, the same reader the tool itself uses, and keeps
 them in `asked_`. Once the turn has succeeded, it hands them to
 `askQuestions()`, which opens them in `question_`. Like the picker, the open
 questions take every key except Ctrl-Q, Ctrl-L and scrolling. The last answer
@@ -434,6 +388,5 @@ answers as its message.
 ### Adding a command
 
 Follow [Adding a slash command](../development/adding-a-slash-command.md) to
-implement, register and test a command. The guide shows when to reuse an
-existing effect such as `OpenPicker` and how to extend the session when a command
-needs a new interaction.
+implement, register and test a command. The guide shows how to use a picker and
+how to extend the session when a command needs a new interaction.

@@ -5,8 +5,8 @@
 
 #include <csignal>
 
-#include "libmicrocodex/sessions/slash-command.h"
-#include "libmicrocodex/turns/api.h"
+#include "libmicrocodex/sessions/slash_commands.h"
+#include "libmicrocodex/turns/codex_api.h"
 
 namespace microcodex {
 

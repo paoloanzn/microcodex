@@ -23,13 +23,13 @@
 #include <thread>
 #include <utility>
 
-#include "libmicrocodex/concat.h"
+#include "libmicrocodex/error_return.h"
+#include "libmicrocodex/files_and_output.h"
 #include "libmicrocodex/http.h"
-#include "libmicrocodex/io.h"
+#include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
-#include "libmicrocodex/login/oauth.h"
-#include "libmicrocodex/size-policy.h"
-#include "libmicrocodex/turns/api.h"
+#include "libmicrocodex/login/saved_credentials.h"
+#include "libmicrocodex/size_optimization.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -182,12 +182,10 @@ std::expected<std::string, std::string> Dictation::transcribe(const std::stop_to
 
     TRY(credentials, loadOAuthCredentials());
     if (!credentials) return std::unexpected("Not logged in");
-    CodexApiConfig config;
-    applyOAuthCredentials(config, *credentials);
     for (bool renewed = false;; renewed = true) {
         const std::array headers{
-            "Authorization: Bearer " + config.access_token,
-            "ChatGPT-Account-ID: " + config.account_id,
+            "Authorization: Bearer " + credentials->access_token,
+            "ChatGPT-Account-ID: " + credentials->account_id,
             std::string("originator: codex_cli_rs"),
             std::string("Content-Type: multipart/form-data; boundary=microcodex-6e0c1d5b9f3a4827"),
         };
@@ -202,7 +200,8 @@ std::expected<std::string, std::string> Dictation::transcribe(const std::stop_to
             .stop_token = stop,
         });
         if (!response) return std::unexpected("Could not transcribe the recording: " + response.error().message);
-        if (response->status == 401 && !renewed && renewAccessToken(config)) continue;
+        if (response->status == 401 && !renewed && renewAccessToken(credentials->access_token, credentials->account_id))
+            continue;
         const auto text = json::stringAt(response->body, {"text"});
         if (!response->succeeded() || !text) {
             return std::unexpected("Could not transcribe the recording: HTTP " + std::to_string(response->status));

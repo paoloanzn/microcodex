@@ -88,8 +88,10 @@ ifeq ($(STATIC),1)
 # libc++ 19 still marks std::jthread and std::stop_token experimental.
 # MICROCODEX_STATIC_RUNTIME enables size work in app/main.cpp that only applies when
 # libc++abi is linked statically. A lower inlining threshold than -Os's 50
-# saves another 11 KiB.
-CXXFLAGS += -fexperimental-library -DMICROCODEX_STATIC_RUNTIME -mllvm -inline-threshold=25
+# saves another 11 KiB. Without unwind tables asked for, only the functions an
+# exception can pass through get one, which saves 6 KiB.
+CXXFLAGS += -fexperimental-library -DMICROCODEX_STATIC_RUNTIME -mllvm -inline-threshold=25 \
+	-fno-asynchronous-unwind-tables -fno-unwind-tables
 endif
 
 # The linked executable keeps its symbol table for debuggers and profilers.
@@ -99,19 +101,22 @@ TARGET := $(BUILD_DIR)/microcodex
 UNSTRIPPED_TARGET := $(BUILD_DIR)/microcodex.unstripped
 STRIP ?= strip
 
-# Code is laid out in link order, and the kernel loads it 64 KiB at a time. The
-# interactive session goes last, next to the Markdown and TLS libraries, so that
-# a one-shot prompt or a sub-agent, which runs none of it, does not load it
-# along with code it needs.
+# Code is laid out in link order, and the kernel loads it 64 KiB at a time. What
+# a plain answer does not run goes last, next to the Markdown and TLS libraries,
+# so that it is not loaded along with code that is needed: signing in, most
+# tools, and the interactive session, which a one-shot prompt or a sub-agent
+# never runs.
+SELDOM_RUN_SOURCES := $(addprefix libmicrocodex/,login/oauth_sign_in.cpp \
+	$(addprefix tools/,ask_user_question.cpp edit.cpp glob.cpp read.cpp sub_agent.cpp write.cpp))
 UI_SOURCES  := app/serve.cpp \
-	$(addprefix libmicrocodex/sessions/,session.cpp builtin-commands.cpp slash-command.cpp) \
-	$(addprefix app/terminal/,composer.cpp shell-highlight.cpp styled-text.cpp termbox.cpp ui.cpp dictation.cpp markdown.cpp)
+	$(addprefix libmicrocodex/sessions/,interactive.cpp builtin_commands.cpp slash_commands.cpp) \
+	$(addprefix app/terminal/,composer.cpp shell_highlight.cpp styled_text.cpp termbox.cpp session_screen.cpp transcript.cpp choice_lists.cpp dictation.cpp markdown.cpp)
 # libmicrocodex/ is everything but the front ends, which are in app/. The
 # library never includes a file of the app.
-CPP_SOURCES := $(filter-out $(UI_SOURCES),$(wildcard app/*.cpp app/*/*.cpp libmicrocodex/*.cpp libmicrocodex/*/*.cpp)) \
-	$(UI_SOURCES)
+CPP_SOURCES := $(filter-out $(SELDOM_RUN_SOURCES) $(UI_SOURCES),$(wildcard app/*.cpp app/*/*.cpp libmicrocodex/*.cpp libmicrocodex/*/*.cpp)) \
+	$(SELDOM_RUN_SOURCES) $(UI_SOURCES)
 # The app uses the C++ headers, so the C API is only part of `make lib`.
-C_API_SOURCE := libmicrocodex/c-api.cpp
+C_API_SOURCE := libmicrocodex/c_api.cpp
 APP_SOURCES  := $(filter-out $(C_API_SOURCE),$(CPP_SOURCES))
 HEADERS     := $(wildcard app/*.h app/*/*.h libmicrocodex/*.h libmicrocodex/*/*.h)
 BEARSSL_SOURCES := $(wildcard vendor/bearssl/src/*.c vendor/bearssl/src/*/*.c)
@@ -127,16 +132,16 @@ $(patsubst %.c,$(BUILD_DIR)/%.c.o,$(BEARSSL_SOURCES)) $(patsubst %.c,build/lib/%
 # Zig 0.14.1 does not forward -mllvm from the C++ driver to the LTO
 # linker. Ask the driver for the native target's startup object, flags
 # and runtime libraries. Drop only the probe input and output arguments.
-# --icf=safe keeps one copy of functions that compile to the same code. Its
-# warning that it leaves the startup object alone is expected.
-HOOK_OBJECT := $(BUILD_DIR)/libmicrocodex/hooks/command-hooks.cpp.o
+# --icf=safe keeps one copy of functions that compile to the same code, the
+# first in link order. Its warning that it leaves the startup object alone is expected.
+HOOK_OBJECT := $(BUILD_DIR)/libmicrocodex/hooks/execution.cpp.o
 ifeq ($(STATIC),1)
 $(HOOK_OBJECT): CXXFLAGS += -Oz
 ZIG_LINK_DRIVER := $(CXX) $(LDFLAGS)
 zig_link_args = $(shell printf 'int main(){}\n' | $(ZIG_LINK_DRIVER) -v -x c++ - -o /dev/stdout 2>&1 >/dev/null | \
 	sed -n 's|^ld.lld \(.*\) -o /dev/stdout \(.*\) [^ ]*-stdin.o \(.*\)$$|\1 \2 \3|p')
 $(UNSTRIPPED_TARGET): private CXX := $(ZIG) ld.lld
-$(UNSTRIPPED_TARGET): private LDFLAGS := --icf=safe -mllvm -inline-threshold=25 -mllvm -enable-merge-functions
+$(UNSTRIPPED_TARGET): private LDFLAGS := --icf=safe -mllvm -inline-threshold=25
 $(UNSTRIPPED_TARGET): private LDLIBS = $(or $(zig_link_args),$(error Unable to determine Zig linker arguments))
 endif
 OBJECTS     := $(filter-out $(HOOK_OBJECT),$(CPP_OBJECTS)) $(C_OBJECTS) $(HOOK_OBJECT)
@@ -221,9 +226,9 @@ $(TARGET): $(UNSTRIPPED_TARGET)
 
 # Use termbox's own Unicode data for both builds. Only the initializer
 # rows are needed; app/terminal/termbox.cpp validates and packs them at compile time.
-$(BUILD_DIR)/app/terminal/termbox.cpp.o build/lint/app/terminal/termbox.cpp.tidy: build/termbox-widths.h
+$(BUILD_DIR)/app/terminal/termbox.cpp.o build/lint/app/terminal/termbox.cpp.tidy: build/termbox_widths.h
 
-build/termbox-widths.h: vendor/termbox2/termbox2.h
+build/termbox_widths.h: vendor/termbox2/termbox2.h
 	@mkdir -p $(@D)
 	@{ while read -r line && [ "$$line" != '} wcwidth_table[] = {' ]; do :; done; \
 	   while read -r line && [ "$$line" != '};' ]; do printf '%s\n' "$$line"; done; \
