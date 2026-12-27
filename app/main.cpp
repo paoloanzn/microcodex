@@ -23,6 +23,13 @@
 #include <cstdint>
 #endif
 #ifdef MICROCODEX_STATIC_RUNTIME
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <charconv>
+#include <cstdarg>
+#include <cstdio>
+#include <cwctype>
 #include <exception>
 #include <new>
 #endif
@@ -569,6 +576,75 @@ extern "C" {
 void (*__cxa_terminate_handler)() = terminateWithoutDemangling;
 void (*__cxa_unexpected_handler)() = terminateWithoutDemangling;
 void (*__cxa_new_handler)() = nullptr;
+
+// Size, static build only: musl's printf functions all end in vfprintf(), which
+// takes 9 KiB, mostly for floating point. microcodex does not use them, but
+// termbox2, for the path of a terminfo file, and the C++ runtime's error
+// messages do. This one knows the conversions in those: %s, %c, %d, %u, %x and %%,
+// without flags, width or precision, and the lengths l and z. It writes any other as it is.
+int vfprintf(FILE* file, const char* format, va_list arguments) {
+    std::size_t written = 0;
+    const auto write = [&](const std::string_view text) { written += std::fwrite(text.data(), 1, text.size(), file); };
+    std::string_view rest(format);
+    while (!rest.empty()) {
+        const std::size_t text_end = std::min(rest.find('%'), rest.size());
+        write(rest.substr(0, text_end));
+        rest.remove_prefix(text_end);
+        const std::size_t type_at = rest.find_first_not_of("lz", 1);
+        if (type_at == std::string_view::npos) break;
+        const bool wide = type_at > 1;
+        const char type = rest[type_at];
+        std::array<char, 24> buffer{};
+        const auto writeNumber = [&](const auto number, const int base) {
+            write({buffer.data(), std::to_chars(buffer.begin(), buffer.end(), number, base).ptr});
+        };
+        if (type == 's') {
+            write(va_arg(arguments, const char*));
+        } else if (type == 'c') {
+            buffer[0] = static_cast<char>(va_arg(arguments, int));
+            write({buffer.data(), 1});
+        } else if (type == 'd') {
+            writeNumber(wide ? va_arg(arguments, long) : va_arg(arguments, int), 10);
+        } else if (type == 'u' || type == 'x') {
+            writeNumber(wide ? va_arg(arguments, unsigned long) : va_arg(arguments, unsigned), type == 'x' ? 16 : 10);
+        } else {
+            write(type == '%' ? "%" : rest.substr(0, type_at + 1));
+        }
+        rest.remove_prefix(type_at + 1);
+    }
+    return static_cast<int>(written);
+}
+
+// Size, static build only: musl's tables of all Unicode letters take 12 KiB, for
+// classes such as [:alpha:] in glob patterns and hook matchers. microcodex keeps
+// the C locale, where only ASCII characters are in a class.
+struct CharacterClass {
+    const char* name;
+    int (*contains)(int);
+};
+constexpr std::array character_classes = std::to_array<CharacterClass>({{"alnum", isalnum},
+                                                                        {"alpha", isalpha},
+                                                                        {"blank", isblank},
+                                                                        {"cntrl", iscntrl},
+                                                                        {"digit", isdigit},
+                                                                        {"graph", isgraph},
+                                                                        {"lower", islower},
+                                                                        {"print", isprint},
+                                                                        {"punct", ispunct},
+                                                                        {"space", isspace},
+                                                                        {"upper", isupper},
+                                                                        {"xdigit", isxdigit}});
+// The number of a class, from 1, or 0 for an unknown name.
+wctype_t wctype(const char* name) {
+    for (std::size_t i = 0; i < character_classes.size(); ++i) {
+        if (std::string_view(name) == character_classes[i].name) return i + 1;
+    }
+    return 0;
+}
+int iswctype(const wint_t character, const wctype_t type) {
+    if (character > 0x7f || type == 0 || type > character_classes.size()) return 0;
+    return character_classes[type - 1].contains(static_cast<int>(character));
+}
 }
 
 namespace std {
