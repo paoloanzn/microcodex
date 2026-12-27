@@ -4,6 +4,7 @@
 #pragma once
 
 #include <sys/types.h>
+#include <unistd.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -16,10 +17,14 @@
 #include <variant>
 #include <vector>
 
-#include "libmicrocodex/tools/bash.h"
+#include "libmicrocodex/command_execution/user_shell.h"
 #include "libmicrocodex/turns/codex_api.h"
 
 namespace microcodex {
+
+constexpr bool isCommandNameCharacter(const char character) {
+    return (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') || character == '-';
+}
 
 // Slash commands never change the UI or the agent themselves. A command
 // returns effects, plain descriptions of what should happen, and Session is

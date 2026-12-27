@@ -4,6 +4,7 @@
 #pragma once
 
 #include <sys/types.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <cstddef>
@@ -20,27 +21,19 @@
 #include <thread>
 #include <vector>
 
-#include "libmicrocodex/conversations/history_items.h"
+#include "libmicrocodex/command_execution/user_shell.h"
 #include "libmicrocodex/conversations/jsonl_log.h"
 #include "libmicrocodex/hooks/execution.h"
+#include "libmicrocodex/login/saved_credentials.h"
 #include "libmicrocodex/model_requests/model_catalog.h"
-#include "libmicrocodex/tools/bash.h"
+#include "libmicrocodex/model_requests/response_stream.h"
 #include "libmicrocodex/tools/declaration.h"
+#include "libmicrocodex/tools/registration.h"
+#include "libmicrocodex/tools/sub_agent.h"
 #include "libmicrocodex/turns/context_compaction.h"
 #include "libmicrocodex/turns/progress_events.h"
 
 namespace microcodex {
-
-struct ToolConnection;
-
-// The user-facing reasoning effort values, in the order they are listed.
-std::span<const std::string_view> reasoningEffortValues() noexcept;
-// The same values, separated by ", ".
-std::string reasoningEffortList();
-
-// Checks a user-facing effort value. `source` names where the value came from
-// ("--effort", "MICROCODEX_EFFORT" or "/effort") in the error message.
-std::expected<void, std::string> validateReasoningEffort(std::string_view effort, std::string_view source);
 
 struct CodexApiConfig {
     std::string access_token;
@@ -103,6 +96,9 @@ struct CodexApiConfig {
     std::shared_ptr<ToolConnection> tool_connection;
 };
 
+// Uses a login for the model's requests.
+void applyOAuthCredentials(CodexApiConfig& config, const OAuthCredentials& credentials);
+
 // Reads the /models catalog into `config`, and renews the login first when the
 // server refuses the access token. An error also says when the catalog lacks
 // config.model. The built-in limits stay until selectModel().
@@ -135,17 +131,6 @@ struct CodexApiStatus {
     std::size_t maximum_context_window_tokens = 0;
 };
 
-struct CodexApiResponse {
-    std::string text;
-    // All tool calls executed across the sampling rounds of this turn.
-    std::vector<CodexToolCall> tool_calls;
-    std::size_t input_tokens = 0;
-    // The input that was not in the server's prompt cache, and the output.
-    std::size_t new_tokens = 0;
-    // The server ended the response but not the turn: it wants another request.
-    bool unfinished = false;
-};
-
 // What the running turn, or the last one, started from and has used.
 struct TurnRecord {
     std::string snapshot;  // empty when the turn has no workspace snapshot
@@ -155,7 +140,7 @@ struct TurnRecord {
 // A synchronous, stateful Codex conversation. sendUserMessage() owns the
 // complete model/tool loop and returns only when the turn completes, fails,
 // or is interrupted. A future UI should call it on one worker thread.
-class CodexApi {
+class CodexApi final : public SubAgentParent {
 public:
     explicit CodexApi(CodexApiConfig config);
 
@@ -260,18 +245,12 @@ public:
     // The model, reasoning effort and CodexApiConfig::context_window_tokens of
     // the next request. Unlike status(), these can be read during a turn, for
     // example by a tool.
-    [[nodiscard]] std::string model() const;
-    [[nodiscard]] std::string reasoningEffort() const;
-    [[nodiscard]] std::size_t requestedContextWindow() const;
+    [[nodiscard]] std::string model() const override;
+    [[nodiscard]] std::string reasoningEffort() const override;
+    [[nodiscard]] std::size_t requestedContextWindow() const override;
 
 private:
     static constexpr std::string_view interrupted_message = "Codex turn was interrupted";
-
-    struct ModelResponse {
-        CodexApiResponse response;
-        std::vector<std::string> output_items;
-        std::string turn_state;
-    };
 
     std::expected<std::stop_token, std::string> beginOperation();
     void installResumed(ResumedConversation resumed, ConversationFile file);

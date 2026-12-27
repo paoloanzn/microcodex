@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <cstring>
 #include <expected>
 #include <optional>
 #include <stop_token>
@@ -16,13 +17,13 @@
 #include <utility>
 #include <vector>
 
-#include "libmicrocodex/join_and_trim.h"
+#include "libmicrocodex/command_execution/child_process.h"
+#include "libmicrocodex/error_return.h"
 #include "libmicrocodex/json.h"
+#include "libmicrocodex/model_requests/model_catalog.h"
 #include "libmicrocodex/size_optimization.h"
 #include "libmicrocodex/tools/argument_schema.h"
-#include "libmicrocodex/tools/bash.h"
 #include "libmicrocodex/tools/registration.h"
-#include "libmicrocodex/turns/codex_api.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -52,7 +53,7 @@ std::expected<std::vector<std::string>, std::string> agentCommand(AgentRequest r
     if (!effort.empty()) TRY_VOID(validateReasoningEffort(effort, "effort"));
     // A new sub-agent starts on the parent's model; a follow-up keeps its
     // own unless the call names one.
-    if (const CodexApi* parent = connection.agent; parent != nullptr) {
+    if (const SubAgentParent* parent = connection.agent; parent != nullptr) {
         if (model.empty() && agent_id.empty()) model = parent->model();
         if (effort.empty()) effort = parent->reasoningEffort();
     }
@@ -102,7 +103,7 @@ std::expected<std::string, std::string> runAgent(std::string task, std::string a
                                .effort = std::move(effort)},
                               connection));
     // /context may have changed the context window since the start.
-    const CodexApi* parent = connection.agent;
+    const SubAgentParent* parent = connection.agent;
     std::array variables{
         std::string(sub_agent_variable) + "=1",
         "MICROCODEX_CONTEXT_WINDOW_TOKENS=" + std::to_string(parent == nullptr ? 0 : parent->requestedContextWindow()),

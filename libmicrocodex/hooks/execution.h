@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include <cstdint>
 #include <expected>
 #include <memory>
 #include <stop_token>
@@ -11,8 +10,7 @@
 #include <string_view>
 #include <vector>
 
-#include "libmicrocodex/conversations/history_items.h"
-#include "libmicrocodex/turns/progress_events.h"
+#include "libmicrocodex/hooks/discovery.h"
 
 namespace microcodex {
 
@@ -21,21 +19,10 @@ struct HookTurn {
     std::string_view turn;
     std::string_view model;
     std::string_view transcript;
-    CodexEventEmitter* events;
+    // Shows the user what a hook said during a turn, unless it is null.
+    void (*show_message)(const void* listener, std::string_view turn, std::string_view text);
+    const void* listener;
     const std::stop_token& token;
-    static void addItem(std::vector<std::string>& items, std::string&& item);
-    static void cancel(std::stop_source& source);
-};
-
-enum class HookKind : std::uint8_t { SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop };
-
-struct HookEvent {
-    HookKind name;
-    // The session source, submitted prompt or final assistant message.
-    std::string_view text;
-    const CodexToolCall* tool = nullptr;
-    std::string_view output;
-    bool stop_active = false;
 };
 
 // Only the turn coordinator dispatches hooks. Tool workers may outlive

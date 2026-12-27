@@ -18,14 +18,16 @@
 #include <variant>
 #include <vector>
 
+#include "libmicrocodex/command_execution/child_process.h"
 #include "libmicrocodex/conversations/history_items.h"
 #include "libmicrocodex/conversations/jsonl_log.h"
 #include "libmicrocodex/conversations/workspace_snapshot.h"
+#include "libmicrocodex/error_return.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/sessions/slash_commands.h"
 #include "libmicrocodex/size_optimization.h"
+#include "libmicrocodex/text_encoding.h"
 #include "libmicrocodex/tools/ask_user_question.h"
-#include "libmicrocodex/tools/bash.h"
 #include "libmicrocodex/tools/declaration.h"
 #include "libmicrocodex/turns/codex_api.h"
 #include "libmicrocodex/turns/progress_events.h"

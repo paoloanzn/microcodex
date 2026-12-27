@@ -17,34 +17,30 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <ctime>
-#include <deque>
+#include <cstring>
 #include <expected>
-#include <initializer_list>
 #include <limits>
-#include <memory>
 #include <mutex>
 #include <optional>
-#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "app/terminal/choice_lists.h"
 #include "app/terminal/composer.h"
 #include "app/terminal/dictation.h"
-#include "app/terminal/markdown.h"
-#include "app/terminal/shell_highlight.h"
 #include "app/terminal/styled_text.h"
 #include "app/terminal/termbox.h"
+#include "app/terminal/transcript.h"
+#include "libmicrocodex/error_return.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/sessions/interactive.h"
 #include "libmicrocodex/sessions/slash_commands.h"
 #include "libmicrocodex/size_optimization.h"
+#include "libmicrocodex/text_encoding.h"
 #include "libmicrocodex/tools/ask_user_question.h"
-#include "libmicrocodex/tools/declaration.h"
-#include "libmicrocodex/tools/edit.h"
 #include "libmicrocodex/turns/codex_api.h"
 #include "libmicrocodex/turns/progress_events.h"
 
@@ -54,167 +50,25 @@ namespace microcodex {
 
 namespace {
 
-using ui::appendLines;
 using ui::appendSpan;
 using ui::decodeCodepoint;
-using ui::highlightShell;
+using ui::error_foreground;
 using ui::lineWithPrefix;
-using ui::renderMarkdown;
+using ui::muted_foreground;
+using ui::pending_foreground;
 using ui::StyledLine;
 using ui::StyledSpan;
+using ui::success_foreground;
+using ui::surface_background;
 using ui::textWidth;
-using ui::wrapStyledSpans;
 using ui::wrapStyledText;
 
 using Work = Session::Work;
 
-constexpr std::size_t maximum_transcript_bytes = std::size_t{512} * 1024;
 constexpr std::size_t maximum_tool_preview_bytes = std::size_t{16} * 1024;
-constexpr std::size_t maximum_collapsed_tool_output_rows = 5;
 constexpr int animation_frame_milliseconds = 32;
 constexpr int idle_poll_milliseconds = 250;
 constexpr int maximum_prompt_rows = 6;
-constexpr std::size_t maximum_overlay_rows = 10;
-
-// Codex uses a low-contrast surface for user messages and the composer.
-// Indexed colors preserve that look without increasing termbox's per-cell
-// attribute size from 16 to 32 bits just for true color.
-constexpr uintattr_t surface_background = 236;
-constexpr uintattr_t muted_foreground = 245;
-constexpr uintattr_t question_foreground = 117;
-constexpr uintattr_t faint_foreground = 240;
-constexpr uintattr_t success_foreground = 10;
-constexpr uintattr_t error_foreground = 9;
-constexpr uintattr_t pending_foreground = 11;
-constexpr uintattr_t added_background = 22;
-constexpr uintattr_t removed_background = 52;
-
-enum class EntryKind : std::uint8_t {
-    User,
-    Assistant,
-    Tool,
-    Error,
-    Notice,
-};
-
-struct MarkdownRenderCache {
-    // Assistant text is append-only, so its byte length is a sufficient
-    // revision key. Width changes naturally invalidate resize layout.
-    std::vector<StyledLine> lines;
-    std::size_t source_size = 0;
-    int width = -1;
-};
-
-struct UiEntry {
-    EntryKind kind;
-    std::string turn_id;
-    std::string call_id;
-    // The tool's name; `text` holds its arguments.
-    std::string title;
-    std::string text;
-    std::string output;
-    MarkdownRenderCache markdown_cache;
-    bool finished = true;
-    bool succeeded = true;
-    std::shared_ptr<const EditResult> edit;
-};
-
-std::size_t editBytes(const std::shared_ptr<const EditResult>& edit) {
-    if (!edit) return 0;
-    std::size_t bytes = edit->path.size();
-    for (const EditHunk& hunk : edit->hunks) {
-        if (hunk.context_before) bytes += hunk.context_before->size();
-        if (hunk.context_after) bytes += hunk.context_after->size();
-        for (const std::string& line : hunk.removed_lines) bytes += line.size();
-        for (const std::string& line : hunk.added_lines) bytes += line.size();
-    }
-    return bytes;
-}
-
-std::size_t entryBytes(const UiEntry& entry) {
-    return entry.turn_id.size() + entry.call_id.size() + entry.title.size() + entry.text.size() + entry.output.size() +
-           editBytes(entry.edit);
-}
-
-// The entries on screen and above it, oldest first. Every change to an
-// entry's text goes through here, so the byte count that bounds the
-// transcript stays right.
-class Transcript {
-public:
-    [[nodiscard]] const std::deque<UiEntry>& entries() const { return entries_; }
-    // For the render caches, which are not counted.
-    [[nodiscard]] std::deque<UiEntry>& entries() { return entries_; }
-
-    void add(UiEntry entry) {
-        bytes_ += entryBytes(entry);
-        entries_.push_back(std::move(entry));
-    }
-
-    // Adds streamed text to the turn's unfinished answer, or starts one.
-    void appendAnswer(const std::string& turn_id, const std::string_view text) {
-        if (entries_.empty() || entries_.back().kind != EntryKind::Assistant || entries_.back().turn_id != turn_id ||
-            entries_.back().finished) {
-            add({.kind = EntryKind::Assistant, .turn_id = turn_id, .finished = false});
-        }
-        entries_.back().text += text;
-        bytes_ += text.size();
-    }
-
-    UiEntry* findTool(const std::string_view call_id) {
-        for (UiEntry& entry : std::ranges::reverse_view(entries_)) {
-            if (entry.kind == EntryKind::Tool && entry.call_id == call_id) return &entry;
-        }
-        return nullptr;
-    }
-
-    void finishTool(UiEntry& entry, std::string output, std::shared_ptr<const EditResult> edit, const bool succeeded) {
-        bytes_ -= entry.output.size() + editBytes(entry.edit);
-        entry.output = std::move(output);
-        entry.edit = std::move(edit);
-        bytes_ += entry.output.size() + editBytes(entry.edit);
-        entry.finished = true;
-        entry.succeeded = succeeded;
-    }
-
-    void finishAnswers(const std::string_view turn_id) {
-        for (UiEntry& entry : entries_) {
-            if (entry.kind == EntryKind::Assistant && entry.turn_id == turn_id) entry.finished = true;
-        }
-    }
-
-    // Drops the oldest entries above the limit. Returns whether it did, which
-    // renumbers every line after them.
-    bool trim() {
-        const std::size_t count = entries_.size();
-        while (bytes_ > maximum_transcript_bytes && entries_.size() > 1) {
-            bytes_ -= entryBytes(entries_.front());
-            entries_.pop_front();
-        }
-        return entries_.size() != count;
-    }
-
-    void clear() {
-        entries_.clear();
-        bytes_ = 0;
-    }
-
-private:
-    std::deque<UiEntry> entries_;
-    std::size_t bytes_ = 0;
-};
-
-// The ask_user_question panel. It walks through the questions one at a time;
-// row options.size() is the "Other" row, which takes typed text.
-struct OpenQuestions {
-    std::vector<UserQuestion> questions;
-    std::vector<std::string> answers;
-    std::vector<bool> checked;
-    std::string other;
-    std::size_t selected = 0;
-
-    [[nodiscard]] const UserQuestion& current() const { return questions[answers.size()]; }
-    [[nodiscard]] bool onOther() const { return selected == current().options.size(); }
-};
 
 // A place in the transcript: a wrapped line, counted from the first, and a
 // display column. Line numbers stay valid while new text streams in below.
@@ -327,264 +181,6 @@ struct TerminalGuard {
     }
 };
 
-std::vector<StyledLine> collapseToolOutput(std::vector<StyledLine> output_lines) {
-    if (output_lines.size() <= maximum_collapsed_tool_output_rows) {
-        return output_lines;
-    }
-
-    const std::size_t visible_rows = maximum_collapsed_tool_output_rows - 1;
-    const std::size_t head_rows = visible_rows / 2;
-    const std::size_t tail_rows = visible_rows - head_rows;
-    const std::size_t omitted_rows = output_lines.size() - head_rows - tail_rows;
-
-    std::vector<StyledLine> collapsed;
-    collapsed.reserve(maximum_collapsed_tool_output_rows);
-    for (std::size_t index = 0; index < head_rows; ++index) {
-        collapsed.push_back(std::move(output_lines[index]));
-    }
-
-    StyledLine omission = lineWithPrefix({{.text = "    ", .foreground = faint_foreground}});
-    appendSpan(omission, concat({"… +", std::to_string(omitted_rows), " lines (ctrl + t to view full output)"}),
-               muted_foreground | TB_DIM);
-    collapsed.push_back(std::move(omission));
-
-    for (std::size_t index = output_lines.size() - tail_rows; index < output_lines.size(); ++index) {
-        collapsed.push_back(std::move(output_lines[index]));
-    }
-    return collapsed;
-}
-
-std::string toolInvocation(const UiEntry& entry) {
-    if (entry.text.empty()) {
-        return entry.title;
-    }
-    if (entry.title == "ask_user_question") {
-        if (auto questions = readUserQuestions(ToolArguments{entry.text})) {
-            std::string asked = "Asked: ";
-            for (const UserQuestion& question : *questions) {
-                if (&question != &questions->front()) asked += " · ";
-                asked += question.question;
-            }
-            return asked;
-        }
-    }
-    return entry.title + '(' + entry.text + ')';
-}
-
-std::optional<std::string> bashCommand(const UiEntry& entry) {
-    if (entry.title != "bash") {
-        return std::nullopt;
-    }
-    auto command = ToolArguments(entry.text).string("command");
-    if (!command) {
-        return std::nullopt;
-    }
-    return std::move(*command);
-}
-
-struct DiffColors {
-    uintattr_t foreground = TB_DEFAULT;
-    uintattr_t background = TB_DEFAULT;
-};
-
-DiffColors diffColors(const char marker) {
-    if (marker == '+') return {.foreground = success_foreground, .background = added_background};
-    if (marker == '-') return {.foreground = error_foreground, .background = removed_background};
-    return {};
-}
-
-// The highest line number an edit shows.
-std::size_t lastLineNumber(const EditResult& edit) {
-    std::size_t last = 1;
-    for (const EditHunk& hunk : edit.hunks) {
-        const std::size_t after = hunk.new_start + hunk.added_lines.size();
-        if (!hunk.removed_lines.empty()) last = std::max(last, hunk.old_start + hunk.removed_lines.size() - 1);
-        if (!hunk.added_lines.empty()) last = std::max(last, after - 1);
-        if (hunk.context_after) last = std::max(last, after);
-    }
-    return last;
-}
-
-void appendEditLines(std::vector<StyledLine>& lines, const EditResult& edit, const int width) {
-    std::size_t added = 0;
-    std::size_t removed = 0;
-    for (const EditHunk& hunk : edit.hunks) {
-        added += hunk.added_lines.size();
-        removed += hunk.removed_lines.size();
-    }
-    const StyledLine header = lineWithPrefix({
-        {.text = "• ", .foreground = muted_foreground | TB_DIM},
-        {.text = "Edited ", .foreground = TB_DEFAULT | TB_BOLD},
-        {.text = edit.path + " ("},
-        {.text = "+" + std::to_string(added), .foreground = success_foreground},
-        {.text = " "},
-        {.text = "-" + std::to_string(removed), .foreground = error_foreground},
-        {.text = ")"},
-    });
-    appendLines(lines, wrapStyledSpans(header.spans, width, StyledLine{}, lineWithPrefix({{.text = "  "}})));
-
-    const std::size_t number_width = std::to_string(lastLineNumber(edit)).size();
-    // Adds one line of the diff: ' ' for context, '-' for removed, '+' for added.
-    const auto add = [&](const char marker, const std::string_view text, const std::size_t line_number) {
-        const auto [foreground, background] = diffColors(marker);
-        const bool changed = marker != ' ';
-        std::string number = std::to_string(line_number);
-        number.insert(0, number_width - number.size(), ' ');
-        const StyledLine first = lineWithPrefix({{.text = "    "},
-                                                 {.text = number + " ", .foreground = muted_foreground | TB_DIM},
-                                                 {.text = std::string(1, marker), .foreground = foreground}},
-                                                background, changed);
-        const StyledLine continuation =
-            lineWithPrefix({{.text = std::string(4 + number_width + 2, ' ')}}, background, changed);
-        appendLines(lines, wrapStyledText(text, width, first, continuation, foreground));
-    };
-    for (const EditHunk& hunk : edit.hunks) {
-        if (&hunk != &edit.hunks.front()) {
-            lines.push_back(lineWithPrefix({{.text = std::string(5 + number_width, ' ')},
-                                            {.text = "⋮", .foreground = muted_foreground | TB_DIM}}));
-        }
-        std::size_t old_line = hunk.old_start;
-        std::size_t new_line = hunk.new_start;
-        if (hunk.context_before) add(' ', *hunk.context_before, new_line - 1);
-        for (const std::string& text : hunk.removed_lines) add('-', text, old_line++);
-        for (const std::string& text : hunk.added_lines) add('+', text, new_line++);
-        if (hunk.context_after) add(' ', *hunk.context_after, new_line);
-    }
-}
-
-uintattr_t toolBulletColor(const UiEntry& entry) {
-    if (!entry.finished) return muted_foreground;
-    return entry.succeeded ? success_foreground : error_foreground;
-}
-
-std::string_view toolVerb(const UiEntry& entry, const bool is_command) {
-    if (!entry.finished) return "Running ";
-    return is_command ? "Ran " : "Called ";
-}
-
-void appendToolLines(std::vector<StyledLine>& lines, const UiEntry& entry, const int width,
-                     const bool show_full_output) {
-    if (entry.finished && entry.succeeded && entry.edit) {
-        appendEditLines(lines, *entry.edit, width);
-        return;
-    }
-    const uintattr_t bullet_color = toolBulletColor(entry);
-    const std::optional<std::string> command = bashCommand(entry);
-    const std::string_view verb = toolVerb(entry, command.has_value());
-    const StyledLine header = lineWithPrefix({
-        {.text = "• ", .foreground = static_cast<uintattr_t>(bullet_color | TB_BOLD)},
-        {.text = std::string(verb), .foreground = TB_DEFAULT | TB_BOLD},
-    });
-    const StyledLine continuation = lineWithPrefix({{.text = "  │ ", .foreground = faint_foreground}});
-    if (command) {
-        const std::vector<StyledSpan> highlighted = highlightShell(*command);
-        appendLines(lines, wrapStyledSpans(highlighted, width, header, continuation));
-    } else {
-        appendLines(lines, wrapStyledText(toolInvocation(entry), width, header, continuation));
-    }
-
-    if (!entry.finished) {
-        return;
-    }
-    const std::string_view output =
-        entry.output.empty() ? std::string_view("(no output)") : std::string_view(entry.output);
-    const StyledLine output_first = lineWithPrefix({{.text = "  └ ", .foreground = faint_foreground}});
-    const StyledLine output_continuation = lineWithPrefix({{.text = "    ", .foreground = faint_foreground}});
-    std::vector<StyledLine> output_lines =
-        wrapStyledText(output, width, output_first, output_continuation, muted_foreground);
-    if (!show_full_output) {
-        output_lines = collapseToolOutput(std::move(output_lines));
-    }
-    appendLines(lines, std::move(output_lines));
-}
-
-void appendAssistantLines(std::vector<StyledLine>& lines, UiEntry& entry, const int width) {
-    const int content_width = std::max(1, width - 2);
-    MarkdownRenderCache& cache = entry.markdown_cache;
-    if (cache.width != content_width || cache.source_size != entry.text.size()) {
-        cache.lines = renderMarkdown(entry.text, content_width);
-        cache.source_size = entry.text.size();
-        cache.width = content_width;
-    }
-
-    bool first_content_line = true;
-    for (const StyledLine& source : cache.lines) {
-        if (source.spans.empty()) {
-            lines.push_back(source);
-            continue;
-        }
-
-        StyledLine line{.background = source.background, .fill_background = source.fill_background};
-        appendSpan(line, first_content_line ? "• " : "  ", first_content_line ? muted_foreground | TB_DIM : TB_DEFAULT);
-        first_content_line = false;
-        for (const StyledSpan& span : source.spans) {
-            appendSpan(line, span.text, span.foreground);
-        }
-        lines.push_back(std::move(line));
-    }
-}
-
-// How a message that is plain text looks.
-struct MessageStyle {
-    std::string_view marker;
-    uintattr_t marker_foreground;
-    uintattr_t text_foreground = TB_DEFAULT;
-    // A message with its own background also gets a blank row above and below.
-    uintattr_t background = TB_DEFAULT;
-};
-
-void appendMessageLines(std::vector<StyledLine>& lines, const std::string_view text, const MessageStyle& style,
-                        const int width) {
-    const bool shaded = style.background != TB_DEFAULT;
-    const StyledLine blank{.background = style.background, .fill_background = shaded};
-    const StyledLine first = lineWithPrefix(
-        {{.text = std::string(style.marker), .foreground = style.marker_foreground}}, style.background, shaded);
-    const StyledLine continuation = lineWithPrefix({{.text = "  "}}, style.background, shaded);
-    if (shaded) lines.push_back(blank);
-    appendLines(lines, wrapStyledText(text, width, first, continuation, style.text_foreground));
-    if (shaded) lines.push_back(blank);
-}
-
-std::vector<StyledLine> transcriptLines(Transcript& transcript, const int width, const bool show_full_output) {
-    std::vector<StyledLine> lines;
-    bool after_tool = false;
-    for (UiEntry& entry : transcript.entries()) {
-        const bool is_tool = entry.kind == EntryKind::Tool;
-        // Tool output can be visually dense. Codex leaves a little
-        // more air between consecutive calls than between other cells.
-        if (after_tool && is_tool) lines.push_back({});
-        after_tool = is_tool;
-        switch (entry.kind) {
-            case EntryKind::User:
-                appendMessageLines(lines, entry.text,
-                                   {.marker = "› ",
-                                    .marker_foreground = TB_DEFAULT | TB_BOLD | TB_DIM,
-                                    .background = surface_background},
-                                   width);
-                break;
-            case EntryKind::Assistant: appendAssistantLines(lines, entry, width); break;
-            case EntryKind::Tool: appendToolLines(lines, entry, width, show_full_output); break;
-            case EntryKind::Error:
-                appendMessageLines(lines, entry.text,
-                                   {.marker = "✗ ",
-                                    .marker_foreground = error_foreground | TB_BOLD,
-                                    .text_foreground = error_foreground},
-                                   width);
-                break;
-            case EntryKind::Notice:
-                appendMessageLines(lines, entry.text,
-                                   {.marker = "• ",
-                                    .marker_foreground = muted_foreground | TB_DIM,
-                                    .text_foreground = muted_foreground},
-                                   width);
-                break;
-        }
-        lines.push_back({});
-    }
-    if (!lines.empty()) lines.pop_back();
-    return lines;
-}
-
 void drawLine(const int row, const StyledLine& line, const int width) {
     if (row < 0 || row >= tb_height()) {
         return;
@@ -608,119 +204,6 @@ std::size_t rowCount(const int rows) { return static_cast<std::size_t>(rows); }
 
 void drawLines(int row, const std::span<const StyledLine> lines, const int width) {
     for (const StyledLine& line : lines) drawLine(row++, line, width);
-}
-
-// Wraps `text` after `prefix`, lining continuation rows up under the text.
-// When that leaves too few columns, continuation rows start near the left
-// edge instead.
-void appendWrappedAfter(std::vector<StyledLine>& lines, const StyledLine& prefix,
-                        const std::span<const StyledSpan> text, const int width) {
-    constexpr int minimum_text_columns = 20;
-    constexpr int narrow_indent = 4;
-    int indent = 0;
-    for (const StyledSpan& span : prefix.spans) {
-        indent += textWidth(span.text);
-    }
-    if (width - indent < minimum_text_columns) indent = std::min(indent, narrow_indent);
-    appendLines(lines, wrapStyledSpans(text, width, prefix,
-                                       lineWithPrefix({{.text = std::string(static_cast<std::size_t>(indent), ' ')}})));
-}
-
-uintattr_t choiceForeground(const bool selected) { return selected ? TB_DEFAULT | TB_BOLD : TB_DEFAULT; }
-
-// The start of a row the user can choose.
-StyledLine choicePrefix(const std::string_view label, const bool selected) {
-    StyledLine prefix;
-    appendSpan(prefix, selected ? "› " : "  ", selected ? TB_DEFAULT | TB_BOLD : muted_foreground);
-    appendSpan(prefix, label, choiceForeground(selected));
-    return prefix;
-}
-
-// One row of a picker, a question or the command menu.
-struct Choice {
-    std::string label;
-    std::string_view description;
-};
-
-// Adds the choices with their descriptions lined up. Of a long list it shows
-// a window that has the selected row in it.
-void appendChoices(std::vector<StyledLine>& lines, const std::span<const Choice> choices, const std::size_t selected,
-                   const int width) {
-    std::size_t label_width = 0;
-    for (const Choice& choice : choices) label_width = std::max(label_width, choice.label.size());
-    const std::size_t rows = std::min(choices.size(), maximum_overlay_rows);
-    const std::size_t start = std::min(selected >= rows ? selected - rows + 1 : 0, choices.size() - rows);
-    for (std::size_t index = start; index < start + rows; ++index) {
-        std::string label = choices[index].label;
-        label.resize(label_width + 3, ' ');
-        const StyledSpan description{.text = std::string(choices[index].description), .foreground = muted_foreground};
-        appendWrappedAfter(lines, choicePrefix(label, index == selected), {&description, 1}, width);
-    }
-}
-
-std::vector<StyledLine> pickerLines(const OpenPicker& picker, const int width) {
-    std::vector<StyledLine> lines;
-    const StyledSpan title{.text = picker.title, .foreground = TB_DEFAULT | TB_BOLD};
-    appendWrappedAfter(lines, lineWithPrefix({{.text = "  "}}), {&title, 1}, width);
-    std::vector<Choice> choices;
-    choices.reserve(picker.options.size());
-    for (const PickerOption& option : picker.options) {
-        choices.push_back({.label = option.label, .description = option.description});
-    }
-    appendChoices(lines, choices, picker.selected, width);
-    return lines;
-}
-
-std::vector<StyledLine> commandLines(const std::span<const SlashCommand* const> commands, const std::size_t selected,
-                                     const int width) {
-    std::vector<Choice> choices;
-    choices.reserve(commands.size());
-    for (const SlashCommand* command : commands) {
-        const std::string_view hint = command->argumentHint();
-        choices.push_back({.label = concat({"/", command->name(), hint.empty() ? "" : " ", hint}),
-                           .description = command->description()});
-    }
-    std::vector<StyledLine> lines;
-    appendChoices(lines, choices, selected, width);
-    return lines;
-}
-
-// The question being answered, its options and the "Other" row.
-std::vector<StyledLine> questionLines(const OpenQuestions& open, const int width) {
-    std::vector<StyledLine> lines;
-    const UserQuestion& question = open.current();
-    StyledLine prefix;
-    if (!question.header.empty()) {
-        appendSpan(prefix, concat({"  [", question.header, "]"}), question_foreground | TB_BOLD);
-    }
-    appendSpan(prefix, "  ");
-    StyledLine text;
-    appendSpan(text, question.question, TB_DEFAULT | TB_BOLD);
-    if (open.questions.size() > 1) {
-        appendSpan(
-            text,
-            concat({"  (", std::to_string(open.answers.size() + 1), "/", std::to_string(open.questions.size()), ")"}),
-            muted_foreground);
-    }
-    appendWrappedAfter(lines, prefix, text.spans, width);
-
-    std::vector<Choice> choices;
-    choices.reserve(question.options.size());
-    for (const QuestionOption& option : question.options) {
-        const std::size_t index = choices.size();
-        const std::string_view box = open.checked[index] ? "[x] " : "[ ] ";
-        choices.push_back(
-            {.label = concat({std::to_string(index + 1), ". ", question.multi_select ? box : "", option.label}),
-             .description = option.description});
-    }
-    appendChoices(lines, choices, open.selected, width);
-
-    const bool empty = open.other.empty();
-    const StyledSpan answer{.text = empty ? "type your own answer" : open.other + (open.onOther() ? "▏" : ""),
-                            .foreground = static_cast<uintattr_t>(empty ? muted_foreground | TB_DIM : TB_DEFAULT)};
-    appendWrappedAfter(lines, choicePrefix(std::to_string(choices.size() + 1) + ". Other: ", open.onOther()),
-                       {&answer, 1}, width);
-    return lines;
 }
 
 // Row budget for everything below the transcript. Active turns use:
@@ -823,20 +306,6 @@ void copyToClipboard(const std::string_view text) {
 bool isScrollKey(const tb_event& event) {
     return event.key == TB_KEY_PGUP || event.key == TB_KEY_PGDN || event.key == TB_KEY_MOUSE_WHEEL_UP ||
            event.key == TB_KEY_MOUSE_WHEEL_DOWN;
-}
-
-// Moves a list's selection on Up and Down, and around at the ends. Returns
-// false for any other key.
-bool moveSelection(std::size_t& selected, const std::size_t count, const tb_event& event) {
-    if (event.key == TB_KEY_ARROW_UP) {
-        selected = (selected == 0 ? count : selected) - 1;
-        return true;
-    }
-    if (event.key == TB_KEY_ARROW_DOWN) {
-        selected = (selected + 1) % count;
-        return true;
-    }
-    return false;
 }
 
 std::expected<void, std::string> checkTerminal(const int result, const std::string_view error) {

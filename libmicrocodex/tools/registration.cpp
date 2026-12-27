@@ -5,7 +5,6 @@
 
 #include <array>
 #include <chrono>
-#include <cstdlib>
 #include <expected>
 #include <memory>
 #include <optional>
@@ -15,13 +14,9 @@
 #include <utility>
 #include <vector>
 
-#include "libmicrocodex/instructions/skill_discovery.h"
-#include "libmicrocodex/instructions/system_prompt.h"
-#include "libmicrocodex/sessions/builtin_registry.h"
 #include "libmicrocodex/size_optimization.h"
 #include "libmicrocodex/tools/argument_schema.h"
 #include "libmicrocodex/tools/declaration.h"
-#include "libmicrocodex/turns/codex_api.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -84,18 +79,6 @@ std::vector<std::shared_ptr<const ToolBase>> makeCodingTools(const std::shared_p
         tools.push_back(std::make_shared<BuiltinTool>(entry, connection));
     }
     return tools;
-}
-
-CodexApiConfig makeCodingAgentConfig(std::string model, const bool interactive, std::string sub_agent_program) {
-    CodexApiConfig config;
-    config.model = std::move(model);
-    config.instructions = std::string(codingAgentSystemPrompt());
-    config.instructions += availableSkillsInstructions();
-    config.user_instructions = loadInstructions();
-    config.tool_connection = std::make_shared<ToolConnection>();
-    config.tool_connection->sub_agent_program = std::move(sub_agent_program);
-    config.tools = makeCodingTools(config.tool_connection, interactive);
-    return config;
 }
 
 }  // namespace microcodex

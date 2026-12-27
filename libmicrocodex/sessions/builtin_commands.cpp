@@ -16,13 +16,15 @@
 #include <utility>
 #include <vector>
 
+#include "libmicrocodex/command_execution/user_shell.h"
+#include "libmicrocodex/error_return.h"
 #include "libmicrocodex/hooks/execution.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
-#include "libmicrocodex/sessions/builtin_registry.h"
+#include "libmicrocodex/model_requests/model_catalog.h"
 #include "libmicrocodex/sessions/slash_commands.h"
 #include "libmicrocodex/size_optimization.h"
-#include "libmicrocodex/tools/bash.h"
+#include "libmicrocodex/tools/registration.h"
 #include "libmicrocodex/turns/codex_api.h"
 
 MICROCODEX_SIZE_BEGIN
@@ -277,7 +279,7 @@ constexpr auto commands = std::to_array<CommandDefinition>({
 });
 static_assert(builtin::distinctNames(commands));
 static_assert(std::ranges::all_of(commands, [](const auto& command) {
-    return std::ranges::all_of(command.name, builtin::isCommandNameCharacter);
+    return std::ranges::all_of(command.name, isCommandNameCharacter);
 }));
 
 class BuiltinCommand final : public SlashCommand {

@@ -1,32 +1,28 @@
 // SPDX-FileCopyrightText: 2026 Paolo Anzani
 // SPDX-License-Identifier: Apache-2.0
 
+#include "libmicrocodex/model_requests/response_stream.h"
+
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <expected>
 #include <initializer_list>
-#include <memory>
 #include <mutex>
 #include <optional>
-#include <stop_token>
 #include <string>
 #include <string_view>
-#include <system_error>
-#include <thread>
 #include <utility>
 #include <vector>
 
 #include "libmicrocodex/conversations/history_items.h"
+#include "libmicrocodex/error_return.h"
 #include "libmicrocodex/http.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
-#include "libmicrocodex/login/oauth_sign_in.h"
+#include "libmicrocodex/login/saved_credentials.h"
 #include "libmicrocodex/size_optimization.h"
-#include "libmicrocodex/turns/codex_api.h"
-#include "libmicrocodex/turns/context_compaction.h"
-#include "libmicrocodex/turns/progress_events.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -45,8 +41,7 @@ struct StreamState {
     std::string line_buffer;
     std::string event_data;
     std::string turn_state;
-    std::string turn_id;
-    CodexEventEmitter* events = nullptr;
+    TextListener listener{};
     // From the Retry-After header, when it is a number of seconds.
     std::size_t retry_after = 0;
     bool rate_limited = false;
@@ -54,15 +49,8 @@ struct StreamState {
     bool completed = false;
 };
 
-void emitTextDelta(StreamState& state, const std::string_view text) {
-    if (state.events == nullptr || text.empty()) {
-        return;
-    }
-    state.events->emit({
-        .type = CodexEventType::TextDelta,
-        .turn_id = state.turn_id,
-        .text = std::string(text),
-    });
+void emitTextDelta(const StreamState& state, const std::string_view text) {
+    if (state.listener.receive != nullptr && !text.empty()) state.listener.receive(state.listener.context, text);
 }
 
 std::expected<void, std::string> handleOutputTextDelta(const std::string_view data, StreamState& state) {
@@ -221,8 +209,19 @@ std::string responseErrorMessage(const std::string_view body, const long status)
     return message;
 }
 
-std::expected<void, HttpError> receiveModelStream(const HttpRequest& request, StreamState& state) {
-    auto response = performHttpRequest(request, receiveResponseBody, receiveResponseHeader, &state);
+std::expected<void, HttpError> receiveModelStream(const ModelRequest& request, StreamState& state) {
+    auto response = performHttpRequest(
+        {
+            .method = HttpMethod::Post,
+            .url = request.endpoint,
+            .headers = request.headers,
+            .body = request.body,
+            .idle_timeout_seconds = request.idle_timeout_seconds,
+            .total_timeout_seconds = 0,
+            .maximum_response_bytes = std::size_t{64} * 1024,
+            .stop_token = request.stop_token,
+        },
+        receiveResponseBody, receiveResponseHeader, &state);
     if (!response) {
         response.error().retryable |= state.rate_limited;
         return std::unexpected(std::move(response.error()));
@@ -245,89 +244,30 @@ std::expected<void, HttpError> receiveModelStream(const HttpRequest& request, St
 
 }  // namespace
 
-std::vector<std::string> CodexApi::requestHeaders() const {
-    const std::string window = concat({session_id_, ":", std::to_string(context_.turn_number - 1)});
-    std::vector<std::string> headers;
-    for (const auto& [name, value] : std::initializer_list<std::pair<std::string_view, std::string_view>>{
-             {"Authorization: Bearer ", config_.access_token},
-             {"Content-Type: ", "application/json"},
-             {"Accept: ", "text/event-stream"},
-             {"originator: ", "codex_cli_rs"},
-             {"x-codex-beta-features: ", "remote_compaction_v2"},
-             {"session-id: ", session_id_},
-             {"thread-id: ", session_id_},
-             {"x-client-request-id: ", session_id_},
-             {"x-codex-window-id: ", window},
-             {"ChatGPT-Account-ID: ", config_.account_id},
-             // Keeps a turn's requests on the server that has its prompt cached.
-             {"x-codex-turn-state: ", context_.turn_state},
-         }) {
-        if (!value.empty()) headers.push_back(concat({name, value}));
-    }
-    return headers;
+std::expected<void, std::string> streamModelResponse(const ModelRequest& request, ModelResponse& received) {
+    StreamState state;
+    auto completed = receiveModelStream(request, state);
+    if (!completed) return std::unexpected(std::move(completed.error().message));
+    received = {.response = std::move(state.response),
+                .output_items = std::move(state.output_items),
+                .turn_state = std::move(state.turn_state)};
+    return {};
 }
 
-void CodexApi::compactInBackground() {
-    const std::size_t cut = context_.items.size();
-    if (background_ || context_.background_tried || !server_compaction_ || cut <= context_.head ||
-        !config_.compaction.backgroundDue(contextTokens())) {
-        return;
-    }
-    auto body = buildRequestBody(context_.items, compaction_trigger_item);
-    if (!body) return;
-    context_.background_tried = true;
-    background_ = std::make_unique<BackgroundCompaction>(cut, config_.endpoint, requestHeaders(), std::move(*body));
-    // A failure is not reported or retried: compactContext() makes its own
-    // request once the context has to be compacted.
-    const auto run = [task = background_.get(), timeout = config_.idle_timeout_seconds](const std::stop_token& stop) {
-        StreamState state;
-        if (receiveModelStream({.method = HttpMethod::Post,
-                                .url = task->endpoint,
-                                .headers = task->headers,
-                                .body = task->body,
-                                .idle_timeout_seconds = timeout,
-                                .total_timeout_seconds = 0,
-                                .maximum_response_bytes = std::size_t{64} * 1024,
-                                .stop_token = stop},
-                               state)) {
-            task->received = {.response = std::move(state.response), .output_items = std::move(state.output_items)};
-        }
-        task->done = true;
-    };
-    try {
-        background_->thread = std::jthread(run);
-    } catch (const std::system_error&) {
-        background_.reset();
-    }
-}
-
-std::expected<void, std::string> CodexApi::performRequest(const std::string& request_body,
-                                                          const std::stop_token stop_token,
-                                                          const std::string_view turn_id, const bool emit_events,
-                                                          ModelResponse& received) {
-    std::vector<std::string> headers = requestHeaders();
-
-    const HttpRequest request{
-        .method = HttpMethod::Post,
-        .url = config_.endpoint,
-        .headers = headers,
-        .body = request_body,
-        .idle_timeout_seconds = config_.idle_timeout_seconds,
-        .total_timeout_seconds = 0,
-        .maximum_response_bytes = std::size_t{64} * 1024,
-        .stop_token = stop_token,
-    };
+std::expected<void, std::string> streamModelResponse(ModelRequest request, std::string& access_token,
+                                                     const std::string_view account_id, const TextListener listener,
+                                                     ModelResponse& received) {
     bool renewed = false;
     for (unsigned attempt = 0;; ++attempt) {
-        if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
-        StreamState state{.turn_id = std::string(turn_id), .events = emit_events ? events_ : nullptr};
+        if (request.stop_token.stop_requested()) return std::unexpected("The request was interrupted");
+        StreamState state{.listener = listener};
         auto completed = receiveModelStream(request, state);
         // An access token expires after some days. Renew it once per request.
         if (state.unauthorized && !renewed) {
             renewed = true;
-            const auto renewal = renewAccessToken(config_);
+            const auto renewal = renewAccessToken(access_token, account_id);
             if (renewal) {
-                headers.front() = "Authorization: Bearer " + config_.access_token;
+                request.headers.front() = "Authorization: Bearer " + access_token;
                 continue;
             }
             completed.error().message += ". Could not renew the login: " + renewal.error();
@@ -339,7 +279,7 @@ std::expected<void, std::string> CodexApi::performRequest(const std::string& req
             std::mutex mutex;
             std::unique_lock lock(mutex);
             std::condition_variable_any wake;
-            wake.wait_for(lock, stop_token,
+            wake.wait_for(lock, request.stop_token,
                           std::chrono::seconds(std::clamp<std::size_t>(state.retry_after, 1U << attempt, 60)),
                           [] { return false; });
             continue;
@@ -347,11 +287,19 @@ std::expected<void, std::string> CodexApi::performRequest(const std::string& req
         received = {.response = std::move(state.response),
                     .output_items = std::move(state.output_items),
                     .turn_state = std::move(state.turn_state)};
-        turn_record_.new_tokens += received.response.new_tokens;
         if (completed) return {};
-        if (stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
         return std::unexpected(std::move(completed.error().message));
     }
+}
+
+bool isContextLimitError(const std::string_view error) {
+    return error.contains("context window") || error.contains("context_length") || error.contains("maximum context");
+}
+
+bool isResumableError(const std::string_view error) {
+    return error == concat({incomplete_response_prefix, "max_output_tokens"}) ||
+           error.starts_with("HTTP request failed: ") || error.starts_with("Codex API returned HTTP 5") ||
+           error.starts_with("Codex API returned HTTP 429");
 }
 
 }  // namespace microcodex

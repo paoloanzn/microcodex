@@ -5,25 +5,19 @@
 
 #include <sys/types.h>
 
-#include <cstddef>
 #include <expected>
 #include <mutex>
-#include <span>
 #include <stop_token>
 #include <string>
-#include <string_view>
 #include <vector>
+
+#include "libmicrocodex/command_execution/child_process.h"
 
 namespace microcodex {
 
-struct BashCommandResult {
-    std::string output;  // not `stdout`: musl defines stdout and stderr as macros
-    std::string errors;
-    int error_code;
-};
-
-std::expected<BashCommandResult, std::string> bash(const std::string& cmd);
-std::expected<BashCommandResult, std::string> bash(const std::string& cmd, std::stop_token stop_token);
+// Runs a command in the user's shell, with the environment a login shell has,
+// and waits for it. Refuses the commands on the denylist.
+std::expected<ProcessResult, std::string> runShellCommand(const std::string& command, std::stop_token stop_token);
 
 // A command that the bash tool started with background set. It runs on after
 // the call, until its agent is gone.
@@ -65,19 +59,5 @@ private:
     std::vector<std::string> outputs_;
     bool closed_ = false;
 };
-
-// Only for reviewed hook declarations. The event goes to stdin, never into shell source.
-std::expected<BashCommandResult, std::string> runHookCommand(const std::string& command, std::string_view input,
-                                                             std::size_t timeout_seconds, std::stop_token stop_token);
-
-// Runs a program directly, without a shell or the denylist, in its own
-// process group, with /dev/null as standard input, the default SIGINT and
-// SIGTERM handling, and variables (NAME=VALUE) added to its environment. A
-// stop sends SIGINT to the whole group, then SIGKILL three seconds later:
-// long enough for a program that first stops its own commands, such as a
-// MicroCodex sub-agent. It is killed after timeout_seconds, unless that is 0.
-std::expected<BashCommandResult, std::string> runProgram(const std::vector<std::string>& arguments,
-                                                         std::stop_token stop_token, std::span<std::string> variables,
-                                                         std::size_t timeout_seconds = 0);
 
 }  // namespace microcodex

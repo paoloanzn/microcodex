@@ -22,9 +22,10 @@
 #include <utility>
 #include <vector>
 
+#include "libmicrocodex/codex_home.h"
 #include "libmicrocodex/conversations/history_items.h"
+#include "libmicrocodex/error_return.h"
 #include "libmicrocodex/files_and_output.h"
-#include "libmicrocodex/instructions/skill_discovery.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
 #include "libmicrocodex/size_optimization.h"

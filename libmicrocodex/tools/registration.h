@@ -3,20 +3,18 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <memory>
 #include <string>
-#include <string_view>
 #include <vector>
 
-#include "libmicrocodex/tools/bash.h"
+#include "libmicrocodex/command_execution/user_shell.h"
 #include "libmicrocodex/tools/declaration.h"
-#include "libmicrocodex/turns/codex_api.h"
+#include "libmicrocodex/tools/sub_agent.h"
 
 namespace microcodex {
-
-// The model of a coding agent when the user chose none.
-inline constexpr std::string_view default_coding_model = "gpt-6.3-astra";
 
 // What the built-in tools of one agent share with it. Give every agent its
 // own: the CodexApi whose CodexApiConfig::tool_connection this is fills in
@@ -26,7 +24,7 @@ struct ToolConnection {
     // Sub-agents use the login that program saved.
     std::string sub_agent_program;
     // New sub-agents start on this agent's current model and effort.
-    std::atomic<const CodexApi*> agent = nullptr;
+    std::atomic<const SubAgentParent*> agent = nullptr;
     BackgroundCommands background;
 };
 
@@ -38,10 +36,22 @@ struct ToolConnection {
 std::vector<std::shared_ptr<const ToolBase>> makeCodingTools(const std::shared_ptr<ToolConnection>& connection,
                                                              bool interactive);
 
-// Provides the model instructions, the AGENTS.md files and the coding tools
-// with a connection of their own. Everything in the result can be replaced,
-// and tools can be added. Authentication is deliberately left to the caller.
-// The arguments are as above; an empty program leaves out the agent tool.
-CodexApiConfig makeCodingAgentConfig(std::string model, bool interactive, std::string sub_agent_program);
-
 }  // namespace microcodex
+
+namespace microcodex::builtin {
+
+// Validate the full registry, including entries not enabled in this session.
+// Dynamically supplied extensions still need their own runtime checks.
+template <typename Entry, std::size_t Count>
+consteval bool distinctNames(const std::array<Entry, Count>& entries) {
+    for (std::size_t index = 0; index < Count; ++index) {
+        const auto name = entries.at(index).name;
+        if (name.empty()) return false;
+        for (std::size_t prior = 0; prior < index; ++prior) {
+            if (name == entries.at(prior).name) return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace microcodex::builtin

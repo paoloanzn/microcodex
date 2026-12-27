@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "libmicrocodex/error_return.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
 #include "libmicrocodex/size_optimization.h"

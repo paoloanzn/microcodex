@@ -10,32 +10,9 @@
 #include <optional>
 #include <string>
 
+#include "libmicrocodex/login/saved_credentials.h"
+
 namespace microcodex {
-
-struct CodexApiConfig;
-
-// The complete token set returned by OpenAI. The access token and account
-// ID are the two values needed by CodexApi; the other tokens are retained
-// so a later session can refresh the access token without asking the user
-// to log in.
-struct OAuthCredentials {
-    std::string access_token;
-    std::string account_id;
-    std::string id_token;
-    std::string refresh_token;
-};
-
-struct OAuthOptions {
-    std::string issuer = "https://auth.openai.com";
-    std::string client_id = "app_EMoamEEZ73f0CkXaXp7hrann";
-    std::string originator = "codex_cli_rs";
-
-    // These are the localhost redirect ports registered for the Codex OAuth
-    // client. Port 1457 is tried only when 1455 is already occupied.
-    std::uint16_t callback_port = 1455;
-    std::uint16_t fallback_callback_port = 1457;
-    long token_request_timeout_seconds = 30;
-};
 
 // Plain state for a device login. Unlike OAuthLogin, this owns no socket or
 // other resource: the OpenAI auth service receives the browser callback.
@@ -86,27 +63,5 @@ private:
         int connection, std::chrono::steady_clock::time_point deadline);
     std::unique_ptr<Impl> implementation_;
 };
-
-// The credentials are kept in CODEX_HOME/auth.json when CODEX_HOME is set,
-// otherwise in ~/.codex/auth.json. This is intentionally compatible with the
-// credential file used by Codex.
-
-// A missing file is a normal logged-out state and returns an empty optional.
-std::expected<std::optional<OAuthCredentials>, std::string> loadOAuthCredentials();
-
-// Saves the Codex-compatible auth.json atomically with owner-only permissions.
-std::expected<void, std::string> saveOAuthCredentials(const OAuthCredentials& credentials);
-
-// Replaces an access token the server refused, in `config` and in auth.json.
-// Processes that share the file take turns, so only the first one asks OpenAI
-// for a new token and the others read it from the file.
-std::expected<void, std::string> renewAccessToken(CodexApiConfig& config);
-
-// Returns true when a credentials file was deleted and false when the user
-// was already logged out.
-std::expected<bool, std::string> logoutOAuth();
-
-// Copies the OAuth fields consumed by CodexApi into an existing config.
-void applyOAuthCredentials(CodexApiConfig& config, const OAuthCredentials& credentials);
 
 }  // namespace microcodex

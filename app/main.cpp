@@ -18,6 +18,13 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+
+#include "libmicrocodex/error_return.h"
+#include "libmicrocodex/login/saved_credentials.h"
+#include "libmicrocodex/model_requests/model_catalog.h"
+#include "libmicrocodex/model_requests/response_stream.h"
+#include "libmicrocodex/sessions/slash_commands.h"
+#include "libmicrocodex/turns/coding_agent_setup.h"
 #if defined(__APPLE__) || defined(MICROCODEX_STATIC_RUNTIME)
 #include <unistd.h>
 #endif
@@ -39,9 +46,7 @@
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
 #include "libmicrocodex/login/oauth_sign_in.h"
-#include "libmicrocodex/sessions/slash_commands.h"
 #include "libmicrocodex/size_optimization.h"
-#include "libmicrocodex/tools/registration.h"
 #include "libmicrocodex/tools/sub_agent.h"
 #include "libmicrocodex/turns/codex_api.h"
 #include "libmicrocodex/turns/progress_events.h"

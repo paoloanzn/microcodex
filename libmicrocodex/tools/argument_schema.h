@@ -20,9 +20,10 @@
 #include <utility>
 #include <vector>
 
-#include "libmicrocodex/join_and_trim.h"
+#include "libmicrocodex/error_return.h"
 #include "libmicrocodex/size_optimization.h"
 #include "libmicrocodex/tools/declaration.h"
+#include "libmicrocodex/tools/registration.h"
 
 MICROCODEX_SIZE_BEGIN
 

@@ -11,11 +11,26 @@
 #include <string_view>
 #include <vector>
 
-#include "libmicrocodex/turns/context_compaction.h"
-
 namespace microcodex {
 
+// The user-facing reasoning effort values, in the order they are listed.
+std::span<const std::string_view> reasoningEffortValues() noexcept;
+// The same values, separated by ", ".
+std::string reasoningEffortList();
+
+// Checks a user-facing effort value. `source` names where the value came from
+// ("--effort", "MICROCODEX_EFFORT" or "/effort") in the error message.
+std::expected<void, std::string> validateReasoningEffort(std::string_view effort, std::string_view source);
+
+// `percent` percent of `value`, without overflow.
+constexpr std::size_t percentage(const std::size_t value, const std::size_t percent) {
+    return (value / 100 * percent) + (value % 100 * percent / 100);
+}
+
 struct ModelContextLimits {
+    // Where compaction starts without a lower threshold of the model's own.
+    static constexpr std::size_t usual_compact_at_percent = 90;
+
     std::string name;
     std::size_t context_window_tokens;
     std::size_t maximum_context_window_tokens;
@@ -36,7 +51,5 @@ std::expected<std::vector<ModelContextLimits>, std::string> fetchModelContextLim
                                                                                     std::string_view account_id);
 const ModelContextLimits* findModelContextLimits(std::span<const ModelContextLimits> models,
                                                  std::string_view name) noexcept;
-// Sets the limits that follow from a context window of ModelContextLimits::window(requested) tokens.
-void applyContextWindow(CompactionConfig& config, const ModelContextLimits& model, std::size_t requested);
 
 }  // namespace microcodex

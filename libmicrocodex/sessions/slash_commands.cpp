@@ -14,7 +14,6 @@
 #include <vector>
 
 #include "libmicrocodex/join_and_trim.h"
-#include "libmicrocodex/sessions/builtin_registry.h"
 #include "libmicrocodex/size_optimization.h"
 
 MICROCODEX_SIZE_BEGIN
@@ -24,8 +23,6 @@ namespace microcodex {
 namespace {
 
 constexpr std::string_view whitespace = " \t\r\n";
-
-using builtin::isCommandNameCharacter;
 
 bool isValidName(const std::string_view name) {
     return !name.empty() && std::ranges::all_of(name, isCommandNameCharacter);

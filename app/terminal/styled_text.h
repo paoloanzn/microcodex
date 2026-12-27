@@ -18,6 +18,15 @@
 
 namespace microcodex::ui {
 
+// Codex uses a low-contrast surface for user messages and the composer.
+// Indexed colors preserve that look without increasing termbox's per-cell
+// attribute size from 16 to 32 bits just for true color.
+inline constexpr uintattr_t surface_background = 236;
+inline constexpr uintattr_t muted_foreground = 245;
+inline constexpr uintattr_t success_foreground = 10;
+inline constexpr uintattr_t error_foreground = 9;
+inline constexpr uintattr_t pending_foreground = 11;
+
 struct StyledSpan {
     std::string text;
     uintattr_t foreground = TB_DEFAULT;

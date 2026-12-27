@@ -14,7 +14,6 @@
 #include <thread>
 #include <vector>
 
-#include "libmicrocodex/conversations/jsonl_log.h"
 #include "libmicrocodex/sessions/slash_commands.h"
 #include "libmicrocodex/tools/ask_user_question.h"
 #include "libmicrocodex/turns/codex_api.h"

@@ -10,6 +10,8 @@
 #include <string_view>
 #include <vector>
 
+#include "libmicrocodex/model_requests/model_catalog.h"
+
 namespace microcodex {
 
 // The policy of context compaction, without I/O: when it runs, what stays
@@ -48,5 +50,8 @@ std::vector<std::string> retainedMessages(std::span<const std::string> items, co
 std::vector<std::string> withoutNewestOutputs(std::span<const std::string> items, std::size_t tokens);
 
 std::size_t estimateContextTokens(std::span<const std::string> items);
+
+// Sets the limits that follow from a context window of ModelContextLimits::window(requested) tokens.
+void applyContextWindow(CompactionConfig& config, const ModelContextLimits& model, std::size_t requested);
 
 }  // namespace microcodex

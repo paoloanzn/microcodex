@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Paolo Anzani
 // SPDX-License-Identifier: Apache-2.0
 
+#include "libmicrocodex/error_return.h"
+#include "libmicrocodex/login/saved_credentials.h"
+#include "libmicrocodex/model_requests/model_catalog.h"
+#include "libmicrocodex/turns/coding_agent_setup.h"
+
 // The C API on top of CodexApi and OAuthLogin. A function with an `error`
 // reports exceptions there. The others only throw when memory runs out, which
 // ends the process.
@@ -26,7 +31,6 @@
 #include "libmicrocodex/microcodex.h"
 #include "libmicrocodex/size_optimization.h"
 #include "libmicrocodex/tools/declaration.h"
-#include "libmicrocodex/tools/registration.h"
 #include "libmicrocodex/turns/codex_api.h"
 #include "libmicrocodex/turns/progress_events.h"
 

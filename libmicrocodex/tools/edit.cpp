@@ -14,8 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "libmicrocodex/error_return.h"
 #include "libmicrocodex/files_and_output.h"
-#include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/size_optimization.h"
 #include "libmicrocodex/tools/argument_schema.h"
 #include "libmicrocodex/tools/declaration.h"

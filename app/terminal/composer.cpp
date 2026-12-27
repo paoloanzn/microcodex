@@ -18,6 +18,7 @@
 #include "app/terminal/termbox.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/size_optimization.h"
+#include "libmicrocodex/text_encoding.h"
 
 MICROCODEX_SIZE_BEGIN
 

@@ -4,21 +4,22 @@
 #include "libmicrocodex/model_requests/model_catalog.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstring>
 #include <expected>
 #include <limits>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "libmicrocodex/error_return.h"
 #include "libmicrocodex/http.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
 #include "libmicrocodex/size_optimization.h"
-#include "libmicrocodex/turns/context_compaction.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -26,8 +27,21 @@ namespace microcodex {
 
 namespace {
 
+// Accepted effort values mirror the official Codex client's ReasoningEffort
+// set (openai/codex codex-rs/protocol/src/openai_models.rs).
+constexpr auto reasoning_effort_values = std::to_array<std::string_view>({
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+});
+
 constexpr std::size_t default_effective_context_window_percent = 95;
-constexpr std::size_t default_auto_compact_percent = 90;
 constexpr std::size_t maximum_models_response_bytes = std::size_t{2} * 1024 * 1024;
 // The backend lists only the models whose minimal_client_version is at most
 // this value, so it is the lowest version that shows every model we support.
@@ -35,10 +49,6 @@ constexpr std::size_t maximum_models_response_bytes = std::size_t{2} * 1024 * 10
 // gpt-6-sol and gpt-6-luna 0.155.0; gpt-6-astra, gpt-6.1-sol and
 // gpt-6.1-terra 0.153.0. Verified against openai/codex's bundled model catalog.
 constexpr std::string_view models_client_version = "0.177.0";
-
-std::size_t percentage(const std::size_t value, const std::size_t percent) {
-    return (value / 100 * percent) + (value % 100 * percent / 100);
-}
 
 std::expected<std::string, std::string> modelsEndpoint(const std::string_view responses_endpoint) {
     const std::size_t suffix = responses_endpoint.find_first_of("?#");
@@ -75,7 +85,7 @@ std::expected<ModelContextLimits, std::string> parseModelEntry(const std::string
     if (maximum_window < window || usable_percent == 0 || usable_percent > 100) {
         return std::unexpected(concat({"Model '", name, "' has invalid context limits"}));
     }
-    if (percentage(window, default_auto_compact_percent) == 0 || compact_at == 0) {
+    if (percentage(window, ModelContextLimits::usual_compact_at_percent) == 0 || compact_at == 0) {
         return std::unexpected(concat({"Model '", name, "' has an invalid compaction limit"}));
     }
 
@@ -89,6 +99,24 @@ std::expected<ModelContextLimits, std::string> parseModelEntry(const std::string
 }
 
 }  // namespace
+
+std::span<const std::string_view> reasoningEffortValues() noexcept { return reasoning_effort_values; }
+
+std::string reasoningEffortList() {
+    std::string list;
+    for (const std::string_view value : reasoning_effort_values) {
+        if (!list.empty()) list += ", ";
+        list += value;
+    }
+    return list;
+}
+
+std::expected<void, std::string> validateReasoningEffort(const std::string_view effort, const std::string_view source) {
+    if (std::ranges::find(reasoning_effort_values, effort) != reasoning_effort_values.end()) return {};
+    const bool missing = effort.empty();
+    return std::unexpected(concat({source, missing ? " requires an effort value" : ": unsupported reasoning effort '",
+                                   effort, missing ? "" : "'", " (expected one of: ", reasoningEffortList(), ")"}));
+}
 
 std::expected<std::vector<ModelContextLimits>, std::string> parseModelContextLimits(const std::string_view response) {
     TRY(models_json, json::findJsonMember(response, "models"));
@@ -135,14 +163,6 @@ const ModelContextLimits* findModelContextLimits(const std::span<const ModelCont
     const auto model =
         std::ranges::find_if(models, [name](const ModelContextLimits& candidate) { return candidate.name == name; });
     return model == models.end() ? nullptr : &*model;
-}
-
-void applyContextWindow(CompactionConfig& config, const ModelContextLimits& model, const std::size_t requested) {
-    const std::size_t window = model.window(requested);
-    config.context_limit_tokens = percentage(window, model.effective_context_window_percent);
-    // Never zero, which would turn compaction off.
-    config.compact_at_tokens =
-        std::max<std::size_t>(std::min(model.compact_at_tokens, percentage(window, default_auto_compact_percent)), 1);
 }
 
 }  // namespace microcodex

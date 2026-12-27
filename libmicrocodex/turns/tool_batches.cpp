@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <expected>
 #include <memory>
@@ -23,6 +24,8 @@
 #include <vector>
 
 #include "libmicrocodex/conversations/history_items.h"
+#include "libmicrocodex/error_return.h"
+#include "libmicrocodex/hooks/discovery.h"
 #include "libmicrocodex/hooks/execution.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/size_optimization.h"
@@ -263,7 +266,6 @@ void finishCalls(const std::span<const CodexToolCall> calls, Hooks& hooks, const
 
 std::expected<std::vector<CodexToolOutput>, std::string> ToolBatch::run(const std::span<CodexToolCall> calls,
                                                                         Hooks& hooks, const HookTurn& turn) const {
-    auto* events = turn.events;
     const auto turn_id = turn.turn;
     const auto& stop_token = turn.token;
     TRY_VOID(validateToolCalls(calls, maximum_parallel_calls));

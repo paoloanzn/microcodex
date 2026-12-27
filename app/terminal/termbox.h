@@ -3,7 +3,7 @@
 
 #pragma once
 
-struct tb_event;
+#include <termbox2.h>
 
 namespace microcodex::terminal {
 
