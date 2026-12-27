@@ -9,6 +9,7 @@ expect_process "T1.1: help describes every CLI mode" 0 \
 Usage:
   microcodex login [--device-auth]
   microcodex logout
+  microcodex --ui (macOS)
   microcodex list
   microcodex show ID
   microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
@@ -27,6 +28,7 @@ expect_process "T1.2: --model requires a value" 1 \
 Usage:
   microcodex login [--device-auth]
   microcodex logout
+  microcodex --ui (macOS)
   microcodex list
   microcodex show ID
   microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
@@ -46,6 +48,7 @@ expect_process "T1.9: --model rejects an option-looking value" 1 \
 Usage:
   microcodex login [--device-auth]
   microcodex logout
+  microcodex --ui (macOS)
   microcodex list
   microcodex show ID
   microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
@@ -84,6 +87,7 @@ expect_process "T1.6: --effort requires a value" 1 \
 Usage:
   microcodex login [--device-auth]
   microcodex logout
+  microcodex --ui (macOS)
   microcodex list
   microcodex show ID
   microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
@@ -103,6 +107,7 @@ expect_process "T1.7: --effort rejects an unknown value" 1 \
 Usage:
   microcodex login [--device-auth]
   microcodex logout
+  microcodex --ui (macOS)
   microcodex list
   microcodex show ID
   microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
@@ -122,6 +127,7 @@ expect_process "T1.8: --effort rejects an empty value" 1 \
 Usage:
   microcodex login [--device-auth]
   microcodex logout
+  microcodex --ui (macOS)
   microcodex list
   microcodex show ID
   microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
@@ -135,3 +141,23 @@ Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (
 STDOUT
 --effort requires an effort value (expected one of: none, minimal, low, medium, high, xhigh, max, ultra, persistent)
 STDERR
+
+expect_process "T1.10: --ui never sends a trailing argument as a prompt" 1 \
+    env PATH="$TEST_BIN_DIR:$PATH" microcodex --ui extra <<'STDOUT' 3<<'STDERR'
+STDOUT
+--ui takes no arguments
+STDERR
+
+if [ "$(uname -s)" = Darwin ]; then
+    expect_process "T1.11: --ui diagnoses a missing app before login" 1 \
+        env PATH="$TEST_BIN_DIR:$PATH" MICROCODEX_APP_DIR="$TEST_WORKDIR/no app" microcodex --ui <<'STDOUT' 3<<'STDERR'
+STDOUT
+MicroCodex.app not found. Run the MicroCodex installer on macOS 15 or later.
+STDERR
+else
+    expect_process "T1.11: --ui is only available on macOS" 1 \
+        env PATH="$TEST_BIN_DIR:$PATH" microcodex --ui <<'STDOUT' 3<<'STDERR'
+STDOUT
+--ui requires macOS 15 or later
+STDERR
+fi

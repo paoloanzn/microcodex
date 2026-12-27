@@ -37,6 +37,7 @@ The executable is written to `build/microcodex`.
    ```sh
    make WERROR=1           # build with warnings as errors
    make test               # run the test suite
+   make lib WERROR=1       # build libmicrocodex, which must not need anything from app/
    make format             # apply .clang-format (CI checks with clang-format 18)
    make lint               # run .clang-tidy with warnings as errors (clang-tidy 19 or newer)
    make test-static        # build the Linux release executable with zig 0.14.1 and test it

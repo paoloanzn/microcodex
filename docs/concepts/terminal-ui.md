@@ -112,7 +112,7 @@ keep the main thread's work small:
 sets a flag instead, and the UI shows "A display update was dropped".
 
 Commands travel the other way: the UI calls `Session`, which calls `CodexApi`
-directly. `steer()`, `interrupt()` and `contextPercent()` are designed to be
+directly. `steer()`, `interrupt()` and `contextUsage()` are designed to be
 called from another thread. `resetConversation()` and `readHistoryBefore()`
 are only called when no turn is running.
 

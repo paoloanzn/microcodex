@@ -12,6 +12,7 @@ $ microcodex --help
 Usage:
   microcodex login [--device-auth]
   microcodex logout
+  microcodex --ui (macOS)
   microcodex list
   microcodex show ID
   microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
@@ -28,6 +29,17 @@ Every command exits with status 0 on success and 1 on failure. Errors are
 printed to stderr.
 
 ## Commands
+
+### Mac app
+
+```shell
+microcodex --ui
+```
+
+Opens [MicroCodex for Mac](../../macos/README.md) on macOS 15 or later. The
+CLI looks in `~/Applications`, then `/Applications`. Set `MICROCODEX_APP_DIR`
+to use another directory. A newly launched app uses this CLI executable for
+`serve`. The flag takes no arguments and does not send a prompt.
 
 ### Prompt and interactive session
 
@@ -126,7 +138,7 @@ serves a web page runs `microcodex serve` itself and passes the lines on.
 ```text
 ← {"event":"commands","commands":[{"name":"model","description":"Choose the model for the next turns","arguments":"[name]","during_turn":false},…]}
 ← {"event":"conversation","id":"f96644a6-…"}
-← {"event":"status","busy":false,"model":"gpt-6.3-astra","effort":"medium","context_percent":0,"background_commands":0}
+← {"event":"status","busy":false,"model":"gpt-6.3-astra","effort":"medium","context_percent":0,"background_commands":0,"context_tokens":0,"context_limit_tokens":258400,"context_window_tokens":272000}
 → {"op":"send","text":"Fix the typo in edit-target.txt"}
 ← {"event":"status","busy":true,…}
 ← {"event":"user_message","text":"Fix the typo in edit-target.txt"}
@@ -151,7 +163,7 @@ Every event has its name under `event`. Empty fields are left out.
 |---|---|---|
 | `commands` | `commands`: `name`, `description`, `arguments`, `during_turn` | The slash commands, for a menu. Printed once, at the start. |
 | `conversation` | `id` | A conversation was opened: at the start, and after `/new`, `/resume`, `/rewind` and `/fork`. Clear the transcript; its history follows. |
-| `status` | `busy`, `model`, `effort`, `context_percent`, `background_commands` | What the terminal UI's footer shows. Printed when a value changes. `busy` is true while a turn, `/compact` or the search for conversations runs. |
+| `status` | `busy`, `model`, `effort`, `context_percent`, `background_commands`, `context_tokens`, `context_limit_tokens`, `context_window_tokens` | `context_tokens` estimates current use (as of the last request during a turn). `context_percent` is relative to the usable `context_limit_tokens`, not the configured `context_window_tokens` (0 if unknown). Printed when a value changes. `busy` is true while a turn, `/compact` or the search for conversations runs. |
 | `user_message` | `turn`, `text` | A message was sent, or the running turn read a steering message. |
 | `turn_started` | `turn` | |
 | `text_delta` | `turn`, `text` | The next piece of the answer. |
@@ -562,7 +574,7 @@ also have `turn_id`.
 | `UserPromptSubmit` | Receives `prompt`. Plain stdout adds context. Blocking prevents the model request, or drops a steering message. |
 | `PreToolUse` | Matches the tool name and receives `tool_name`, `tool_use_id` and `tool_input`. Blocking skips the call. A rewrite goes through normal tool validation and safety checks. |
 | `PostToolUse` | Receives the actual arguments and `tool_response` after a successful call. Blocking replaces the result sent to the model. Side effects remain. |
-| `Stop` | Receives `last_assistant_message` and `stop_hook_active`. Blocking sends the reason back to the model in the same turn. Check the active flag to avoid repeating the request. Continuations share the tool round limit. |
+| `Stop` | Receives `last_assistant_message` and `stop_hook_active`. Blocking sends the reason back to the model in the same turn. Check the active flag to avoid repeating the request. The number of continuations is not limited, so a hook that always blocks keeps the turn running. |
 
 An omitted matcher, an empty string or `*` matches everything. Simple names
 and alternatives such as `Write|Edit` match exactly. Other patterns use

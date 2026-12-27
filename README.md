@@ -52,6 +52,8 @@ curl -fsSL https://github.com/paoloanzn/microcodex/releases/download/nightly/ins
 
 It then updates to newer nightlies. To go back to the stable release, run the first install command again.
 
+On macOS 15 or later, the nightly installer also installs [MicroCodex for Mac](macos/README.md) in `~/Applications`. Open it from Finder or run `microcodex --ui`. Run `microcodex` as usual for the terminal UI.
+
 ### Using MicroCodex with your ChatGPT plan
 
 Run `microcodex login` and open the displayed URL in your browser. On a remote or headless machine, run `microcodex login --device-auth` and enter the displayed one-time code at the verification URL. MicroCodex stores the resulting OAuth credentials under `$CODEX_HOME`, or `~/.codex` when `CODEX_HOME` is unset.
@@ -130,6 +132,10 @@ make
 The executable is written to `build/microcodex`. Run the test suite with `make test`.
 
 `make` links the system's C and C++ libraries. The Linux release executables come from `make static` instead: one static file on musl and LLVM's libc++, which loads no shared library and so keeps a session's memory around 1 MiB. It needs [zig](https://ziglang.org) 0.14.1 for its bundled clang (`make static ZIG=/path/to/zig` when `zig` is not on `PATH`) and writes `build/static/microcodex`; `make test-static` tests it.
+
+### Using MicroCodex in your own application
+
+Everything but the user interface is a library, libmicrocodex, with a C API that other languages can call. `make lib` builds `build/libmicrocodex.a` and a shared library; the API is in [`libmicrocodex/microcodex.h`](libmicrocodex/microcodex.h). See [libmicrocodex in other applications](docs/concepts/architecture.md#libmicrocodex-in-other-applications).
 
 ## Known bugs and issues
 

@@ -15,7 +15,7 @@ assumes.
 
 | Page | Covers |
 |---|---|
-| [Architecture](concepts/architecture.md) | The modules and their layers, the threads that run at the same time, and the design rules that hold across the code. |
+| [Architecture](concepts/architecture.md) | The modules and their layers, how other applications can use libmicrocodex, the threads that run at the same time, and the design rules that hold across the code. |
 | [Turn lifecycle](concepts/turn-lifecycle.md) | What `CodexApi::sendUserMessage()` does: sampling requests, tool rounds, streaming, and the three ways a turn can end. |
 | [Conversation state](concepts/conversation-state.md) | Response items, the in-memory `context_.items` array with its turn boundaries, and how that state maps to the file on disk. |
 | [Context compaction](concepts/context-compaction.md) | When and how the context is compacted, what is kept word for word, and how that is saved without rewriting history. |

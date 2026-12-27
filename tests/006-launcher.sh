@@ -200,3 +200,40 @@ STDOUT
 
 Choice [1]:
 STDERR
+
+# A second checksum changes without the CLI changing. A launcher installed
+# alongside the app must still offer the new version.
+sed 's/^APP_DIGEST=.*/APP_DIGEST="old"/' "$ROOT_DIR/launcher.sh" > "$launcher_command" || exit 1
+launcher_sha256 "$launcher_binary" > "$launcher_checksum" || exit 1
+printf '%064d  MicroCodex.zip\n' 0 >> "$launcher_checksum"
+# shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
+expect_process "T6.9: launcher detects an app-only update" 0 \
+    sh -c 'printf "2\n" | env MICROCODEX_FORCE_UPDATE_CHECK=1 MICROCODEX_RELEASES_URL="file://$2" "$1" delta' \
+    launcher-test "$launcher_command" "$launcher_releases" <<'STDOUT' 3<<'STDERR'
+updated binary: delta
+STDOUT
+
+✨ Update available for MicroCodex.
+
+  1) Update now
+  2) Skip
+
+Choice [1]:
+STDERR
+
+if [ "$(uname -s)" = Darwin ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; then
+    printf '%064d  MicroCodex.zip\n' 0 >> "$installer_releases/$installer_binary.sha256"
+    printf 'corrupt' > "$installer_releases/MicroCodex.zip"
+    expect_process "T6.10: a corrupt app cancels installation before replacing the CLI" 1 \
+        env MICROCODEX_INSTALL_DIR="$installer_bin" MICROCODEX_APP_DIR="$TEST_WORKDIR/Applications" \
+        MICROCODEX_RELEASES_URL="file://$installer_releases" "$ROOT_DIR/install.sh" --release nightly <<STDOUT 3<<'STDERR'
+==> Installing MicroCodex
+==> Detected platform: $launcher_platform
+==> Resolved release: nightly
+==> Downloading $installer_archive
+==> Downloading MicroCodex.zip
+STDOUT
+Downloaded MicroCodex app checksum did not match.
+STDERR
+    cmp "$installer_bin/microcodex" "$installer_releases/launcher.sh" || exit 1
+fi

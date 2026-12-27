@@ -7,22 +7,23 @@ installer and launcher use the release assets. The workflows are in
 
 ## CI
 
-`ci.yml` runs on every push and pull request, and can be started by hand. The
+`ci.yml` runs on pushes to main and on every pull request, and can be started by hand. The
 release and nightly workflows also call it for the commit being released. A
 new push cancels the older run for the same branch or pull request, except when
 the release workflow started the run.
 
-All jobs run independently:
+CI runs these checks:
 
 | Job | Runner | Checks |
 |---|---|---|
 | Format | Ubuntu 24.04 | `make format-check` with clang-format 18. |
 | Lint (clang-tidy, -Werror) | Ubuntu 24.04 | `make lint` with clang-tidy 19. Every finding is an error. |
-| Lint scripts | Ubuntu 24.04 | `shellcheck` on `install.sh`, `launcher.sh` and `tests/*.sh`. `ruby -wc` on every Ruby test file, failing on any warning. |
-| Verify x86_64-unknown-linux-gnu | Debian 12 container on x86_64 | Installer syntax, build with `WERROR=1` and `make test`, then the static release executable: `make static WERROR=1`, `make test-static`, a check that it loads no shared library, and the release archive. |
+| Lint scripts | Ubuntu 24.04 | `shellcheck` on `install.sh`, `launcher.sh`, `macos/build-app.sh` and `tests/*.sh`. `ruby -wc` on every Ruby test file, failing on any warning. |
+| Verify x86_64-unknown-linux-gnu | Debian 12 container on x86_64 | Installer syntax, build with `WERROR=1`, also of the [library](../concepts/architecture.md#libmicrocodex-in-other-applications), and `make test`, then the static release executable: `make static WERROR=1`, `make test-static`, a check that it loads no shared library, and the release archive. |
 | Verify aarch64-unknown-linux-gnu | Debian 12 container on arm64 | The same, on arm64. |
-| Verify aarch64-apple-darwin | macOS 26, Apple Silicon | Installer syntax, build with `WERROR=1`, `make test`, and the release archive. |
+| Verify aarch64-apple-darwin | macOS 26, Apple Silicon | Installer syntax, build with `WERROR=1`, `make test`, Swift integration tests and the release archive. |
 | Verify x86_64-apple-darwin | macOS 26, Intel | The same, on Intel. |
+| Build MicroCodex.app | macOS 26, Apple Silicon | Universal SwiftUI build after both Mac jobs pass. Signed and notarized for releases. |
 | Footprint (size and memory budgets) | Debian 12 container on x86_64 | `make footprint`: the executable's size and a session's peak memory against fixed budgets and, on a pull request, against the base branch. See [footprint budgets](#footprint-budgets). |
 
 clang-format is pinned to version 18 because different versions format the
@@ -112,33 +113,34 @@ Each verify job packages its binary and uploads it as the artifact
 | `microcodex-<target>.tar.gz.sha256` | The archive's SHA-256. |
 | `microcodex-<target>.sha256` | The binary's SHA-256. The launcher uses it to detect updates. |
 
+### Signing the Mac app
+
+Set these [Actions secrets](https://github.com/paoloanzn/microcodex/settings/secrets/actions)
+in the MicroCodex repository before the first nightly or stable build:
+
+- `DEVELOPER_ID_P12_BASE64`: a base64-encoded Developer ID Application certificate and private key.
+- `DEVELOPER_ID_P12_PASSWORD`: the password for the exported certificate.
+- `APPLE_TEAM_ID`, `APPLE_ID` and `APPLE_APP_SPECIFIC_PASSWORD`: the signing team and notarization credentials.
+
+Run **CI** manually on the default branch with **Check Developer ID and Apple
+notarization credentials** enabled to test signing and read-only access to
+Apple's notarization history. This does not submit or publish a build.
+
+Ordinary CI builds use ad-hoc signing. Nightly and stable builds import the
+certificate into a temporary keychain, sign the universal app with the hardened
+runtime and a timestamp, and verify the team. CI submits a ZIP to Apple,
+staples the ticket to the app, checks Gatekeeper and creates the final ZIP. It
+installs that ZIP twice with the tested CLI before publishing. Failed signing,
+notarization or verification blocks publication.
+
 ## Cutting a release
 
-Releases are made with the **Release** workflow (`release.yml`), started by
-hand from the default branch with a tag such as `v0.2.0` or `v0.2.0-beta.1`
-and an optional title. It runs three jobs in order:
-
-```mermaid
-flowchart LR
-    create["create-release<br/>tag + GitHub release<br/>on the default branch HEAD"]
-    ci["ci<br/>ci.yml on that commit"]
-    publish["publish-artifacts<br/>upload archives, checksums,<br/>install.sh, launcher.sh"]
-    create --> ci --> publish
-```
-
-1. **create-release** checks that the workflow runs on the default branch,
-   that the tag is well formed, and that neither the tag nor a release with
-   that name exists. It then creates the tag and the GitHub release at the
-   branch's current commit, with generated release notes, marked as latest.
-2. **ci** runs the full CI workflow on that commit.
-3. **publish-artifacts** runs only if every CI job passed. It downloads the
-   four build artifacts, adds `install.sh` and `launcher.sh` with their
-   `.sha256` files, and uploads everything to the release.
-
-The release is created before CI runs. If CI fails, the release and tag exist
-but have no assets, and the installer cannot use them. Fix the problem, then
-delete the release and the tag before running the workflow again with the
-same tag.
+Start **Release** (`release.yml`) on the default branch with a tag such as
+`v0.2.0` or `v0.2.0-beta.1` and an optional title. The workflow checks the tag
+is unused, selects the branch's current commit and calls CI on that commit.
+Only after all checks pass does it create the release with the five build
+artifacts, installer and launcher, marking it as latest. A failed CI run leaves
+the previous release in place and the tag available to retry.
 
 A release has these assets:
 
@@ -146,6 +148,7 @@ A release has these assets:
 |---|---|
 | `microcodex-<target>.tar.gz` and `.tar.gz.sha256`, for 4 targets | The installer, and manual downloads. |
 | `microcodex-<target>.sha256`, for 4 targets | The installer, and the launcher's update check. |
+| `MicroCodex.zip`, `MicroCodex.zip.sha256` | Signed and notarized app for Apple Silicon and Intel. |
 | `install.sh`, `install.sh.sha256` | The install command in the README, and launcher updates. |
 | `launcher.sh`, `launcher.sh.sha256` | The installer. |
 
@@ -186,10 +189,18 @@ place and, if the directory is not on `PATH`, appends an `export PATH` line to
 the shell's profile (`~/.zprofile` or `~/.bash_profile` on macOS, `~/.zshrc` or
 `~/.bashrc` on Linux, `~/.profile` otherwise).
 
+On macOS 15 or later the installer also installs `~/Applications/MicroCodex.app`.
+The Darwin binary checksum file has a second line with the SHA-256 of
+`MicroCodex.zip`. Older releases lack that line and install just the CLI. The
+installer verifies the checksum, Developer ID signature and Gatekeeper approval
+before replacing the bundle. `microcodex --ui` opens the app with this CLI;
+Finder uses the app's saved executable or searches the standard CLI locations.
+
 Each time the launcher starts, it checks for an update when both stdin and
 stderr are terminals. It downloads the latest `microcodex-<target>.sha256`
 (10 seconds per attempt, with up to two retries) and compares it with the
-SHA-256 of the installed binary. If they differ, it asks whether to update.
+SHA-256 of the installed binary and, on Mac, the installed app archive digest
+recorded by the installer. If either differs, it asks whether to update.
 On yes, it downloads the latest `install.sh`, verifies it against
 `install.sh.sha256`, and runs it.
 
@@ -206,6 +217,7 @@ then starts. Without a terminal there is no check at all.
 |---|---|---|
 | `MICROCODEX_RELEASE` | installer | Release tag to install, such as `v0.1.0`, or `nightly`. Default `latest`. Same as `--release TAG`. |
 | `MICROCODEX_INSTALL_DIR` | installer | Install directory. Default `~/.local/bin`. |
+| `MICROCODEX_APP_DIR` | installer and `--ui` | Directory containing `MicroCodex.app`. Default `~/Applications`. Export it for custom locations so updates use the same path. |
 | `MICROCODEX_NO_UPDATE_CHECK` | launcher | `1`, `true` or `yes` skips the update check. |
 | `MICROCODEX_RELEASES_URL` | both | Base URL for release assets, instead of GitHub. Used by the tests. |
 | `MICROCODEX_FORCE_UPDATE_CHECK` | launcher | `1` checks and prompts even without a terminal, reading the answer from stdin. Used by the tests. |
