@@ -3,10 +3,10 @@
 This guide adds a command named `/draft` that puts text in the composer
 without sending it. Read
 [slash commands](../concepts/terminal-ui.md#slash-commands) first: a command
-is a function that returns an **effect**, a plain value that says what should
-happen, and `Session` carries it out, for the terminal UI and for
-[`serve`](../reference/cli.md#serve). Steps 1 to 3 below choose the effect,
-write the function and register it. Step 4 tests the command in the real UI.
+is a function that calls the `Session` and returns a text to show or an error.
+The same function serves the terminal UI and [`serve`](../reference/cli.md#serve).
+Steps 1 and 2 below write the function and register it. Step 3 tests the command
+in the real UI.
 
 ## Before you start
 
@@ -21,61 +21,50 @@ do during a turn, [add a tool](adding-a-tool.md) instead.
 A command must follow these rules. The reasons are in
 [rules for commands](../concepts/terminal-ui.md#rules-for-commands):
 
-- **It changes nothing itself.** It returns an effect, and only `Session` acts
-  on it. The command never draws and keeps no state between calls.
+- **It keeps no state between calls** and draws nothing. Both belong to
+  `Session` and the front ends.
 - **It is quick.** It runs between two frames, so reading a file or calling
   the network would freeze the screen.
 - **It checks its own arguments.** They arrive as one piece of text, exactly
-  as the user typed it. Return `ShowError` when they are wrong.
+  as the user typed it. Return an error when they are wrong.
 
-## 1. Choose the effect
+## 1. Write the function
 
 Decide what each form of the command does before writing code. `/draft` has
 two:
 
-| The user types | What happens | Effect |
-|---|---|---|
-| `/draft review the diff` | The composer holds `review the diff`, ready to edit. | `SetComposerText` |
-| `/draft` | An error shows how to use the command. | `ShowError` |
+| The user types | What happens |
+|---|---|
+| `/draft review the diff` | The composer holds `review the diff`, ready to edit. |
+| `/draft` | An error shows how to use the command. |
 
-Both effects already exist, so nothing else needs a change. These cover most
-commands:
-
-| To do this | Return | Used by |
-|---|---|---|
-| Show some text | `ShowNotice` or `ShowError` | `/status` |
-| Fill in the composer | `SetComposerText` | `/draft` in this guide |
-| Let the user choose one value from a list | `OpenPicker` | `/effort` |
-| Change a setting of the agent | `UpdateApi` | `/effort high` |
-
-The others, such as `ResetConversation`, are listed under
-[effects](../concepts/terminal-ui.md#effects). If none fits, see
-[a new kind of effect](#a-new-kind-of-effect).
-
-## 2. Write the function
-
-Add it to [`builtin-commands.cpp`](../../libmicrocodex/sessions/builtin-commands.cpp), next to the
-other `…Command()` functions:
+Add the function to [`builtin_commands.cpp`](../../libmicrocodex/sessions/builtin_commands.cpp),
+next to the other `…Command()` functions:
 
 ```cpp
-CommandEffect draftCommand(const std::string_view arguments, const CommandSnapshot& /*snapshot*/) {
-    if (arguments.empty()) return ShowError{"Usage: /draft <text>"};
-    return SetComposerText{std::string(arguments)};
+CommandResult draftCommand(const std::string_view arguments, Session& session) {
+    if (arguments.empty()) return std::unexpected("Usage: /draft <text>");
+    session.setDraft(std::string(arguments));
+    return {};
 }
 ```
-
-Every command function has these two parameters:
 
 - `arguments` is the text after the name, without the spaces around it. For
   `/draft review the diff` it is `review the diff`. It is not split into
   words, and quotes have no special meaning.
-- `snapshot` is a copy of what a command may know about the session. `/draft`
-  does not need it. See [reading the agent's state](#reading-the-agents-state).
+- `session` does the work. These cover most commands, and the others are listed
+  under [what a command can do](../concepts/terminal-ui.md#what-a-command-can-do):
 
-The effect gets its own `std::string`, because `arguments` only points into
-the submitted line, which may be gone when the UI uses the effect.
+| To do this | Write | Used by |
+|---|---|---|
+| Show some text | `return text;` or `return std::unexpected(text);` | `/status` |
+| Fill in the composer | `session.setDraft()` | `/draft` in this guide |
+| Let the user choose one value from a list | `session.openPicker()` | `/effort` |
+| Change a setting of the agent | `session.agent()` | `/effort high` |
 
-## 3. Register the command
+An empty text, `return {};`, shows nothing.
+
+## 2. Register the command
 
 Add one entry to `commands`, further down in the same file:
 
@@ -114,7 +103,7 @@ the menu runs `/draft` without any, which shows the error:
 ✗ Usage: /draft <text>
 ```
 
-## 4. Add a test
+## 3. Add a test
 
 [`tests/slash-commands-ui.rb`](../../tests/slash-commands-ui.rb) runs the
 real UI in a pseudoterminal and types into it. Two helpers do most of the
@@ -161,7 +150,7 @@ The first case, T11.1, runs this driver. It passes only if the whole path
 works: `/draft` alone sends nothing, `/draft thi` leaves its text in the
 composer with the cursor at the end, and the next message is exactly `third`.
 
-## 5. Check and document
+## 4. Check and document
 
 Run the same checks as CI:
 
@@ -178,41 +167,32 @@ does and whether it is refused during a turn.
 
 ## Going further
 
-`/draft` is the simplest kind of command: it only looks at its arguments and
-returns an effect the UI already knows. Each built-in command below shows how
-to handle one way a command can differ from it.
+Each built-in command below shows how to handle one way a command can differ
+from `/draft`.
 
 ### Reading the agent's state
 
-`snapshot.agent` holds the model, the effort, the context size and the list
-of models. It is empty while a turn runs, because the agent then belongs to
-another thread, so check it first. `/status` does:
+`session.agent().status()` returns the model, the effort, the context size and
+the list of models. `/status` does:
 
 ```cpp
-if (!snapshot.agent) return ShowError{"The agent status is not available"};
-const CodexApiStatus& agent = *snapshot.agent;
+TRY(agent, session.agent().status());
 ```
 
-`snapshot.background` lists the running background commands and is always
-filled in.
+`TRY` returns the error when there is one, and otherwise makes `agent` the
+value. The status is refused while a turn runs, because the agent then belongs
+to another thread. `session.agent().backgroundCommands()` always works.
 
 ### Changing the agent
 
-Return `UpdateApi` with a function that makes the change. The UI calls it and
-shows the text it returns, as a notice or as an error. `/effort high` does
-this, after checking the value:
+Call the agent and return the text to show. `/effort high` does this, after
+checking the value:
 
 ```cpp
-auto valid = validateReasoningEffort(arguments, "/effort");
-if (!valid) return ShowError{valid.error()};
-return UpdateApi{[level = std::string(arguments)](CodexApi& api) -> std::expected<std::string, std::string> {
-    TRY_VOID(api.setReasoningEffort(level));
-    return "Reasoning effort set to " + level;
-}};
+TRY_VOID(validateReasoningEffort(arguments, "/effort"));
+TRY_VOID(session.agent().setReasoningEffort(std::string(arguments)));
+return concat({"Reasoning effort set to ", arguments});
 ```
-
-The function runs after `effortCommand()` has returned, so it must own what it
-uses. That is why it copies the argument into `level`.
 
 ### Letting the user choose a value
 
@@ -229,11 +209,11 @@ opens a picker that helps the user write the first form:
   …
 ```
 
-Return `OpenPicker` when there are no arguments:
+Open the picker when there are no arguments:
 
 ```cpp
 if (arguments.empty()) {
-    const std::string_view current = snapshot.agent ? snapshot.agent->reasoning_effort : std::string_view{};
+    const std::string current = session.agent().reasoningEffort();
     OpenPicker picker{.title = "Reasoning effort"};
     for (const std::string_view level : reasoningEffortValues()) {
         if (level == current) picker.selected = picker.options.size();
@@ -243,7 +223,8 @@ if (arguments.empty()) {
             .command = "/effort " + std::string(level),
         });
     }
-    return picker;
+    session.openPicker(std::move(picker));
+    return {};
 }
 ```
 
@@ -252,7 +233,7 @@ that Enter runs, exactly as if the user had typed it. Choosing **high** runs
 `/effort high`, so the value is checked and applied in one place and the
 picker needs no code of its own. `.selected` is the row to start on.
 
-An `OpenPicker` without options does nothing, so return a message when the
+A picker without options does nothing, so return a message instead when the
 list can be empty. `/ps` shows `No background command is running`.
 
 To test a picker, follow the `/effort` lines in the driver: open it, move
@@ -263,31 +244,30 @@ Also test that closing the picker with Ctrl-C (`\x03`) changes nothing.
 
 Set `.during_turn = true`, as `/ps` and `/quit` do. Otherwise the command is
 refused with `'/draft' is not available while a turn is running`. Only do so
-if the command makes sense then: `snapshot.agent` is empty, and `Session` refuses
-`UpdateApi` until the turn ends.
+if the command makes sense then: the agent belongs to another thread, so its
+status and its settings are refused until the turn ends.
 
-### A new kind of effect
+### Something a session cannot do yet
 
-Add an effect when a session has to do something it cannot do yet. Do not make
-`session.cpp` or a front end check for a command's name.
+Add a function to `Session` when a command needs more than the agent and the
+existing ones. Do not make `interactive.cpp` or a front end check for a
+command's name.
 
-1. In [`slash-command.h`](../../libmicrocodex/sessions/slash-command.h), define a struct with the
-   data it needs, and add it to the `CommandEffect` variant.
-2. In [`session.cpp`](../../libmicrocodex/sessions/session.cpp), add a `Session::apply()` for the struct. The
-   build fails until you do. `apply(const StopBackgroundCommand&)` is a short
-   one to copy.
-3. If it needs the agent to be idle, leave the command's `.during_turn` unset.
-   If it is slow, run it on the worker thread, as `CompactConversation` does.
-4. Show the result with an event that both front ends already draw, such as
-   `Notice`, `Error` or `Draft`, or with `openPicker()`.
+1. Declare it in [`interactive.h`](../../libmicrocodex/sessions/interactive.h), in the part for slash
+   commands, and return `std::expected<void, std::string>` if it can fail.
+   `newConversation()` is a short one to copy.
+2. If it needs the agent to be idle, leave the command's `.during_turn` unset.
+   If it is slow, run it on the worker thread, as `compact()` does.
+3. Show the result with an event that both front ends already draw, such as
+   `Notice`, `Status` or `Draft`, or with `openPicker()`.
 
 ### A new kind of dialog
 
 A picker chooses one row. Suppose a `/tags` command should let the user tick
-several rows with Space and apply them with Enter. That is a new effect, such
-as `OpenChecklist`, that every front end has to show. Give `SessionView` a
-function for it next to `openPicker()`. In `serve.cpp`, that function prints
-an event with the rows, and the client sends the full line back. In `ui.cpp`,
+several rows with Space and apply them with Enter. Every front end has to show
+that. Give `SessionView` a function for it, such as `openChecklist()`, next to
+`openPicker()`, and `Session` one that calls it. In `serve.cpp`, that function prints
+an event with the rows, and the client sends the full line back. In `session_screen.cpp`,
 the dialog also needs its own keys and drawing. Follow `picker_` and handle
 the new dialog in the same places:
 
@@ -301,7 +281,6 @@ the new dialog in the same places:
 | `footerLine()` | Show the keys that work in the dialog. |
 | `loop()` | Pass `false` to `session_.update()` while the dialog is open. Otherwise a background command that ends would start a turn under it. |
 
-As with a picker, the command itself still checks the values and returns the
-effect that applies them. Key handlers only change state, and `render()` draws
+As with a picker, the command itself still checks the values and applies them. Key handlers only change state, and `render()` draws
 it; see
 [state, events and a reducer](../concepts/terminal-ui.md#state-events-and-a-reducer).
