@@ -246,11 +246,13 @@ std::expected<void, std::string> saveOAuthCredentials(const OAuthCredentials& cr
 std::expected<void, std::string> renewAccessToken(std::string& access_token, const std::string_view account_id) {
     TRY(path, credentialsPath());
     // The lock file Codex uses for the same purpose. It is never deleted.
-    const io::File lock(std::string(path).replace(path.size() - 4, 4, "lock"), O_RDWR | O_CREAT, 0600);
+    std::string lock_path = path;
+    lock_path.replace(lock_path.size() - 4, 4, "lock");
+    const io::File lock(lock_path, O_RDWR | O_CREAT, 0600);
     if (!lock || ::flock(lock.get(), LOCK_EX) != 0) return std::unexpected(io::systemError("Could not lock auth.json"));
 
     // Edit the file's text, so that everything else in it stays as it is.
-    std::string contents = io::readAll(std::string(path)).value_or("");
+    std::string contents = io::readAll(path).value_or("");
     // Never send this conversation to an account the user switched to.
     const auto saved = [&contents](const std::string_view key) {
         return json::stringAt(contents, {"tokens", key}).value_or("");

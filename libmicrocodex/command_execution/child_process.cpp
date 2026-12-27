@@ -28,6 +28,10 @@
 #include <utility>
 #include <vector>
 
+#ifndef __linux__
+#include <mutex>
+#endif
+
 #include "libmicrocodex/error_return.h"
 #include "libmicrocodex/files_and_output.h"
 #include "libmicrocodex/size_optimization.h"
