@@ -345,8 +345,13 @@ typedef void (*microcodex_event_callback)(void* context, const microcodex_event*
  * 1 is "[Image #1]". The file is read when the message is sent. */
 MICROCODEX_API char* microcodex_image(const char* path, unsigned number, char** error);
 
-/* `image` is the text of microcodex_image(), and `label` its "[Image #1]". */
-typedef void (*microcodex_image_callback)(void* context, const char* label, const char* image);
+typedef struct microcodex_attached_image {
+    const char* label; /* "[Image #1]" */
+    const char* text;  /* what microcodex_image() returned */
+} microcodex_attached_image;
+
+/* The image is valid until the callback returns. */
+typedef void (*microcodex_image_callback)(void* context, const microcodex_attached_image* image);
 /* A message as a user should see it, with the label of each image in place of
  * its text. `on_image` can be NULL. It is called for each image, in order. */
 MICROCODEX_API char* microcodex_shorten_images(const char* message, microcodex_image_callback on_image, void* context);

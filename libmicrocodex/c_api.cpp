@@ -716,7 +716,10 @@ char* microcodex_shorten_images(const char* message, const microcodex_image_call
     std::vector<std::pair<std::string, std::string>> tags;
     const std::string shortened = shortenImageTags(text(message), &tags);
     if (on_image != nullptr) {
-        for (const auto& [label, tag] : tags) on_image(context, label.c_str(), tag.c_str());
+        for (const auto& [label, tag] : tags) {
+            const microcodex_attached_image image{.label = label.c_str(), .text = tag.c_str()};
+            on_image(context, &image);
+        }
     }
     return copyString(shortened);
 }

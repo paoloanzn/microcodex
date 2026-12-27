@@ -257,8 +257,8 @@ std::string takeString(char* string) {
 }  // namespace
 
 std::string shortenImages(const std::string& message, Labels* tags) {
-    const auto add = [](void* labels, const char* label, const char* tag) {
-        if (labels != nullptr) static_cast<Labels*>(labels)->emplace_back(label, tag);
+    const auto add = [](void* labels, const microcodex_attached_image* image) {
+        if (labels != nullptr) static_cast<Labels*>(labels)->emplace_back(image->label, image->text);
     };
     return takeString(microcodex_shorten_images(message.c_str(), add, tags));
 }
