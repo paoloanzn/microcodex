@@ -107,3 +107,69 @@ expect_process "T9.11: rate limits are waited out, for as long as the server ask
 Allowed again
 STDOUT
 STDERR
+
+tool_drop_home=$TEST_WORKDIR/tool-drop-home
+write_test_credentials "$tool_drop_home" || exit 1
+tool_drop_project=$TEST_WORKDIR/tool-drop-project
+mkdir -p "$tool_drop_project" || exit 1
+# The second message is sent by the process that saw the drop, so it continues
+# from the conversation in memory.
+# shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
+case_cwd=$tool_drop_project expect_process "T9.12: tool calls of a dropped stream get an output without running" 0 \
+    run_with_mock tool-drop env CODEX_HOME="$tool_drop_home" PATH="$TEST_BIN_DIR:$PATH" sh -c '
+        wait_for() {
+            attempt=0
+            until grep -q "$1" "$0"; do
+                attempt=$((attempt + 1))
+                [ "$attempt" -lt 1000 ] || exit 1
+                sleep 0.01
+            done
+        }
+        : > "$0"
+        {
+            echo "{\"op\":\"send\",\"text\":\"Create the requested file\"}"
+            wait_for "\"turn_interrupted\""
+            echo "{\"op\":\"send\",\"text\":\"continue\"}"
+            wait_for "\"turn_completed\""
+        } | microcodex serve > "$0"
+        sed -n "s/.*\"turn_completed\".*\"text\":\(.*\)}/\1/p" "$0"
+        ls' "$TEST_WORKDIR/tool-drop.log" <<'STDOUT' 3<<'STDERR'
+"Continued after the drop"
+result.txt
+STDOUT
+STDERR
+
+set -- "$tool_drop_home"/conversations/*.jsonl
+[ "$#" -eq 1 ] && [ -f "$1" ] || exit 1
+tool_drop_file=$1
+tool_drop_id=$(basename "$1" .jsonl)
+
+# shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
+case_cwd=$tool_drop_project expect_process "T9.13: the reopened conversation replays those outputs" 0 \
+    run_with_mock tool-drop-resume env CODEX_HOME="$tool_drop_home" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -c 'microcodex resume "$0" continue && ls' "$tool_drop_id" <<'STDOUT' 3<<'STDERR'
+Continued after the drop
+result.txt
+STDOUT
+STDERR
+
+# Earlier versions saved such a turn without the outputs. Here the turn was
+# also compacted while it ran, up to its first tool result.
+# shellcheck disable=SC2016 # Ruby evaluates the JSONL records.
+"$RUBY" -rjson -e '
+    metadata, turn = File.readlines(ARGV[0]).first(2).map { |line| JSON.parse(line) }
+    turn["items"].reject! { |i| i["type"] == "function_call_output" && i["call_id"].start_with?("call_dropped") }
+    abort unless turn["items"].size == 6
+    checkpoint = {type: "checkpoint", generation: 1, through_turn: 1, keep_from_turn: 1, skip_items: 3,
+                  items: turn["items"].first(1)}
+    File.write(ARGV[0], [metadata, turn, checkpoint].map { |record| JSON.generate(record) + "\n" }.join)' \
+    "$tool_drop_file" || exit 1
+
+# shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
+case_cwd=$tool_drop_project expect_process "T9.14: resume repairs an interrupted turn saved without those outputs" 0 \
+    run_with_mock tool-drop-resume env CODEX_HOME="$tool_drop_home" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -c 'microcodex resume "$0" continue && ls' "$tool_drop_id" <<'STDOUT' 3<<'STDERR'
+Continued after the drop
+result.txt
+STDOUT
+STDERR

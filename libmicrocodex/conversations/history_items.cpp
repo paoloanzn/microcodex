@@ -3,11 +3,13 @@
 
 #include "libmicrocodex/conversations/history_items.h"
 
+#include <cstddef>
 #include <expected>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "libmicrocodex/error_return.h"
 #include "libmicrocodex/join_and_trim.h"
@@ -54,6 +56,25 @@ std::string turnAbortedItem(const std::string_view reason) {
 
 std::string toolOutputItem(const CodexToolOutput& output) {
     return json::object(R"({"type":"function_call_output","call_id":$,"output":$})", output.call_id, output.output);
+}
+
+void answerSkippedCalls(std::vector<std::string>& items) {
+    if (items.empty()) return;
+    const auto marker = responseMessage(items.back()).value_or(std::nullopt);
+    if (!marker || marker->role != "user" || !marker->text.starts_with("<turn_aborted>\n")) return;
+
+    // A batch of calls gets all its outputs at once, so only calls after the
+    // last output can lack one.
+    std::vector<std::string> outputs;
+    for (std::size_t index = items.size() - 1; index > 0; --index) {
+        const std::string& item = items[index - 1];
+        if (responseItemType(item) == "function_call_output") break;
+        auto call = responseToolCall(item).value_or(std::nullopt);
+        if (!call) continue;
+        outputs.push_back(toolOutputItem({.call_id = std::move(call->call_id),
+                                          .output = "Error: The turn was interrupted before this tool call ran"}));
+    }
+    items.insert(items.end() - 1, outputs.rbegin(), outputs.rend());
 }
 
 std::expected<std::string, std::string> responseItemType(const std::string_view item) {
