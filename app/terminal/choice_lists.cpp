@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "app/terminal/path_mentions.h"
 #include "app/terminal/styled_text.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/sessions/slash_commands.h"
@@ -25,6 +26,7 @@ namespace {
 
 using ui::appendLines;
 using ui::appendSpan;
+using ui::decodeCodepoint;
 using ui::lineWithPrefix;
 using ui::muted_foreground;
 using ui::StyledLine;
@@ -61,6 +63,12 @@ StyledLine choicePrefix(const std::string_view label, const bool selected) {
     return prefix;
 }
 
+// The first row shown of a list, so that the selected one is in view.
+std::size_t firstShown(const std::size_t count, const std::size_t selected) {
+    const std::size_t rows = std::min(count, maximum_overlay_rows);
+    return std::min(selected >= rows ? selected - rows + 1 : 0, count - rows);
+}
+
 // One row of a picker, a question or the command menu.
 struct Choice {
     std::string label;
@@ -74,7 +82,7 @@ void appendChoices(std::vector<StyledLine>& lines, const std::span<const Choice>
     std::size_t label_width = 0;
     for (const Choice& choice : choices) label_width = std::max(label_width, choice.label.size());
     const std::size_t rows = std::min(choices.size(), maximum_overlay_rows);
-    const std::size_t start = std::min(selected >= rows ? selected - rows + 1 : 0, choices.size() - rows);
+    const std::size_t start = firstShown(choices.size(), selected);
     for (std::size_t index = start; index < start + rows; ++index) {
         std::string label = choices[index].label;
         label.resize(label_width + 3, ' ');
@@ -109,6 +117,22 @@ std::vector<StyledLine> commandLines(const std::span<const SlashCommand* const> 
     }
     std::vector<StyledLine> lines;
     appendChoices(lines, choices, selected, width);
+    return lines;
+}
+
+std::vector<StyledLine> mentionLines(const PathMentions& mentions, const int width) {
+    const std::vector<std::string>& paths = mentions.matches();
+    std::vector<StyledLine> lines;
+    const std::size_t rows = std::min(paths.size(), maximum_overlay_rows);
+    const std::size_t start = firstShown(paths.size(), mentions.selected());
+    for (std::size_t index = start; index < start + rows; ++index) {
+        // The end of a path says more than its start.
+        std::string_view path = paths[index];
+        const int columns = std::max(width - 4, 1);
+        const bool shortened = textWidth(path) > columns;
+        while (textWidth(path) > columns) path.remove_prefix(decodeCodepoint(path, 0).second);
+        lines.push_back(choicePrefix(concat({shortened ? "…" : "", path}), index == mentions.selected()));
+    }
     return lines;
 }
 

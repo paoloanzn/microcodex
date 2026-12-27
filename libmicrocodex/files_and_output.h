@@ -102,17 +102,25 @@ public:
         while (directory_) {
             errno = 0;
             // NOLINTNEXTLINE(concurrency-mt-unsafe): safe for a stream of one thread.
-            const dirent* entry = ::readdir(directory_.get());
-            if (entry == nullptr) {
+            entry_ = ::readdir(directory_.get());
+            if (entry_ == nullptr) {
                 error_ = errno;
                 directory_.reset();
                 break;
             }
             // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay): a C string.
-            const std::string_view name = entry->d_name;
+            const std::string_view name = entry_->d_name;
             if (name != "." && name != "..") return std::string(name);
         }
         return std::nullopt;
+    }
+    // Whether the last name is a directory, or a link to one.
+    [[nodiscard]] bool isDirectory() const {
+        if (entry_->d_type != DT_LNK && entry_->d_type != DT_UNKNOWN) return entry_->d_type == DT_DIR;
+        struct stat info {};
+        // An open stream has a descriptor, and d_name is a C string.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay,clang-analyzer-unix.StdCLibraryFunctions)
+        return ::fstatat(::dirfd(directory_.get()), entry_->d_name, &info, 0) == 0 && S_ISDIR(info.st_mode);
     }
     // The errno of the failure that ended the list early, or zero.
     [[nodiscard]] int error() const { return error_; }
@@ -122,6 +130,7 @@ private:
         void operator()(DIR* directory) const { ::closedir(directory); }
     };
     std::unique_ptr<DIR, Close> directory_;
+    const dirent* entry_ = nullptr;
     int error_;
 };
 
