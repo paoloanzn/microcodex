@@ -54,7 +54,7 @@ The others, such as `ResetConversation`, are listed under
 
 ## 2. Write the function
 
-Add it to [`builtin-commands.cpp`](../../builtin-commands.cpp), next to the
+Add it to [`builtin-commands.cpp`](../../libmicrocodex/sessions/builtin-commands.cpp), next to the
 other `…Command()` functions:
 
 ```cpp
@@ -271,9 +271,9 @@ if the command makes sense then: `snapshot.agent` is empty, and `Session` refuse
 Add an effect when a session has to do something it cannot do yet. Do not make
 `session.cpp` or a front end check for a command's name.
 
-1. In [`slash-command.h`](../../slash-command.h), define a struct with the
+1. In [`slash-command.h`](../../libmicrocodex/sessions/slash-command.h), define a struct with the
    data it needs, and add it to the `CommandEffect` variant.
-2. In [`session.cpp`](../../session.cpp), add a `Session::apply()` for the struct. The
+2. In [`session.cpp`](../../libmicrocodex/sessions/session.cpp), add a `Session::apply()` for the struct. The
    build fails until you do. `apply(const StopBackgroundCommand&)` is a short
    one to copy.
 3. If it needs the agent to be idle, leave the command's `.during_turn` unset.

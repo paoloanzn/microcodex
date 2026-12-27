@@ -19,7 +19,7 @@ CI runs these checks:
 | Format | Ubuntu 24.04 | `make format-check` with clang-format 18. |
 | Lint (clang-tidy, -Werror) | Ubuntu 24.04 | `make lint` with clang-tidy 19. Every finding is an error. |
 | Lint scripts | Ubuntu 24.04 | `shellcheck` on `install.sh`, `launcher.sh`, `macos/build-app.sh` and `tests/*.sh`. `ruby -wc` on every Ruby test file, failing on any warning. |
-| Verify x86_64-unknown-linux-gnu | Debian 12 container on x86_64 | Installer syntax, build with `WERROR=1` and `make test`, then the static release executable: `make static WERROR=1`, `make test-static`, a check that it loads no shared library, and the release archive. |
+| Verify x86_64-unknown-linux-gnu | Debian 12 container on x86_64 | Installer syntax, build with `WERROR=1`, also of the [library](../concepts/architecture.md#libmicrocodex-in-other-applications), and `make test`, then the static release executable: `make static WERROR=1`, `make test-static`, a check that it loads no shared library, and the release archive. |
 | Verify aarch64-unknown-linux-gnu | Debian 12 container on arm64 | The same, on arm64. |
 | Verify aarch64-apple-darwin | macOS 26, Apple Silicon | Installer syntax, build with `WERROR=1`, `make test`, Swift integration tests and the release archive. |
 | Verify x86_64-apple-darwin | macOS 26, Intel | The same, on Intel. |

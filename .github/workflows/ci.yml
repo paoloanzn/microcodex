@@ -268,7 +268,7 @@ jobs:
           ./install.sh --help >/dev/null
 
       - name: Build
-        run: ccache --zero-stats && make --jobs "$(nproc)" all WERROR=1
+        run: ccache --zero-stats && make --jobs "$(nproc)" all lib WERROR=1
 
       - name: Test
         run: make test
@@ -675,7 +675,7 @@ jobs:
           ./install.sh --help >/dev/null
 
       - name: Build
-        run: ccache --zero-stats && make --jobs "$(sysctl -n hw.ncpu)" all WERROR=1
+        run: ccache --zero-stats && make --jobs "$(sysctl -n hw.ncpu)" all lib WERROR=1
 
       - name: Test
         run: make test

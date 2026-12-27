@@ -133,6 +133,10 @@ The executable is written to `build/microcodex`. Run the test suite with `make t
 
 `make` links the system's C and C++ libraries. The Linux release executables come from `make static` instead: one static file on musl and LLVM's libc++, which loads no shared library and so keeps a session's memory around 1 MiB. It needs [zig](https://ziglang.org) 0.14.1 for its bundled clang (`make static ZIG=/path/to/zig` when `zig` is not on `PATH`) and writes `build/static/microcodex`; `make test-static` tests it.
 
+### Using MicroCodex in your own application
+
+Everything but the user interface is a library, libmicrocodex, with a C API that other languages can call. `make lib` builds `build/libmicrocodex.a` and a shared library; the API is in [`libmicrocodex/microcodex.h`](libmicrocodex/microcodex.h). See [libmicrocodex in other applications](docs/concepts/architecture.md#libmicrocodex-in-other-applications).
+
 ## Known bugs and issues
 
 - [View all issues](https://github.com/paoloanzn/microcodex/issues)

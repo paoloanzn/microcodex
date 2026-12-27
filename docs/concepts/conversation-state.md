@@ -123,7 +123,7 @@ for what is kept.
 
 ## The file on disk
 
-`ConversationFile` (`conversation.h`) is the only durable copy of a
+`ConversationFile` (`jsonl-file.h`) is the only durable copy of a
 conversation. It is a JSONL file at `$CODEX_HOME/conversations/<id>.jsonl`:
 one JSON record per line, appended and never rewritten.
 
