@@ -82,6 +82,56 @@ Hello, world!
 STDOUT
 STDERR
 
+expect_process "T2.27: --fast asks for the priority tier and wins over MICROCODEX_FAST" 0 \
+    run_with_mock fast env CODEX_HOME="$prompt_home" MICROCODEX_FAST=0 PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex --fast Say hello <<'STDOUT' 3<<'STDERR'
+Hello, world!
+STDOUT
+STDERR
+
+expect_process "T2.28: MICROCODEX_FAST=1 turns fast mode on" 0 \
+    run_with_mock fast env CODEX_HOME="$prompt_home" MICROCODEX_FAST=1 PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex Say hello <<'STDOUT' 3<<'STDERR'
+Hello, world!
+STDOUT
+STDERR
+
+expect_process "T2.29: without a choice, a model is not fast unless the catalog says so" 0 \
+    run_with_mock standard-speed env CODEX_HOME="$prompt_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex Say hello <<'STDOUT' 3<<'STDERR'
+Hello, world!
+STDOUT
+STDERR
+
+expect_process "T2.30: without a choice, a model that is fast by default is fast" 0 \
+    run_with_mock fast env CODEX_HOME="$prompt_home" MICROCODEX_FAST= PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex --model gpt-6-sol Say hello <<'STDOUT' 3<<'STDERR'
+Hello, world!
+STDOUT
+STDERR
+
+expect_process "T2.31: MICROCODEX_FAST=0 turns the default of a model off" 0 \
+    run_with_mock standard-speed env CODEX_HOME="$prompt_home" MICROCODEX_FAST=0 PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex --model gpt-6-sol Say hello <<'STDOUT' 3<<'STDERR'
+Hello, world!
+STDOUT
+STDERR
+
+expect_process "T2.32: --fast on a model without a fast mode warns and goes on" 0 \
+    run_with_mock standard-speed env CODEX_HOME="$prompt_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex --fast --model gpt-5.6-sol Say hello <<'STDOUT' 3<<'STDERR'
+Hello, world!
+STDOUT
+Warning: The models catalog has no fast mode for gpt-5.6-sol. Using standard speed.
+STDERR
+
+expect_process "T2.33: an invalid MICROCODEX_FAST fails with a clear error" 1 \
+    env CODEX_HOME="$prompt_home" MICROCODEX_FAST=yes PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex Say hello <<'STDOUT' 3<<'STDERR'
+STDOUT
+MICROCODEX_FAST must be 1 or 0
+STDERR
+
 agents_home=$TEST_WORKDIR/agents-home
 write_test_credentials "$agents_home" || exit 1
 printf '\n  Answer tersely.\n\n' > "$agents_home/AGENTS.md" || exit 1

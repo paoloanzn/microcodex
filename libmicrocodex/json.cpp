@@ -377,7 +377,7 @@ Value Reader::take(std::expected<Value, std::string> result) {
     return {};
 }
 
-void Reader::fail(const std::initializer_list<std::string_view> message) {
+void Reader::fail(const std::initializer_list<Piece> message) {
     if (!failed_) error_ = concat(message);
     failed_ = true;
 }

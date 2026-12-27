@@ -14,6 +14,7 @@
 #include "libmicrocodex/conversations/history_items.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
+#include "libmicrocodex/model_requests/model_catalog.h"
 #include "libmicrocodex/size_optimization.h"
 
 MICROCODEX_SIZE_BEGIN
@@ -79,12 +80,13 @@ std::string modelRequestBody(const ModelRequestBody& request) {
     body += request.tools;
     body += request.may_call_tools ? R"(],"tool_choice":"auto")" : R"(],"tool_choice":"none")";
     json::append(body,
-                 R"(,"parallel_tool_calls":true,"reasoning":{"effort":$},"store":false,"stream":true,)"
+                 R"(,"parallel_tool_calls":true,"reasoning":{"effort":$},"service_tier":$,"store":false,"stream":true,)"
                  R"("include":["reasoning.encrypted_content"],"prompt_cache_key":$,)"
                  R"("client_metadata":{"x-codex-installation-id":$,"session_id":$,"thread_id":$,)"
                  R"("x-codex-window-id":$}})",
-                 wireReasoningEffort(request.reasoning_effort), request.session_id, request.installation_id,
-                 request.session_id, request.session_id,
+                 wireReasoningEffort(request.reasoning_effort),
+                 json::OmitIfEmpty{request.fast_mode ? fast_service_tier : ""}, request.session_id,
+                 request.installation_id, request.session_id, request.session_id,
                  concat({request.session_id, ":", std::to_string(request.compaction_generation)}));
     return body;
 }

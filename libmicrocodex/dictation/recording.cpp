@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Paolo Anzani
 // SPDX-License-Identifier: Apache-2.0
 
-#include "app/terminal/dictation.h"
+#include "libmicrocodex/dictation/recording.h"
 
 #include <stdio.h>  // NOLINT(modernize-deprecated-headers): POSIX declares popen here.
 
@@ -16,7 +16,6 @@
 #include <cstdio>
 #include <cstring>
 #include <expected>
-#include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -103,8 +102,8 @@ std::string requestBody(std::FILE* audio) {
 
 }  // namespace
 
-Dictation::Dictation(std::string responses_endpoint)
-    : endpoint_(std::move(responses_endpoint)), audio_(std::tmpfile()) {
+Dictation::Dictation(std::string responses_endpoint, OAuthCredentials credentials)
+    : endpoint_(std::move(responses_endpoint)), credentials_(std::move(credentials)), audio_(std::tmpfile()) {
     // From .../backend-api/codex/responses to .../backend-api/transcribe.
     for (const std::string_view part : {"/responses"sv, "/codex"sv}) {
         if (endpoint_.ends_with(part)) endpoint_.resize(endpoint_.size() - part.size());
@@ -139,8 +138,8 @@ void Dictation::finish() {
     });
 }
 
-std::optional<std::expected<std::string, std::string>> Dictation::update() {
-    if (done_) return std::move(result_);
+bool Dictation::done() {
+    if (done_) return true;
     if (recording()) {
         // Linux reports a pipe that nobody reads any more as POLLERR, and macOS
         // as POLLHUP, but only when some event is asked for.
@@ -151,7 +150,7 @@ std::optional<std::expected<std::string, std::string>> Dictation::update() {
             finish();
         }
     }
-    return std::nullopt;
+    return false;
 }
 
 // Runs on the worker thread.
@@ -180,12 +179,15 @@ std::expected<std::string, std::string> Dictation::transcribe(const std::stop_to
             "Nothing was recorded. Dictation needs a microphone the terminal may use and, on Linux, parec or arecord.");
     }
 
-    TRY(credentials, loadOAuthCredentials());
-    if (!credentials) return std::unexpected("Not logged in");
+    if (credentials_.access_token.empty()) {
+        TRY(saved, loadOAuthCredentials());
+        if (!saved) return std::unexpected("Not logged in");
+        credentials_ = std::move(*saved);
+    }
     for (bool renewed = false;; renewed = true) {
         const std::array headers{
-            "Authorization: Bearer " + credentials->access_token,
-            "ChatGPT-Account-ID: " + credentials->account_id,
+            "Authorization: Bearer " + credentials_.access_token,
+            "ChatGPT-Account-ID: " + credentials_.account_id,
             std::string("originator: codex_cli_rs"),
             std::string("Content-Type: multipart/form-data; boundary=microcodex-6e0c1d5b9f3a4827"),
         };
@@ -200,7 +202,7 @@ std::expected<std::string, std::string> Dictation::transcribe(const std::stop_to
             .stop_token = stop,
         });
         if (!response) return std::unexpected("Could not transcribe the recording: " + response.error().message);
-        if (response->status == 401 && !renewed && renewAccessToken(credentials->access_token, credentials->account_id))
+        if (response->status == 401 && !renewed && renewAccessToken(credentials_.access_token, credentials_.account_id))
             continue;
         const auto text = json::stringAt(response->body, {"text"});
         if (!response->succeeded() || !text) {

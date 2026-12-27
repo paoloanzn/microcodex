@@ -242,7 +242,8 @@ the user explicitly asks for sub-agents, delegation or parallel agents.
 
 "Current" includes changes made with `/model` and `/effort`: the tool reads
 them from the session's `CodexApi`, through the `ToolConnection` they share. A sub-agent, new or resumed, also gets the context window
-set with `/context` or `MICROCODEX_CONTEXT_WINDOW_TOKENS`.
+set with `/context` or `MICROCODEX_CONTEXT_WINDOW_TOKENS`, and
+[fast mode](cli.md#fast-mode) as it was turned on or off for the session.
 
 The output is a JSON object:
 

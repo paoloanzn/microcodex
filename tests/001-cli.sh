@@ -12,14 +12,17 @@ Usage:
   microcodex --ui (macOS)
   microcodex list
   microcodex show ID
-  microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
-  microcodex [--model MODEL] [--effort EFFORT]
-  microcodex [--model MODEL] [--effort EFFORT] PROMPT
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] resume ID [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] PROMPT
 
 Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
+
+Fast mode answers faster and can use more of your plan. Not every model has it.
+  MICROCODEX_FAST=1 or 0 turns it on or off when --fast is absent.
 STDOUT
 STDERR
 
@@ -31,14 +34,17 @@ Usage:
   microcodex --ui (macOS)
   microcodex list
   microcodex show ID
-  microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
-  microcodex [--model MODEL] [--effort EFFORT]
-  microcodex [--model MODEL] [--effort EFFORT] PROMPT
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] resume ID [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] PROMPT
 
 Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
+
+Fast mode answers faster and can use more of your plan. Not every model has it.
+  MICROCODEX_FAST=1 or 0 turns it on or off when --fast is absent.
 STDOUT
 --model requires a model name
 STDERR
@@ -51,14 +57,17 @@ Usage:
   microcodex --ui (macOS)
   microcodex list
   microcodex show ID
-  microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
-  microcodex [--model MODEL] [--effort EFFORT]
-  microcodex [--model MODEL] [--effort EFFORT] PROMPT
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] resume ID [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] PROMPT
 
 Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
+
+Fast mode answers faster and can use more of your plan. Not every model has it.
+  MICROCODEX_FAST=1 or 0 turns it on or off when --fast is absent.
 STDOUT
 --model requires a model name
 STDERR
@@ -90,14 +99,17 @@ Usage:
   microcodex --ui (macOS)
   microcodex list
   microcodex show ID
-  microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
-  microcodex [--model MODEL] [--effort EFFORT]
-  microcodex [--model MODEL] [--effort EFFORT] PROMPT
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] resume ID [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] PROMPT
 
 Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
+
+Fast mode answers faster and can use more of your plan. Not every model has it.
+  MICROCODEX_FAST=1 or 0 turns it on or off when --fast is absent.
 STDOUT
 --effort requires an effort value (expected one of: none, minimal, low, medium, high, xhigh, max, ultra, persistent)
 STDERR
@@ -110,14 +122,17 @@ Usage:
   microcodex --ui (macOS)
   microcodex list
   microcodex show ID
-  microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
-  microcodex [--model MODEL] [--effort EFFORT]
-  microcodex [--model MODEL] [--effort EFFORT] PROMPT
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] resume ID [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] PROMPT
 
 Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
+
+Fast mode answers faster and can use more of your plan. Not every model has it.
+  MICROCODEX_FAST=1 or 0 turns it on or off when --fast is absent.
 STDOUT
 --effort: unsupported reasoning effort 'turbo' (expected one of: none, minimal, low, medium, high, xhigh, max, ultra, persistent)
 STDERR
@@ -130,14 +145,17 @@ Usage:
   microcodex --ui (macOS)
   microcodex list
   microcodex show ID
-  microcodex [--model MODEL] [--effort EFFORT] resume ID [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] --continue [PROMPT]
-  microcodex [--model MODEL] [--effort EFFORT] serve [resume ID]
-  microcodex [--model MODEL] [--effort EFFORT]
-  microcodex [--model MODEL] [--effort EFFORT] PROMPT
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] resume ID [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast]
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] PROMPT
 
 Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
+
+Fast mode answers faster and can use more of your plan. Not every model has it.
+  MICROCODEX_FAST=1 or 0 turns it on or off when --fast is absent.
 STDOUT
 --effort requires an effort value (expected one of: none, minimal, low, medium, high, xhigh, max, ultra, persistent)
 STDERR
