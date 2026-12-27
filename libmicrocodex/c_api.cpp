@@ -51,6 +51,7 @@ struct microcodex_tool_call {
 struct microcodex_config {
     std::string model{microcodex::default_coding_model};
     std::string reasoning_effort = "medium";
+    std::optional<bool> fast_mode;
     std::optional<std::string> instructions;
     microcodex::OAuthCredentials credentials;
     std::string endpoint;
@@ -197,6 +198,7 @@ std::expected<CodexApiConfig, std::string> agentConfig(const microcodex_config& 
     }
     if (from.instructions) config.instructions = *from.instructions;
     config.reasoning_effort = from.reasoning_effort;
+    config.fast_mode = from.fast_mode;
     if (!from.endpoint.empty()) config.endpoint = from.endpoint;
     config.tools.insert(config.tools.end(), from.tools.begin(), from.tools.end());
     config.interactive = true;
@@ -309,6 +311,7 @@ bool microcodex_config_set_reasoning_effort(microcodex_config* config, const cha
         return {};
     });
 }
+void microcodex_config_set_fast_mode(microcodex_config* config, const bool on) { config->fast_mode = on; }
 void microcodex_config_set_credentials(microcodex_config* config, const char* access_token, const char* account_id) {
     config->credentials.access_token = text(access_token);
     config->credentials.account_id = text(account_id);
@@ -350,6 +353,9 @@ bool microcodex_agent_set_model(microcodex_agent* agent, const char* model, char
 }
 bool microcodex_agent_set_reasoning_effort(microcodex_agent* agent, const char* effort, char** error) {
     return succeeds(error, [&] { return agent->api.setReasoningEffort(text(effort)); });
+}
+bool microcodex_agent_set_fast_mode(microcodex_agent* agent, const bool on, char** error) {
+    return succeeds(error, [&] { return agent->api.setFastMode(on); });
 }
 bool microcodex_agent_reset(microcodex_agent* agent, char** error) {
     return succeeds(error, [agent] { return agent->api.resetConversation(); });

@@ -97,6 +97,9 @@ MICROCODEX_API void microcodex_config_set_instructions(microcodex_config* config
 MICROCODEX_API void microcodex_config_set_model(microcodex_config* config, const char* model);
 /* One of the values `microcodex --help` lists, such as "low" or "high". */
 MICROCODEX_API bool microcodex_config_set_reasoning_effort(microcodex_config* config, const char* effort, char** error);
+/* Fast mode answers faster and can use more of the user's plan. Until it is set,
+ * each model has its own default. A model without a fast mode ignores it. */
+MICROCODEX_API void microcodex_config_set_fast_mode(microcodex_config* config, bool on);
 /* Uses these instead of the saved login. `account_id` can be NULL. */
 MICROCODEX_API void microcodex_config_set_credentials(microcodex_config* config, const char* access_token,
                                                       const char* account_id);
@@ -189,6 +192,8 @@ MICROCODEX_API void microcodex_agent_interrupt(microcodex_agent* agent);
 
 MICROCODEX_API bool microcodex_agent_set_model(microcodex_agent* agent, const char* model, char** error);
 MICROCODEX_API bool microcodex_agent_set_reasoning_effort(microcodex_agent* agent, const char* effort, char** error);
+/* Also fails when it is turned on for a model without a fast mode. */
+MICROCODEX_API bool microcodex_agent_set_fast_mode(microcodex_agent* agent, bool on, char** error);
 /* Forgets the conversation. The next message starts a new one. */
 MICROCODEX_API bool microcodex_agent_reset(microcodex_agent* agent, char** error);
 
