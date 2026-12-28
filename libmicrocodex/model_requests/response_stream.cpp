@@ -31,6 +31,7 @@ namespace microcodex {
 namespace {
 
 constexpr std::string_view incomplete_response_prefix = "The Codex response was incomplete: ";
+constexpr std::string_view stream_closed_message = "Codex stream closed before response.completed";
 
 // State belongs to one HTTP attempt. Callbacks can accumulate a partial
 // response and emit deltas, but have no access to the conversation history.
@@ -223,6 +224,8 @@ std::expected<void, HttpError> receiveModelStream(const ModelRequest& request, S
         },
         receiveResponseBody, receiveResponseHeader, &state);
     if (!response) {
+        // The reply is whole, so losing the connection after it changes nothing.
+        if (state.completed && response.error().retryable) return {};
         response.error().retryable |= state.rate_limited;
         return std::unexpected(std::move(response.error()));
     }
@@ -238,7 +241,8 @@ std::expected<void, HttpError> receiveModelStream(const ModelRequest& request, S
     }
     auto final_event = finishSse(state);
     if (!final_event) return std::unexpected(HttpError{.message = std::move(final_event.error())});
-    if (!state.completed) return std::unexpected(HttpError{.message = "Codex stream closed before response.completed"});
+    if (!state.completed)
+        return std::unexpected(HttpError{.message = std::string(stream_closed_message), .retryable = true});
     return {};
 }
 
@@ -272,10 +276,19 @@ std::expected<void, std::string> streamModelResponse(ModelRequest request, std::
             }
             completed.error().message += ". Could not renew the login: " + renewal.error();
         }
+        const bool retry = !completed && completed.error().retryable && attempt < (state.rate_limited ? 6U : 3U);
+        if (retry && !state.response.text.empty() && listener.restart != nullptr)
+            listener.restart(listener.context, completed.error().message);
+        // An attempt that brought nothing does not replace the part of the
+        // reply that an earlier one did, which the user has seen.
+        if (completed || !state.response.text.empty() || !state.output_items.empty()) {
+            received = {.response = std::move(state.response),
+                        .output_items = std::move(state.output_items),
+                        .turn_state = std::move(state.turn_state)};
+        }
         // Retry this sampling round, never the tools that produced its input.
-        // Once the stream has produced text or items we cannot replay it transparently.
-        if (!completed && completed.error().retryable && attempt < (state.rate_limited ? 6U : 3U) &&
-            state.response.text.empty() && state.output_items.empty() && !state.completed) {
+        // The tool calls of a cut reply have not run, so it can start over.
+        if (retry) {
             std::mutex mutex;
             std::unique_lock lock(mutex);
             std::condition_variable_any wake;
@@ -284,9 +297,6 @@ std::expected<void, std::string> streamModelResponse(ModelRequest request, std::
                           [] { return false; });
             continue;
         }
-        received = {.response = std::move(state.response),
-                    .output_items = std::move(state.output_items),
-                    .turn_state = std::move(state.turn_state)};
         if (completed) return {};
         return std::unexpected(std::move(completed.error().message));
     }
@@ -297,7 +307,7 @@ bool isContextLimitError(const std::string_view error) {
 }
 
 bool isResumableError(const std::string_view error) {
-    return error == concat({incomplete_response_prefix, "max_output_tokens"}) ||
+    return error == concat({incomplete_response_prefix, "max_output_tokens"}) || error == stream_closed_message ||
            error.starts_with("HTTP request failed: ") || error.starts_with("Codex API returned HTTP 5") ||
            error.starts_with("Codex API returned HTTP 429");
 }

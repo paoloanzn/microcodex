@@ -52,7 +52,8 @@ the CLI, credential loading, request construction, SSE handling, tool
 execution, transcript replay, and final output together.
 `tests/009-transient-errors.sh` exercises retry behavior. The fixture closes a
 socket before sending headers or partway through a declared response body,
-and can return HTTP 503 on selected attempts. The tests check the retry
+resets the connection during and after a reply, and can return HTTP 503 on
+selected attempts. The tests check the retry
 delays, compare the requests sent after a tool call, and verify that recovery
 leaves one clean saved turn. A stream that drops after tool calls must not run
 them, and the next request, also after reopening the conversation, must have

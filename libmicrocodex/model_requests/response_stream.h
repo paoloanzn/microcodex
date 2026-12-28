@@ -45,6 +45,8 @@ struct ModelRequest {
 // Receives the text of the answer while it arrives.
 struct TextListener {
     void (*receive)(const void* context, std::string_view text) = nullptr;
+    // The reply was cut by `error`, and what comes next is a new one.
+    void (*restart)(const void* context, std::string_view error) = nullptr;
     const void* context = nullptr;
 };
 
@@ -55,7 +57,7 @@ std::expected<void, std::string> streamModelResponse(const ModelRequest& request
 // The same, but tries again after a failure that may pass, and renews the login
 // once when the server refuses the access token, which replaces
 // `access_token`. `received` is what the model sent, also when the request
-// fails after part of it.
+// fails after part of it: then it is from the last attempt that got any.
 std::expected<void, std::string> streamModelResponse(ModelRequest request, std::string& access_token,
                                                      std::string_view account_id, TextListener listener,
                                                      ModelResponse& received);

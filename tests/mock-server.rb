@@ -477,11 +477,11 @@ def validate_scenario!(scenario, request_number, payload)
     inputs = payload.fetch("input")
     assert(inputs.any? { |item| item.dig("content", 0, "text")&.include?("<turn_aborted>") },
            "resumed request did not include the aborted turn marker")
-  when "stream-error", "stream-drop"
+  when "stream-error", "stream-drop", "stream-reset"
     validate_coding_tools!(payload)
   when "tool-drop"
     validate_coding_tools!(payload)
-    if request_number == 2
+    if request_number == 5
       assert(payload.fetch("input").include?({"type" => "function_call_output", "call_id" => "call_write",
                                               "output" => "Created result.txt"}),
              "the interrupted turn lost an earlier tool result")
@@ -1133,6 +1133,7 @@ def response_for(scenario, request_number)
     # The test kills the client when it sees the file, during its second request.
     [200, "OK", "text/event-stream", request_number.zero? ? tool_call_response : message_response("Resumed")]
   when "remote-503", "interrupt-retry" then service_unavailable
+  when "stream-drop" then nil # After the first attempt, close the socket before sending any headers.
   when "remote-continue"
     [200, "OK", "text/event-stream", message_response("Continued after remote failure")]
   when "tool-drop"
@@ -1340,9 +1341,9 @@ abort "usage: mock-server.rb SCENARIO PORT_FILE REQUEST_DIR" unless ARGV.length 
 scenario, port_file, request_directory = ARGV
 expected_requests = if COMPACTION_STEPS.key?(scenario)
                       COMPACTION_STEPS.fetch(scenario).length
-                    elsif %w[context-error-retry compaction-resume hooks steer background-serve rate-limit crash tool-drop].include?(scenario)
+                    elsif %w[context-error-retry compaction-resume hooks steer background-serve rate-limit crash stream-reset].include?(scenario)
                       3
-                    elsif %w[remote-503 tool-write-retry keybindings].include?(scenario)
+                    elsif %w[remote-503 stream-drop tool-write-retry keybindings].include?(scenario)
                       4
                     elsif %w[interrupt-retry hook-deny hook-steer hook-timeout hook-safety hook-free-read].include?(scenario)
                       2
@@ -1354,7 +1355,7 @@ expected_requests = if COMPACTION_STEPS.key?(scenario)
                       4
                     elsif scenario == "background-prompt"
                       100
-                    elsif %w[workspace-snapshots fast-serve].include?(scenario)
+                    elsif %w[workspace-snapshots fast-serve tool-drop].include?(scenario)
                       6
                     elsif scenario == "sub-agent"
                       5
@@ -1461,9 +1462,12 @@ while request_number < expected_requests
 
       record = "#{request_line}\r\n#{headers.inspect}\r\n\r\n#{body}"
       File.binwrite(File.join(request_directory, "request-#{request_number + 1}.txt"), record)
-      if scenario == "tool-write-retry" && request_number >= 2
+      if (scenario == "tool-write-retry" && request_number >= 2) || (scenario == "tool-drop" && request_number.between?(2, 4))
         assert(record.b == File.binread(File.join(request_directory, "request-2.txt")),
                "retry changed the post-tool request")
+      elsif %w[stream-drop stream-reset].include?(scenario) && request_number.positive?
+        assert(record.b == File.binread(File.join(request_directory, "request-1.txt")),
+               "the request after a cut reply is not the same")
       elsif scenario == "rate-limit"
         now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         assert(request_number.zero? || now - last_attempt_at >= 1.95, "retry arrived too soon")
@@ -1512,10 +1516,9 @@ while request_number < expected_requests
         rescue Errno::EPIPE, Errno::ECONNRESET
           nil
         end
-      elsif (scenario == "stream-drop" && request_number.zero?) || (scenario == "tool-drop" && request_number == 1)
+      elsif (scenario == "stream-drop" && request_number.zero?) || (scenario == "tool-drop" && request_number.between?(1, 4))
         # Declare more bytes than sent, then drop the connection: the client
-        # must treat this as a transport failure and abort the turn without
-        # retrying.
+        # must treat this as a transport failure and ask again.
         partial = if scenario == "tool-drop"
                     dropped_calls_events
                   else
@@ -1527,6 +1530,20 @@ while request_number < expected_requests
           "Content-Length: #{partial.bytesize + 512}\r\n\r\n" \
           "#{partial}"
         )
+        socket.close
+      elsif scenario == "stream-reset"
+        # Reset the connection during the text, close it cleanly after a
+        # complete item, then reset it once the reply is whole.
+        body = case request_number
+               when 0 then sse(type: "response.output_text.delta", delta: "Cut sho")
+               when 1 then sse(type: "response.output_item.done", item: {type: "reasoning", summary: []})
+               else message_response("Whole reply")
+               end
+        socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n#{body}")
+        unless request_number == 1
+          sleep 0.2 # The client reads the body first: a reset may discard it.
+          socket.setsockopt(Socket::Option.linger(true, 0))
+        end
         socket.close
       else
         # Keep the first slash-command turn running long enough for the UI

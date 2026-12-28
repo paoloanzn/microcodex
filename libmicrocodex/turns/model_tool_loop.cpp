@@ -149,14 +149,20 @@ std::expected<void, std::string> CodexApi::performRequest(const std::string& req
         const auto& [api, id] = *static_cast<const std::pair<CodexApi*, std::string_view>*>(context);
         api->emitEvent(CodexEventType::TextDelta, id, text);
     };
-    auto completed =
-        streamModelResponse({.endpoint = config_.endpoint,
-                             .headers = requestHeaders(),
-                             .body = request_body,
-                             .idle_timeout_seconds = config_.idle_timeout_seconds,
-                             .stop_token = stop_token},
-                            config_.access_token, config_.account_id,
-                            emit_events ? TextListener{.receive = show, .context = &turn} : TextListener{}, received);
+    const auto restart = [](const void* context, const std::string_view error) {
+        const auto& [api, id] = *static_cast<const std::pair<CodexApi*, std::string_view>*>(context);
+        // The cut reply is already on the screen or in a pipe, so set the new one apart.
+        api->emitEvent(CodexEventType::TextDelta, id, "\n\n");
+        api->emitEvent(CodexEventType::Notice, id, concat({error, ". Starting the reply over."}));
+    };
+    auto completed = streamModelResponse(
+        {.endpoint = config_.endpoint,
+         .headers = requestHeaders(),
+         .body = request_body,
+         .idle_timeout_seconds = config_.idle_timeout_seconds,
+         .stop_token = stop_token},
+        config_.access_token, config_.account_id,
+        emit_events ? TextListener{.receive = show, .restart = restart, .context = &turn} : TextListener{}, received);
     turn_record_.new_tokens += received.response.new_tokens;
     if (!completed && stop_token.stop_requested()) return std::unexpected(std::string(interrupted_message));
     return completed;

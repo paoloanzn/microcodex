@@ -1,7 +1,7 @@
 #!/bin/sh
 
-# A transient failure can retry the same sampling request until it has output.
-# Once retries are exhausted or output has started, the turn remains resumable.
+# A transient failure repeats the same sampling request, also when it cuts a
+# reply. Once retries are exhausted, the turn remains resumable.
 
 remote_home=$TEST_WORKDIR/remote-home
 write_test_credentials "$remote_home" || exit 1
@@ -32,12 +32,14 @@ STDERR
 drop_home=$TEST_WORKDIR/drop-home
 write_test_credentials "$drop_home" || exit 1
 
-expect_process "T9.4: a mid-stream transport drop aborts the turn without retrying" 1 \
+expect_process "T9.4: a mid-stream drop aborts the turn once the retries fail too" 1 \
     run_with_mock stream-drop env CODEX_HOME="$drop_home" PATH="$TEST_BIN_DIR:$PATH" \
         microcodex --model test-model Survive a mid-stream drop <<'STDOUT' 3<<'STDERR'
 Partial then drop
+
+
 STDOUT
-Agent failed: HTTP request failed: transfer closed with 512 bytes remaining to read
+Agent failed: HTTP request failed: Empty reply from server
 STDERR
 
 set -- "$drop_home"/conversations/*.jsonl
@@ -171,5 +173,41 @@ case_cwd=$tool_drop_project expect_process "T9.14: resume repairs an interrupted
         sh -c 'microcodex resume "$0" continue && ls' "$tool_drop_id" <<'STDOUT' 3<<'STDERR'
 Continued after the drop
 result.txt
+STDOUT
+STDERR
+
+reset_home=$TEST_WORKDIR/reset-home
+write_test_credentials "$reset_home" || exit 1
+# shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
+expect_process "T9.15: a reply cut by a connection reset starts over and completes" 0 \
+    run_with_mock stream-reset env CODEX_HOME="$reset_home" PATH="$TEST_BIN_DIR:$PATH" sh -c '
+        : > "$0"
+        {
+            echo "{\"op\":\"send\",\"text\":\"Survive a reset\"}"
+            attempt=0
+            until grep -q "\"turn_[ci]\|\"error\"" "$0"; do
+                attempt=$((attempt + 1))
+                [ "$attempt" -lt 1000 ] || exit 1
+                sleep 0.01
+            done
+        } | microcodex serve > "$0"
+        sed -n "/turn_started/,\$ { /\"status\"/d; s/\"turn\":\"[^\"]*\"/\"turn\":\"ID\"/; p; }" "$0"' \
+        "$TEST_WORKDIR/reset.log" <<'STDOUT' 3<<'STDERR'
+{"event":"turn_started","turn":"ID"}
+{"event":"text_delta","turn":"ID","text":"Cut sho"}
+{"event":"text_delta","turn":"ID","text":"\n\n"}
+{"event":"notice","turn":"ID","message":"HTTP request failed: Receive failure: Connection reset by peer. Starting the reply over."}
+{"event":"text_delta","turn":"ID","text":"Whole reply"}
+{"event":"turn_completed","turn":"ID","text":"Whole reply"}
+STDOUT
+STDERR
+
+# shellcheck disable=SC2016 # Ruby evaluates the JSONL records.
+expect_process "T9.16: the saved turn holds only the whole reply" 0 \
+    "$RUBY" -rjson -e 'turns = ARGF.each_line.map { |line| JSON.parse(line) }.select { |r| r["type"] == "turn" }
+        puts turns.flat_map { |turn| turn.fetch("items") }.map { |item| item.dig("content", 0, "text") || item["type"] }' \
+        "$reset_home"/conversations/*.jsonl <<'STDOUT' 3<<'STDERR'
+Survive a reset
+Whole reply
 STDOUT
 STDERR

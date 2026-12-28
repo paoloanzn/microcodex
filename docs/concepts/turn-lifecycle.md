@@ -126,10 +126,15 @@ The response is a server-sent event stream. The idle timeout
 (`idle_timeout_seconds`, 300) ends a stream whose average speed stays below
 one byte per second for that many seconds. There is no total time limit.
 
-If a connection fails before the request produces text or a complete output
-item, MicroCodex retries transient errors (such as DNS failures, timeouts,
+MicroCodex retries transient errors (such as DNS failures, timeouts,
 connection drops, and HTTP 500, 502, 503 or 504). It waits 1, 2 and 4 seconds
 before retrying, then reports the last error if all four attempts fail.
+
+A connection can also drop in the middle of a reply. The next attempt sends the
+same request and the reply starts over: the cut one is not saved, and its tool
+calls do not run. If the user has seen some of its text, that text stays on
+screen, followed by a `Notice` with the error. A connection that drops after
+`response.completed` is not an error.
 
 A rate limit, which is HTTP 429 or a `response.failed` event with the code
 `rate_limit_exceeded`, is retried up to six times. Each wait is at least as
@@ -142,9 +147,9 @@ When the server refuses the access token with HTTP 401, MicroCodex
 
 An interrupt cancels the wait. Only the current request is repeated: earlier
 tools do not run again, and a successful retry adds no error or extra user
-message to the conversation. Once output has started, a transport failure
-keeps the partial reply for manual continuation. Other HTTP 4xx responses and
-terminal stream errors do not trigger this backoff.
+message to the conversation. When every attempt fails, the last partial reply is
+kept for manual continuation. Other HTTP 4xx responses and terminal stream
+errors do not trigger this backoff.
 
 ### Streaming the reply
 
@@ -161,7 +166,7 @@ blank line ends the event. `handleEvent()` then acts on the event type:
 
 The response header `x-codex-turn-state` is stored and sent back on the
 following requests of the same turn. A stream that closes before
-`response.completed` is an error.
+`response.completed` counts as a dropped connection.
 
 When the round succeeds, every stored output item is appended to
 `context_.items`. If the round has function calls, they run next, and their
