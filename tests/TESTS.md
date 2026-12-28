@@ -80,7 +80,9 @@ runs inside this repository, so `tests/run.sh` sets
 about a pull request. It prints the file that `TEST_PULL_REQUEST_FILE` names.
 The path mention scenario types `@` mentions in a scratch directory. The mock
 server checks the paths that Enter and Tab inserted, and a file made after a
-folder was read shows that going back to the folder does not read it again.
+folder was read shows that going back to the folder does not read it again. It
+then types `$` mentions of skills, and the server checks which skills came with
+each message.
 Serve scenarios drive `microcodex serve` through stdin and compare its JSON
 event lines: a tool turn with edit display data, rejected commands, an
 interrupt sent on stdin followed by a turn that continues the conversation, and

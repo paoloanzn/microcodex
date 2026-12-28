@@ -23,6 +23,7 @@
 #include "libmicrocodex/command_execution/user_shell.h"
 #include "libmicrocodex/conversations/jsonl_log.h"
 #include "libmicrocodex/hooks/execution.h"
+#include "libmicrocodex/instructions/skill_discovery.h"
 #include "libmicrocodex/login/saved_credentials.h"
 #include "libmicrocodex/model_requests/model_catalog.h"
 #include "libmicrocodex/model_requests/response_stream.h"
@@ -43,6 +44,8 @@ struct CodexApiConfig {
     // input with it as a user message. It is never added to the history or
     // saved, so a resumed conversation always uses the current files.
     std::string user_instructions;
+    // The skills that a message can call with `$name`. See mentionedSkills().
+    std::vector<SkillMetadata> skills;
     // User-facing thinking effort, one of reasoningEffortValues(). It is
     // sent as "reasoning": {"effort": ...}, except that "persistent" is sent
     // as "disabled" and "ultra" as "max".
@@ -262,6 +265,9 @@ public:
     [[nodiscard]] std::optional<bool> fastModeChoice() const override;
     [[nodiscard]] std::size_t requestedContextWindow() const override;
 
+    // They stay as they are, so they can be read from any thread.
+    [[nodiscard]] std::span<const SkillMetadata> skills() const { return config_.skills; }
+
 private:
     static constexpr std::string_view interrupted_message = "Codex turn was interrupted";
 
@@ -309,6 +315,8 @@ private:
     // Refuses `action` while a turn is running. The caller holds turn_mutex_.
     [[nodiscard]] std::expected<void, std::string> requireIdle(std::string_view action) const;
     HookTurn hookTurn(std::string_view id, const std::stop_token& token) const;
+    // Adds a message to the context, and after it the skills it calls.
+    void addUserMessage(std::string_view turn_id, std::string_view message);
     // Adds a queued steering message to the turn unless a hook blocks it.
     void readSteer(const HookTurn& turn);
     void emitEvent(CodexEventType type, std::string_view turn_id, std::string_view text) const;

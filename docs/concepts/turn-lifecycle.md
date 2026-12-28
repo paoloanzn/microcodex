@@ -72,6 +72,25 @@ The body is built by `CodexApi::buildRequestBody()`:
 | `prompt_cache_key` | The session ID, which is the conversation ID. |
 | `client_metadata` | Installation, session, thread and window IDs. The window ID is `<session>:<compaction generation>`. |
 
+### Called skills
+
+`CodexApi::addUserMessage()` adds a message to the context, at the start of a
+turn or when it steers one. For each skill that `mentionedSkills()` finds in it,
+a user message with the whole `SKILL.md` follows, in the format of Codex:
+
+```text
+<skill>
+<name>deploy</name>
+<path>/home/me/.agents/skills/deploy/SKILL.md</path>
+…
+</skill>
+```
+
+These messages are saved with the turn, but a front end does not show them.
+[Compaction](context-compaction.md) does not keep them as messages of the user.
+A skill that cannot be read is a notice, and the turn goes on. The news that a
+background command ended calls no skills.
+
 ### AGENTS.md files
 
 At startup `setUpCodingAgent()` calls `loadInstructions()`

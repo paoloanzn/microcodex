@@ -241,6 +241,15 @@ its names. When that folder does not exist, the closest one above it is used, so
 - **Little new code.** The list is drawn by `pickerLines()` and selected with the
   command menu's `command_selection_`.
 
+### Skill mentions
+
+`TerminalUi::findSkills()` runs before a frame is drawn, when anything has
+changed. When the word that ends at the cursor starts with `$`, it asks
+`microcodex_session_find_skills()` for the matches, best first. The library
+decides which skills match and what text calls each one, because it also reads
+that text in the message. The list shares `command_selection_` and
+`pickerLines()` with the path mentions.
+
 ### Dictation
 
 Ctrl-G starts `TerminalUi::dictation_`, a `microcodex_dictation`, and the main

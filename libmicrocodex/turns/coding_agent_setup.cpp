@@ -21,7 +21,8 @@ namespace microcodex {
 
 void setUpCodingAgent(CodexApiConfig& config, const bool interactive, std::string sub_agent_program) {
     config.instructions = std::string(codingAgentSystemPrompt());
-    config.instructions += availableSkillsInstructions();
+    config.skills = discoverCodexSkills();
+    config.instructions += availableSkillsInstructions(config.skills);
     config.user_instructions = loadInstructions();
     config.tool_connection = std::make_shared<ToolConnection>();
     config.tool_connection->sub_agent_program = std::move(sub_agent_program);

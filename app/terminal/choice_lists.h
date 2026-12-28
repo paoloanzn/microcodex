@@ -53,6 +53,8 @@ struct OpenQuestions {
 std::vector<ui::StyledLine> pickerLines(const Picker& picker, int width);
 // The menu of the slash commands that match what the user typed.
 std::vector<ui::StyledLine> commandLines(std::span<const microcodex_command> commands, std::size_t selected, int width);
+// The menu of the skills that match what the user typed.
+Picker skillPicker(std::span<const microcodex_skill> skills, int width);
 // The question being answered, its options and the "Other" row.
 std::vector<ui::StyledLine> questionLines(const OpenQuestions& open, int width);
 

@@ -322,7 +322,7 @@ the Codex CLI, so the two share credentials, global instructions and skills.
 | `AGENTS.md` | Instructions for every project, read at startup and sent in the first message of every request, before those of [the project](../concepts/turn-lifecycle.md#agentsmd-files). At most 32 KiB is used; a longer file ends with a `<truncated>` note to the model. |
 | `AGENTS.override.md` | Used instead of `AGENTS.md` when it exists and is not blank. |
 | `conversations/` | One `<id>.jsonl` file per conversation, and `<id>.jsonl.turn` while [a turn runs](conversation-files.md#the-running-turn). The directory has mode `0700` and each file `0600`. Format: [conversation files](conversation-files.md). |
-| `skills/` | Skills, read at startup. Every `SKILL.md` up to 6 directory levels deep whose YAML front matter has a `name` (at most 128 characters) and a `description` (at most 1024) is listed in the model's instructions with its absolute path. Files over 1 MiB are skipped. |
+| `skills/` | Skills, read at startup. Every `SKILL.md` up to 6 directory levels deep whose YAML front matter has a `name` (at most 128 characters) and a `description` (at most 1024) is listed in the model's instructions with its absolute path. Files over 1 MiB are skipped. Skills are also read from `~/.agents/skills`, `/etc/codex/skills`, and from `.agents/skills` and `.codex/skills` in each directory from the root of the git repository down to the working directory; outside a repository, only in the working directory. See [calling skills](#calling-skills). |
 
 The `bash` tool also creates one temporary file per process,
 `microcodex-shell-snapshot.XXXXXX` in the system temporary directory, and
@@ -379,6 +379,33 @@ reached. `~` is replaced with the path of your home folder as you type it. Left 
 
 The message has only the path, as in `@src/main.cpp` or `@"my file.txt"`. The
 model reads the file when it needs it.
+
+### Calling skills
+
+Type `$` at the start of a word to list the [skills](#files). More letters
+filter the list: they must be in the name in the same order, and names that
+start with them come first. Up and Down select, Enter and Tab insert, and Esc
+closes the list. Enter on a name that is already typed in full sends the
+message.
+
+A message that has `$name` anywhere in it gives the model the whole `SKILL.md`
+of that skill, right after the message. This also works in a one-shot prompt,
+in `serve` and in a message that steers a running turn. In a shell, put the
+prompt in single quotes, so that the shell leaves the `$` alone:
+
+```shell
+microcodex '$deploy to staging'
+```
+
+The rules are Codex's:
+
+- The name must match exactly, and ends at the first character that is not an
+  ASCII letter, a digit, `-`, `_` or `:`.
+- The names of common variables, such as `$HOME` and `$PATH`, call nothing.
+- When two skills have the same name, `$name` calls neither. The list then
+  inserts a link that says which one: `[$name](/path/to/SKILL.md)`.
+- A skill whose `agents/openai.yaml` has `allow_implicit_invocation: false` is
+  not in the model's list of skills. Only `$name` calls it.
 
 ### Dictation
 

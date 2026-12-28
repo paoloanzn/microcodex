@@ -108,12 +108,15 @@ read at startup and sent with every request; at most 32 KiB of each is used.
 
 ### Using Codex skills
 
-MicroCodex discovers the same filesystem skills installed for Codex under
-`$CODEX_HOME/skills`, or `~/.codex/skills` when `CODEX_HOME` is unset. Each
-skill must have a `SKILL.md` with YAML frontmatter containing a `name` and
-`description`. Skill metadata is added to the agent instructions at session
-startup; the complete skill is read only when its name or description matches
-the task.
+MicroCodex finds the skills you have for Codex: in `~/.codex/skills` (or
+`$CODEX_HOME/skills`), in `~/.agents/skills`, and in the `.agents/skills` and
+`.codex/skills` folders of the project. Each skill is a folder with a `SKILL.md` that starts
+with YAML front matter containing a `name` and a `description`.
+
+Type `$` to list them, and call one anywhere in a message, as in
+`$deploy to staging`. The model also uses a skill on its own when the task
+matches its name or description. See
+[calling skills](docs/reference/cli.md#calling-skills).
 
 ### Command hooks
 

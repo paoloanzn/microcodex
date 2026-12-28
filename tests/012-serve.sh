@@ -118,12 +118,14 @@ STDERR
 
 # The error a bad command gets shows that the messages before it were read.
 # The first turn's tool call waits for one, and its final answer for another.
+mkdir -p "$serve_home/skills/steered" || exit 1
+printf -- '---\nname: steered\ndescription: Called by a steering message.\n---\n' > "$serve_home/skills/steered/SKILL.md"
 log=$TEST_WORKDIR/serve-steer.log
 expect_process "T12.5: the model reads joined steering messages after a tool call, and a later one as the next turn" 0 \
     run_with_mock steer env CODEX_HOME="$serve_home" STEER_LOG="$log" PATH="$TEST_BIN_DIR:$PATH" \
         sh -c "$serve_session" serve-session "$log" \
         '{"op":"send","text":"Start steering test"}' "$log tool_started" \
-        '{"op":"send","text":"first"}' '{"op":"send","text":"second"}' '{"op":"tool may end"}' "$log first.n.nsecond" \
+        '{"op":"send","text":"first"}' '{"op":"send","text":"$steered second"}' '{"op":"tool may end"}' "$log first.n.n.steered second" \
         '{"op":"send","text":"third"}' '{"op":"answer may end"}' "$log completed.*Third" \
         <<'STDOUT' 3<<'STDERR'
 {"event":"conversation","id":"ID"}
@@ -132,7 +134,7 @@ expect_process "T12.5: the model reads joined steering messages after a tool cal
 {"event":"tool_started","turn":"ID","call":"call_wait","tool":"bash","args":"{\"command\":\"until grep -q Expec[t]ed \\\"$STEER_LOG\\\"; do sleep 0.01; done\"}"}
 {"event":"error","message":"Expected the op send with a text, command, answer or interrupt"}
 {"event":"tool_finished","turn":"ID","call":"call_wait","tool":"bash","output":"{\"stdout\":\"\",\"stderr\":\"\",\"exit_code\":0}","ok":true}
-{"event":"user_message","turn":"ID","text":"first\n\nsecond"}
+{"event":"user_message","turn":"ID","text":"first\n\n$steered second"}
 {"event":"error","message":"Expected the op send with a text, command, answer or interrupt"}
 {"event":"text_delta","turn":"ID","text":"First answer"}
 {"event":"turn_completed","turn":"ID","text":"First answer"}
@@ -140,6 +142,24 @@ expect_process "T12.5: the model reads joined steering messages after a tool cal
 {"event":"turn_started","turn":"ID"}
 {"event":"text_delta","turn":"ID","text":"Third answer"}
 {"event":"turn_completed","turn":"ID","text":"Third answer"}
+STDOUT
+STDERR
+
+steered_id=$(basename "$(grep -l "Start steering test" "$serve_home"/conversations/*.jsonl)" .jsonl)
+log=$TEST_WORKDIR/serve-skill-history.log
+expect_process "T12.15: a resumed conversation does not show the text of the skills it called" 0 \
+    run_with_mock hooks-models-only env CODEX_HOME="$serve_home" SERVE_RESUME="$steered_id" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -c "$serve_session" serve-session "$log" "$log Third" <<'STDOUT' 3<<'STDERR'
+{"event":"conversation","id":"ID"}
+{"event":"user_message","turn":"ID","text":"Start steering test"}
+{"event":"tool_started","turn":"ID","call":"call_wait","tool":"bash","args":"{\"command\":\"until grep -q Expec[t]ed \\\"$STEER_LOG\\\"; do sleep 0.01; done\"}"}
+{"event":"tool_finished","turn":"ID","call":"call_wait","output":"{\"stdout\":\"\",\"stderr\":\"\",\"exit_code\":0}","ok":true}
+{"event":"user_message","turn":"ID","text":"first\n\n$steered second"}
+{"event":"text_delta","turn":"ID","text":"First answer"}
+{"event":"turn_completed","turn":"ID"}
+{"event":"user_message","turn":"ID","text":"third"}
+{"event":"text_delta","turn":"ID","text":"Third answer"}
+{"event":"turn_completed","turn":"ID"}
 STDOUT
 STDERR
 

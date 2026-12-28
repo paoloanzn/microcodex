@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# Types `@` mentions in the real terminal UI, in the working directory that
+# Types `@` and `$` mentions in the real terminal UI, in the working directory that
 # 014-path-mentions.sh makes. The mock server checks each message, so the list
 # is observed through what Enter and Tab insert.
 
@@ -71,6 +71,16 @@ PTY.spawn(app) do |reader, writer, pid|
   send_message.call("@alpha", escape)
   # A recalled mention opens no list, so Up goes on to older messages.
   send_message.call("\x1b[A", "\x1b[A", "\x1b[A", "!")
+
+  # `$` lists skills. Enter and Tab insert one, and Enter sends a full name.
+  send_message.call("please $DEP", "\r", "staging")
+  send_message.call("$dply", down, "\t", "now")
+  send_message.call("$deploy")
+  # Esc closes the list, and a variable of the shell opens none.
+  send_message.call("$dep", escape)
+  send_message.call("$HOME")
+  # Up goes past a recalled `$dep`, and Down comes back to it, without a list.
+  send_message.call("\x1b[A", "\x1b[A", "\x1b[A", down, "!")
 
   type.call("\x11")
   _, status = Timeout.timeout(5) { Process.wait2(pid) }

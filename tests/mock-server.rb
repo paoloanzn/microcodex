@@ -391,6 +391,17 @@ def validate_scenario!(scenario, request_number, payload)
            "shared Codex skill metadata was not added to the prompt")
     assert(instructions.include?("/skills/test-skill/SKILL.md"),
            "shared Codex skill path was not added to the prompt")
+  when "skills", "skill-link"
+    called = payload.fetch("input").drop(1).map do |item|
+      assert(item["role"] == "user", "a skill was not sent as a user message")
+      text = item.dig("content", 0, "text")
+      name = text[%r{\A<skill>\n<name>(.+)</name>\n<path>/\S+/\1/SKILL\.md</path>\n---\nname: \1\n.*</skill>\z}m, 1]
+      "#{name} #{text[/^Body of \S+ in (\S+)\./, 1]}"
+    end
+    expected = scenario == "skills" ? ["quiet codex", "deploy repo", "older project"] : ["twin user"]
+    assert(called == expected, "the message called #{called}, not #{expected}")
+    catalog = payload.fetch("instructions").scan(/^- (\S+): The \S+ skill\. \(file: /).flatten
+    assert(catalog == %w[deploy home older twin twin unused], "the skills catalog lists #{catalog}")
   when "default-model"
     validate_coding_tools!(payload)
     assert(payload.dig("reasoning", "effort") == "medium",
@@ -511,13 +522,19 @@ def validate_scenario!(scenario, request_number, payload)
            "composer keybindings sent #{last_user_text(payload).inspect}, not #{expected.inspect}")
   when "path-mentions"
     # The folders of the test are in a directory that changes with every run.
-    sent = last_user_text(payload).gsub(%r{/\S*/mentions/}, "/mentions/")
+    called, typed = payload.fetch("input").filter_map { |item| item.dig("content", 0, "text") if item["role"] == "user" }
+                           .partition { |text| text.start_with?("<skill>") }
+    sent = typed.last.gsub(%r{/\S*/mentions/}, "/mentions/")
     expected = ["what is \"@\"", "see @src/alpha.txt and @not-there", "@one/2/3/4/edge.txt @beyond",
                 "@one/2/3/4/5/beyond.txt @one/2/",
                 "@secret @package @.hidden/secret.txt @node_modules/package.txt",
                 "@/mentions/outside/deep/far.txt @/mentions/user/home.txt @\"src/spaced name.txt\"",
                 "@src/loop/ @src/alpha.txt", "@src/later @src/later.txt", "@alpha",
-                "@src/loop/ @src/alpha.txt !"].fetch(request_number)
+                "@src/loop/ @src/alpha.txt !", "please $deploy staging", "$deploy-docs now", "$deploy", "$dep",
+                "$HOME", "$dep!"].fetch(request_number)
+    # The skills the messages so far have called stay in the conversation.
+    calls = %w[deploy deploy-docs deploy].first((request_number - 9).clamp(0, 3))
+    assert(called.map { |text| text[%r{<name>(.+)</name>}, 1] } == calls, "the messages did not call #{calls}")
     assert(sent.strip == expected, "path mentions sent #{sent.inspect}, not #{expected.inspect}")
   when "slash-commands"
     validate_coding_tools!(payload) unless [3, 4].include?(request_number)
@@ -734,8 +751,11 @@ def validate_scenario!(scenario, request_number, payload)
     end
   when "steer"
     items = payload.fetch("input").map { |item| item.dig("content", 0, "text") || item["type"] }
-    expected = ["Start steering test", "function_call", "function_call_output", "first\n\nsecond", "First answer", "third"]
-    assert(items.last([1, 4, 6][request_number]) == expected.first([1, 4, 6][request_number]),
+    # The steering message calls a skill, which follows it.
+    skill = items.find { |text| text.start_with?("<skill>\n<name>steered</name>\n") }
+    expected = ["Start steering test", "function_call", "function_call_output", "first\n\n$steered second", skill,
+                "First answer", "third"]
+    assert(items.last([1, 5, 7][request_number]) == expected.first([1, 5, 7][request_number]),
            "steering messages were misplaced: #{items}")
     if request_number == 1
       # Hold the final answer until serve has read the message sent meanwhile.
@@ -1089,6 +1109,7 @@ def response_for(scenario, request_number)
     [200, "OK", "text/event-stream", message_response("Invisible paste received")]
   when "invisible-paste-edited"
     [200, "OK", "text/event-stream", message_response("Edited paste received")]
+  when "skills", "skill-link" then [200, "OK", "text/event-stream", message_response("Skills received")]
   when "keybindings", "path-mentions"
     [200, "OK", "text/event-stream", message_response("Keys received")]
   when "slash-commands"
@@ -1349,7 +1370,7 @@ expected_requests = if COMPACTION_STEPS.key?(scenario)
                     elsif scenario == "slash-commands"
                       13
                     elsif scenario == "path-mentions"
-                      10
+                      16
                     elsif %w[background receipt context-window].include?(scenario)
                       4
                     elsif scenario == "background-prompt"

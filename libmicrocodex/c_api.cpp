@@ -30,6 +30,7 @@
 #include "libmicrocodex/conversations/history_items.h"
 #include "libmicrocodex/conversations/jsonl_log.h"
 #include "libmicrocodex/dictation/recording.h"
+#include "libmicrocodex/instructions/skill_discovery.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
 #include "libmicrocodex/login/oauth_sign_in.h"
@@ -440,6 +441,21 @@ struct SavedItems final : microcodex_saved_items {
     std::vector<microcodex_saved_item> views;
 };
 
+struct Skills final : microcodex_skills {
+    explicit Skills(const std::vector<const SkillMetadata*>& skills) : microcodex_skills{} {
+        views.reserve(skills.size());
+        for (const SkillMetadata* const skill : skills) {
+            views.push_back({.name = skill->name.c_str(),
+                             .description = skill->description.c_str(),
+                             .mention = skill->mention.c_str()});
+        }
+        items = views.data();
+        count = views.size();
+    }
+
+    std::vector<microcodex_skill> views;
+};
+
 struct AgentStatus final : microcodex_status {
     explicit AgentStatus(Session::Status status) : microcodex_status{}, now(std::move(status)) {
         model = now.model.c_str();
@@ -699,6 +715,9 @@ void microcodex_conversations_free(microcodex_conversations* conversations) {
 void microcodex_saved_items_free(microcodex_saved_items* items) {
     const std::unique_ptr<SavedItems> owner(static_cast<SavedItems*>(items));
 }
+void microcodex_skills_free(microcodex_skills* skills) {
+    const std::unique_ptr<Skills> owner(static_cast<Skills*>(skills));
+}
 void microcodex_status_free(microcodex_status* status) {
     const std::unique_ptr<AgentStatus> owner(static_cast<AgentStatus*>(status));
 }
@@ -789,6 +808,11 @@ const microcodex_command* microcodex_session_commands(const microcodex_session* 
     *count = session->menu.size();
     return session->menu.data();
 }
+
+microcodex_skills* microcodex_session_find_skills(microcodex_session* session, const char* typed) {
+    return std::make_unique<Skills>(matchingSkills(typed, session->session.agent().skills())).release();
+}
+
 microcodex_status* microcodex_session_status(microcodex_session* session) {
     return std::make_unique<AgentStatus>(session->session.status()).release();
 }

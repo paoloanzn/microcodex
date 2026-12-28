@@ -285,3 +285,42 @@ STDOUT
 Warning: Models API returned HTTP 401: token expired. Using built-in context limits.
 Agent failed: Codex API returned HTTP 401: token expired. Could not renew the login: OAuth token endpoint returned HTTP 400: Log in again
 STDERR
+
+# Skills in each folder that Codex reads. "deploy" is in the repository above
+# the working directory and, through a link, also in the home folder, which
+# makes it one skill. "twin" is in two places, so only a link calls it.
+skill_home=$TEST_WORKDIR/skill-home
+skill_user=$TEST_WORKDIR/skill-user
+skill_repo=$TEST_WORKDIR/skill-repo
+write_test_credentials "$skill_home" || exit 1
+write_skill() {
+    mkdir -p "$1/$2" || exit 1
+    printf -- '---\nname: %s\ndescription: The %s skill.\n---\nBody of %s in %s.\n' "$2" "$2" "$2" "$3" > "$1/$2/SKILL.md"
+}
+write_skill "$skill_repo/.agents/skills" deploy repo
+write_skill "$skill_repo/sub/.agents/skills" twin sub
+write_skill "$skill_repo/.codex/skills" older project
+write_skill "$skill_user/.agents/skills" twin user
+write_skill "$skill_user/.agents/skills" home user
+write_skill "$skill_home/skills" quiet codex
+write_skill "$skill_home/skills" unused codex
+ln -s "$skill_repo/.agents/skills/deploy" "$skill_user/.agents/skills/deploy" || exit 1
+mkdir -p "$skill_repo/.git" "$skill_home/skills/quiet/agents" || exit 1
+printf 'policy:\n  allow_implicit_invocation: false # only when called\n' > "$skill_home/skills/quiet/agents/openai.yaml"
+twin=$(cd "$skill_user/.agents/skills/twin" && pwd -P)/SKILL.md
+
+# shellcheck disable=SC2016,SC2034 # Skills are called with a literal $; run.sh runs each case from case_cwd.
+case_cwd=$skill_repo/sub expect_process "T2.27: \$name gives the model a skill of the project, the user or Codex, unless the name is ambiguous or a common variable" 0 \
+    run_with_mock skills env CODEX_HOME="$skill_home" HOME="$skill_user" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex 'Use $quiet, then $deploy, $deploy and $older, not $twin, $HOME, $home, $deployed or $5' <<'STDOUT' 3<<'STDERR'
+Skills received
+STDOUT
+STDERR
+
+# shellcheck disable=SC2034
+case_cwd=$skill_repo/sub expect_process "T2.28: a link calls one of two skills with the same name" 0 \
+    run_with_mock skill-link env CODEX_HOME="$skill_home" HOME="$skill_user" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex "Use [\$twin]($twin) and [\$deploy](/missing/SKILL.md)" <<'STDOUT' 3<<'STDERR'
+Skills received
+STDOUT
+STDERR

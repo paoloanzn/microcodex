@@ -47,7 +47,7 @@ std::optional<ResponseMessage> userMessage(const std::string_view item) {
     if (!message || message->role != "user") return std::nullopt;
     const std::string_view text = message->text;
     if (text.starts_with("<conversation_summary>\n") || text.starts_with("<turn_aborted>\n") ||
-        text.starts_with("<background_command>\n")) {
+        text.starts_with("<background_command>\n") || text.starts_with("<skill>\n")) {
         return std::nullopt;
     }
     return message;

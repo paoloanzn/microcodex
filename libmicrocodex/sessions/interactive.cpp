@@ -132,11 +132,11 @@ void Session::checkPullRequest(const std::stop_token& stop) {
 }
 
 // Shows a saved message, tool call or tool output. Other items are skipped, and
-// so are the messages that hooks add for the model.
+// so are the messages that hooks and skills add for the model.
 std::expected<void, std::string> Session::showSavedItem(const std::string& turn_id, const std::string& item) {
     TRY(message, responseMessage(item));
     if (message) {
-        if (message->role == "user") {
+        if (message->role == "user" && !message->text.starts_with("<skill>\n")) {
             view_.show(userMessageEvent(turn_id, message->text));
         } else if (message->role == "assistant") {
             view_.show({.type = CodexEventType::TextDelta, .turn_id = turn_id, .text = std::move(message->text)});

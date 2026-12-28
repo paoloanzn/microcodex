@@ -9,12 +9,14 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "app/terminal/styled_text.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/microcodex.h"
 #include "libmicrocodex/size_optimization.h"
+#include "libmicrocodex/text_encoding.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -107,6 +109,26 @@ std::vector<StyledLine> commandLines(const std::span<const microcodex_command> c
     std::vector<StyledLine> lines;
     appendChoices(lines, choices, selected, width);
     return lines;
+}
+
+Picker skillPicker(const std::span<const microcodex_skill> skills, const int width) {
+    std::size_t name_width = 0;
+    for (const microcodex_skill& skill : skills) name_width = std::max(name_width, std::strlen(skill.name));
+    // Descriptions can be long, so each gets one row: what the mark, the name
+    // and the blanks after it leave, and a free last column.
+    const std::size_t used = name_width + 6;
+    const auto columns = static_cast<std::size_t>(std::max(width, 0));
+    const std::size_t room = columns > used ? columns - used : 0;
+    Picker picker{.title = "Skills"};
+    for (const microcodex_skill& skill : skills) {
+        std::string description = skill.description;
+        if (description.size() > room) {
+            description.resize(room == 0 ? 0 : previousUtf8(description, room));
+            description += "…";
+        }
+        picker.choices.push_back({.label = skill.name, .description = std::move(description), .command = {}});
+    }
+    return picker;
 }
 
 std::vector<StyledLine> questionLines(const OpenQuestions& open, const int width) {

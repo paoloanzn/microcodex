@@ -31,6 +31,7 @@
 #include "libmicrocodex/files_and_output.h"
 #include "libmicrocodex/hooks/discovery.h"
 #include "libmicrocodex/hooks/execution.h"
+#include "libmicrocodex/instructions/skill_discovery.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/login/saved_credentials.h"
 #include "libmicrocodex/model_requests/model_catalog.h"
@@ -383,7 +384,7 @@ std::expected<CodexApiResponse, std::string> CodexApi::sendUserMessage(const std
     context_before_turn_.reset();
     context_.turn_state.clear();
     ++context_.turn_number;
-    context_.items.push_back(userMessageItem(message));
+    addUserMessage(turn_id, message);
     const auto roll_back = [&](std::string error) {
         restoreContext(turn_start);
         if (conversation_file_) conversation_file_->dropRunningTurn();
@@ -463,12 +464,26 @@ std::string CodexApi::takeSteer(const std::string_view turn_id, const bool ended
     return message;
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the turn comes first, as in emitEvent().
+void CodexApi::addUserMessage(const std::string_view turn_id, const std::string_view message) {
+    context_.items.push_back(userMessageItem(message));
+    // The output of a background command calls nothing.
+    if (userMessageEvent({}, message).type != CodexEventType::UserMessage) return;
+    for (const SkillMetadata* const skill : mentionedSkills(message, config_.skills)) {
+        if (const auto text = skillMessage(*skill)) {
+            context_.items.push_back(userMessageItem(*text));
+        } else {
+            emitEvent(CodexEventType::Notice, turn_id, concat({"Could not read the skill ", skill->path}));
+        }
+    }
+}
+
 void CodexApi::readSteer(const HookTurn& turn) {
     const std::string message = takeSteer(turn.turn, true);
     if (message.empty()) return;
     const std::string reason = hooks_.run(turn, {.name = HookKind::UserPromptSubmit, .text = message});
     if (reason.empty()) {
-        context_.items.push_back(userMessageItem(message));
+        addUserMessage(turn.turn, message);
     } else {
         emitEvent(CodexEventType::HookMessage, turn.turn, reason);
     }

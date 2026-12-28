@@ -151,7 +151,8 @@ MICROCODEX_API bool microcodex_config_add_tool(microcodex_config* config, const 
 /* Makes it the coding agent that microcodex is: it reads and writes files and
  * runs shell commands, with the permissions of your process and without asking.
  * It also gets microcodex's instructions, unless you set your own, and the
- * user's skills, AGENTS.md files and trusted command hooks.
+ * user's skills, AGENTS.md files and trusted command hooks. A message that has
+ * "$name" in it gives the model the skill of that name.
  * `sub_agent_program` is the path of a microcodex executable, for the tool that
  * starts sub-agents; NULL leaves that tool out. */
 MICROCODEX_API void microcodex_config_use_coding_tools(microcodex_config* config, const char* sub_agent_program);
@@ -446,6 +447,24 @@ typedef struct microcodex_command {
 
 /* The slash commands, for a menu. They are valid as long as the session. */
 MICROCODEX_API const microcodex_command* microcodex_session_commands(const microcodex_session* session, size_t* count);
+
+typedef struct microcodex_skill {
+    const char* name;
+    const char* description;
+    /* What calls it anywhere in a message, such as "$name". */
+    const char* mention;
+} microcodex_skill;
+
+typedef struct microcodex_skills {
+    const microcodex_skill* items;
+    size_t count;
+} microcodex_skills;
+
+/* The skills for a menu that opens when the user types a '$', best first. `typed`
+ * is what follows it, which can be empty. Their texts are valid as long as the
+ * session. */
+MICROCODEX_API microcodex_skills* microcodex_session_find_skills(microcodex_session* session, const char* typed);
+MICROCODEX_API void microcodex_skills_free(microcodex_skills* skills);
 
 typedef struct microcodex_status {
     const char* model;

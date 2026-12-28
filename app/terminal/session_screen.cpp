@@ -397,6 +397,9 @@ private:
     void handlePickerKey(Picker& picker, const tb_event& event);
     bool handleCommandMenuKey(const tb_event& event);
     bool handleMentionKey(const tb_event& event);
+    void findSkills();
+    bool handleSkillKey(const tb_event& event);
+    void dismissMentions();
     bool handleSessionKey(const tb_event& event);
     void handleComposerKey(const tb_event& event);
     void interruptOrClearInput();
@@ -412,12 +415,17 @@ private:
     ui::Composer composer_;
     // The transcript entry whose message Up or Down put in the composer.
     std::size_t recalled_ = 0;
-    // Selected row of the command menu, or of the paths for an `@` mention. The
-    // menu's entries are not stored: they are recomputed from the input, so they
-    // always match the composer.
+    // Selected row of the command menu, or of the list for an `@` or `$`
+    // mention. The menu's entries are not stored: they are recomputed from the
+    // input, so they always match the composer.
     std::size_t command_selection_ = 0;
     // The paths for the `@` mention at the cursor.
     PathMentions mentions_;
+    // The skills for the `$` mention at the cursor, and where it starts. Null
+    // without one, and when Esc has closed its list.
+    std::unique_ptr<microcodex_skills, Delete<microcodex_skills_free>> skills_;
+    std::size_t skill_start_ = 0;
+    bool skills_dismissed_ = false;
     // The open slash-command picker. While it is set it takes the keys.
     std::optional<Picker> picker_;
     // The open ask_user_question panel. While it is set it takes the keys.
@@ -526,7 +534,7 @@ void TerminalUi::show(const ShownEvent& event) {
         case MICROCODEX_EVENT_PROGRESS: status_ = event.text; break;
         case MICROCODEX_EVENT_DRAFT:
             composer_.setText(event.text);
-            mentions_.dismiss();
+            dismissMentions();
             break;
         case MICROCODEX_EVENT_COPY:
             copyToClipboard(event.text);
@@ -667,6 +675,7 @@ std::string_view TerminalUi::footerKeys(const bool menu_open) const {
     }
     if (picker_) return "↑ / ↓ select   enter choose   esc close";
     if (mentions_.size() != 0) return "↑ / ↓ select   tab open folder   enter insert   esc close";
+    if (skills_) return "↑ / ↓ select   enter insert   esc close";
     if (menu_open) return "↑ / ↓ select   tab complete   enter run";
     if (dictation_)
         return microcodex_dictation_recording(dictation_.get()) ? "ctrl + g finish   esc discard" : "esc discard";
@@ -715,7 +724,7 @@ std::vector<microcodex_command> TerminalUi::matchingCommands() const {
     return matches;
 }
 
-// The open questions or picker, or the paths or commands matching the
+// The open questions or picker, or the paths, skills or commands matching the
 // composer input, wrapped to the terminal width.
 std::vector<StyledLine> TerminalUi::overlayLines(const int width) const {
     if (question_) return questionLines(*question_, width);
@@ -724,6 +733,11 @@ std::vector<StyledLine> TerminalUi::overlayLines(const int width) const {
         Picker paths = mentions_.list(width);
         paths.selected = command_selection_;
         return pickerLines(paths, width);
+    }
+    if (skills_) {
+        Picker skills = skillPicker({skills_->items, skills_->count}, width);
+        skills.selected = command_selection_;
+        return pickerLines(skills, width);
     }
     const std::vector<microcodex_command> matches = matchingCommands();
     if (matches.empty()) return {};
@@ -946,7 +960,8 @@ void TerminalUi::handleKey(const tb_event& event) {
         handleQuestionKey(*question_, event);
     } else if (modal && picker_) {
         handlePickerKey(*picker_, event);
-    } else if (!handleCommandMenuKey(event) && !handleMentionKey(event) && !handleSessionKey(event)) {
+    } else if (!handleCommandMenuKey(event) && !handleMentionKey(event) && !handleSkillKey(event) &&
+               !handleSessionKey(event)) {
         handleComposerKey(event);
     }
     // Editing the filter starts the command menu from its first entry.
@@ -1065,6 +1080,51 @@ bool TerminalUi::handleMentionKey(const tb_event& event) {
     return mentions_.insert(composer_, command_selection_, event.key == TB_KEY_ENTER);
 }
 
+// Lists the skills for the `$` mention that ends at the cursor, if any, when
+// something has changed.
+void TerminalUi::findSkills() {
+    if (!dirty_) return;
+    skills_.reset();
+    const std::string_view text = composer_.text();
+    const std::string_view before = text.substr(0, composer_.cursor());
+    skill_start_ = before.find_last_of(all_whitespace) + 1;
+    const std::string_view typed = before.substr(skill_start_);
+    if (!typed.starts_with('$') || (before.size() < text.size() && !isSpace(text[before.size()]))) {
+        skills_dismissed_ = false;
+        return;
+    }
+    if (skills_dismissed_) return;
+    skills_.reset(microcodex_session_find_skills(session_.get(), std::string(typed.substr(1)).c_str()));
+    if (skills_->count == 0) skills_.reset();
+    // Pasting and moving the cursor change the list without starting it over.
+    if (skills_ && command_selection_ >= skills_->count) command_selection_ = 0;
+}
+
+// Up and Down select a skill, and Enter or Tab inserts what calls it. Enter on
+// one that is already typed in full sends the message.
+bool TerminalUi::handleSkillKey(const tb_event& event) {
+    if (!skills_) return false;
+    if (moveSelection(command_selection_, skills_->count, event)) return true;
+    if (event.key == TB_KEY_ESC) {
+        dismissMentions();
+        return true;
+    }
+    if (event.key != TB_KEY_TAB && event.key != TB_KEY_ENTER) return false;
+    const std::string_view mention = std::span(skills_->items, skills_->count)[command_selection_].mention;
+    const std::string_view typed = composer_.text().substr(skill_start_, composer_.cursor() - skill_start_);
+    if (event.key == TB_KEY_ENTER && typed == mention) return false;
+    composer_.replaceBeforeCursor(skill_start_, mention);
+    composer_.insertText(" ");
+    return true;
+}
+
+// Keeps the lists of mentions closed until the cursor leaves this one.
+void TerminalUi::dismissMentions() {
+    mentions_.dismiss();
+    skills_.reset();
+    skills_dismissed_ = true;
+}
+
 // Session shortcuts, sending and scrolling run before ordinary composer edits.
 bool TerminalUi::handleSessionKey(const tb_event& event) {
     // Page keys scroll by a screen, the mouse wheel by three rows.
@@ -1140,7 +1200,7 @@ void TerminalUi::recallMessage(const bool older) {
         recalled_ = index;
         composer_.setText(entries[index].text);
         // Up and Down go on to the next message.
-        mentions_.dismiss();
+        dismissMentions();
     } else if (!older) {
         composer_.clear();
     }
@@ -1152,6 +1212,7 @@ std::expected<void, std::string> TerminalUi::loop() {
         microcodex_session_update(session_.get(), !picker_ && !question_);
         updateDictation();
         if (mentions_.update(composer_, dirty_, command_selection_)) dirty_ = true;
+        findSkills();
         if (dirty_) TRY_VOID(checkTerminal(render(), "Could not render terminal UI"));
 
         const bool active = busy();

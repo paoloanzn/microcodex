@@ -78,7 +78,7 @@ flowchart TB
 | `model_requests/` | `request_body.cpp` | The headers and the JSON body of a request. |
 | | `response_stream.cpp` | HTTP attempts, server-sent event parsing, retry decisions and partial responses. |
 | | `model_catalog.cpp` | Fetches `/models`, which has each model's context window and fast mode, and checks reasoning efforts. |
-| `instructions/` | `system_prompt.cpp`, `skill_discovery.cpp`, `agents_md.cpp` | The base instructions, the catalog of `SKILL.md` files appended to them, and the `AGENTS.md` loader. |
+| `instructions/` | `system_prompt.cpp`, `skill_discovery.cpp`, `agents_md.cpp` | The base instructions, the catalog of `SKILL.md` files appended to them and the [skills a message calls](turn-lifecycle.md#called-skills), and the `AGENTS.md` loader. |
 | `hooks/` | `discovery.cpp` | Reads the `hooks.json` files, remembers which hooks are trusted and finds the ones for an event. |
 | | `execution.cpp` | `Hooks`: runs them and reads their decisions. |
 | `tools/` | `declaration.cpp` | The public tool interface. See [tools](tools.md). |

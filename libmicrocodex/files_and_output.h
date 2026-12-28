@@ -12,7 +12,8 @@
 #include <limits.h>  // NOLINT(modernize-deprecated-headers): POSIX declares PATH_MAX here.
 
 #include <fcntl.h>
-#include <poll.h>  // IWYU pragma: keep
+#include <poll.h>    // IWYU pragma: keep
+#include <stdlib.h>  // NOLINT(modernize-deprecated-headers): POSIX declares realpath here.
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -75,6 +76,13 @@ inline std::string currentDirectory() {
     if (::getcwd(path.data(), path.size()) == nullptr) return {};
     // A copy, so that a caller that keeps it does not keep the whole buffer.
     return path.substr(0, path.find('\0'));
+}
+
+// The absolute path without links, "." and "..". When it is empty errno says why.
+inline std::string canonicalPath(const std::string& path) {
+    std::string canonical(PATH_MAX, '\0');
+    if (::realpath(path.c_str(), canonical.data()) == nullptr) return {};
+    return canonical.substr(0, canonical.find('\0'));
 }
 
 // Creates a directory and the ones missing above it. Returns whether there was
