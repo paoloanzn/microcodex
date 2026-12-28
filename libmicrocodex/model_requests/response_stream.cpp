@@ -31,17 +31,14 @@ namespace microcodex {
 namespace {
 
 constexpr std::string_view incomplete_response_prefix = "The Codex response was incomplete: ";
-constexpr std::string_view stream_closed_message = "Codex stream closed before response.completed";
 
 // State belongs to one HTTP attempt. Callbacks can accumulate a partial
 // response and emit deltas, but have no access to the conversation history.
 struct StreamState {
-    CodexApiResponse response;
-    std::vector<std::string> output_items;
+    ModelResponse received;
     std::string fallback_text;
     std::string line_buffer;
     std::string event_data;
-    std::string turn_state;
     TextListener listener{};
     // From the Retry-After header, when it is a number of seconds.
     std::size_t retry_after = 0;
@@ -56,7 +53,7 @@ void emitTextDelta(const StreamState& state, const std::string_view text) {
 
 std::expected<void, std::string> handleOutputTextDelta(const std::string_view data, StreamState& state) {
     TRY(delta, json::requiredJsonString(data, "delta"));
-    state.response.text += delta;
+    state.received.response.text += delta;
     emitTextDelta(state, delta);
     return {};
 }
@@ -68,10 +65,10 @@ std::expected<void, std::string> handleOutputItemDone(const std::string_view dat
     // Keep the exact response item. Since requests use store=false, the
     // next sampling request must replay model messages, reasoning, and
     // function calls exactly as the server returned them.
-    state.output_items.emplace_back(*item);
+    state.received.output_items.emplace_back(*item);
 
     TRY(call, responseToolCall(*item));
-    if (call) state.response.tool_calls.push_back(std::move(*call));
+    if (call) state.received.response.tool_calls.push_back(std::move(*call));
     TRY(message, responseMessage(*item));
     if (message) state.fallback_text += message->text;
     return {};
@@ -83,18 +80,18 @@ std::expected<void, std::string> handleResponseCompleted(const std::string_view 
 
     // Some compatible endpoints omit output_text.delta and provide
     // only the final message item. Emit that fallback exactly once.
-    if (state.response.text.empty() && !state.fallback_text.empty()) {
-        state.response.text = state.fallback_text;
+    if (state.received.response.text.empty() && !state.fallback_text.empty()) {
+        state.received.response.text = state.fallback_text;
         emitTextDelta(state, state.fallback_text);
     }
     const auto tokens = [&response](const std::initializer_list<std::string_view> path) {
         return json::unsignedInteger<std::size_t>(json::valueAt(*response, path).value_or("")).value_or(0);
     };
-    state.response.input_tokens = tokens({"usage", "input_tokens"});
-    state.response.new_tokens =
-        state.response.input_tokens + tokens({"usage", "output_tokens"}) -
-        std::min(state.response.input_tokens, tokens({"usage", "input_tokens_details", "cached_tokens"}));
-    state.response.unfinished = json::valueAt(*response, {"end_turn"}) == "false";
+    state.received.response.input_tokens = tokens({"usage", "input_tokens"});
+    state.received.response.new_tokens =
+        state.received.response.input_tokens + tokens({"usage", "output_tokens"}) -
+        std::min(state.received.response.input_tokens, tokens({"usage", "input_tokens_details", "cached_tokens"}));
+    state.received.response.unfinished = json::valueAt(*response, {"end_turn"}) == "false";
     state.completed = true;
     return {};
 }
@@ -196,7 +193,7 @@ std::expected<void, std::string> receiveResponseHeader(const std::string_view li
     if (colon == std::string_view::npos) return {};
     const std::string_view name = line.substr(0, colon);
     const std::string_view value = trim(line.substr(colon + 1));
-    if (equalsIgnoringCase(name, "x-codex-turn-state")) state.turn_state = value;
+    if (equalsIgnoringCase(name, "x-codex-turn-state")) state.received.turn_state = value;
     if (equalsIgnoringCase(name, "retry-after"))
         state.retry_after = json::unsignedInteger<std::size_t>(value).value_or(0);
     return {};
@@ -242,7 +239,7 @@ std::expected<void, HttpError> receiveModelStream(const ModelRequest& request, S
     auto final_event = finishSse(state);
     if (!final_event) return std::unexpected(HttpError{.message = std::move(final_event.error())});
     if (!state.completed)
-        return std::unexpected(HttpError{.message = std::string(stream_closed_message), .retryable = true});
+        return std::unexpected(HttpError{.message = "HTTP request failed: The stream ended early", .retryable = true});
     return {};
 }
 
@@ -252,9 +249,7 @@ std::expected<void, std::string> streamModelResponse(const ModelRequest& request
     StreamState state;
     auto completed = receiveModelStream(request, state);
     if (!completed) return std::unexpected(std::move(completed.error().message));
-    received = {.response = std::move(state.response),
-                .output_items = std::move(state.output_items),
-                .turn_state = std::move(state.turn_state)};
+    received = std::move(state.received);
     return {};
 }
 
@@ -277,15 +272,11 @@ std::expected<void, std::string> streamModelResponse(ModelRequest request, std::
             completed.error().message += ". Could not renew the login: " + renewal.error();
         }
         const bool retry = !completed && completed.error().retryable && attempt < (state.rate_limited ? 6U : 3U);
-        if (retry && !state.response.text.empty() && listener.restart != nullptr)
-            listener.restart(listener.context, completed.error().message);
+        const bool shown = !state.received.response.text.empty();
+        if (retry && shown) emitTextDelta(state, "\n\n[Cut off. Starting over.]\n\n");
         // An attempt that brought nothing does not replace the part of the
         // reply that an earlier one did, which the user has seen.
-        if (completed || !state.response.text.empty() || !state.output_items.empty()) {
-            received = {.response = std::move(state.response),
-                        .output_items = std::move(state.output_items),
-                        .turn_state = std::move(state.turn_state)};
-        }
+        if (completed || shown || !state.received.output_items.empty()) std::swap(received, state.received);
         // Retry this sampling round, never the tools that produced its input.
         // The tool calls of a cut reply have not run, so it can start over.
         if (retry) {
@@ -307,7 +298,7 @@ bool isContextLimitError(const std::string_view error) {
 }
 
 bool isResumableError(const std::string_view error) {
-    return error == concat({incomplete_response_prefix, "max_output_tokens"}) || error == stream_closed_message ||
+    return error == concat({incomplete_response_prefix, "max_output_tokens"}) ||
            error.starts_with("HTTP request failed: ") || error.starts_with("Codex API returned HTTP 5") ||
            error.starts_with("Codex API returned HTTP 429");
 }

@@ -133,7 +133,7 @@ before retrying, then reports the last error if all four attempts fail.
 A connection can also drop in the middle of a reply. The next attempt sends the
 same request and the reply starts over: the cut one is not saved, and its tool
 calls do not run. If the user has seen some of its text, that text stays on
-screen, followed by a `Notice` with the error. A connection that drops after
+screen, followed by a `TextDelta` that says so. A connection that drops after
 `response.completed` is not an error.
 
 A rate limit, which is HTTP 429 or a `response.failed` event with the code

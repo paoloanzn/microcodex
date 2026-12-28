@@ -38,6 +38,8 @@ expect_process "T9.4: a mid-stream drop aborts the turn once the retries fail to
 Partial then drop
 
 
+[Cut off. Starting over.]
+
 STDOUT
 Agent failed: HTTP request failed: Empty reply from server
 STDERR
@@ -195,8 +197,7 @@ expect_process "T9.15: a reply cut by a connection reset starts over and complet
         "$TEST_WORKDIR/reset.log" <<'STDOUT' 3<<'STDERR'
 {"event":"turn_started","turn":"ID"}
 {"event":"text_delta","turn":"ID","text":"Cut sho"}
-{"event":"text_delta","turn":"ID","text":"\n\n"}
-{"event":"notice","turn":"ID","message":"HTTP request failed: Receive failure: Connection reset by peer. Starting the reply over."}
+{"event":"text_delta","turn":"ID","text":"\n\n[Cut off. Starting over.]\n\n"}
 {"event":"text_delta","turn":"ID","text":"Whole reply"}
 {"event":"turn_completed","turn":"ID","text":"Whole reply"}
 STDOUT

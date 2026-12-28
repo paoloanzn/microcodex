@@ -45,8 +45,6 @@ struct ModelRequest {
 // Receives the text of the answer while it arrives.
 struct TextListener {
     void (*receive)(const void* context, std::string_view text) = nullptr;
-    // The reply was cut by `error`, and what comes next is a new one.
-    void (*restart)(const void* context, std::string_view error) = nullptr;
     const void* context = nullptr;
 };
 
