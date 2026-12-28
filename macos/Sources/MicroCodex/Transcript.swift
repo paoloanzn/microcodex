@@ -59,7 +59,7 @@ private struct Message: View {
     var body: some View {
         switch entry.kind {
         case .user:
-            Text(entry.text).font(.system(size: 15)).lineSpacing(3).textSelection(.enabled)
+            Text(entry.shown).font(.system(size: 15)).lineSpacing(3).textSelection(.enabled)
                 .padding(.horizontal, 17).padding(.vertical, 12)
                 .background(.primary.opacity(0.06), in: .rect(cornerRadius: 18))
                 .frame(maxWidth: 580, alignment: .trailing).frame(maxWidth: .infinity, alignment: .trailing)

@@ -4,17 +4,23 @@
 #include "libmicrocodex/conversations/history_items.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#include "libmicrocodex/command_execution/child_process.h"
 #include "libmicrocodex/error_return.h"
+#include "libmicrocodex/files_and_output.h"
 #include "libmicrocodex/join_and_trim.h"
 #include "libmicrocodex/json.h"
 #include "libmicrocodex/size_optimization.h"
+#include "libmicrocodex/text_encoding.h"
 
 MICROCODEX_SIZE_BEGIN
 
@@ -35,7 +41,148 @@ std::expected<std::string, std::string> joinedText(const std::string_view conten
     return text;
 }
 
+// Every request repeats the images, so one with more bytes than this is shrunk
+// to 2048 pixels a side, as Codex does, when the system has a program for it.
+constexpr std::size_t large_image_bytes = std::size_t{1} << 20U;
+constexpr std::size_t maximum_image_bytes = std::size_t{16} << 20U;
+#ifdef __APPLE__
+constexpr const char* shrink_command =
+    R"(d=$(mktemp -d) && sips -Z 2048 -s format jpeg "$0" --out "$d/i" >&2 && cat "$d/i"; rm -r "$d")";
+#else
+constexpr const char* shrink_command =
+    R"($(command -v magick || command -v convert) '-[0]' -resize '2048x2048>' -background white -flatten jpeg:- <"$0")";
+#endif
+
+// How imagePart() starts. Its end is the first `"}`, which Base64 cannot have,
+// and text in an item cannot look like it, because its quotes are escaped.
+constexpr std::string_view image_start = R"({"type":"input_image","detail":"high","image_url":")";
+
+// Where an item's first image from `position` on starts, and its length.
+std::pair<std::size_t, std::size_t> findImage(const std::string_view item, const std::size_t position) {
+    const std::size_t start = item.find(image_start, position);
+    return {start, start == std::string_view::npos ? 0 : item.find("\"}", start) + 2 - start};
+}
+
+struct ImageTag {
+    std::size_t start = std::string_view::npos;
+    std::size_t open_end = 0;  // where the image belongs
+    std::size_t end = 0;
+    std::string_view label;
+    std::string_view path;
+};
+
+// The first image tag of a message from `position` on.
+std::optional<ImageTag> findImageTag(const std::string_view message, const std::size_t position) {
+    constexpr std::string_view open = "<image name=[Image #";
+    constexpr std::string_view middle = "] path=\"";
+    constexpr std::string_view close = "</image>";
+    const std::size_t start = message.find(open, position);
+    const std::size_t label_end = message.find(middle, start);
+    const std::size_t path_end = message.find("\">", label_end);
+    if (path_end == std::string_view::npos) return std::nullopt;
+    const std::size_t label = start + open.find('[');
+    const std::size_t path = label_end + middle.size();
+    const std::size_t open_end = path_end + 2;
+    return ImageTag{.start = start,
+                    .open_end = open_end,
+                    .end = open_end + (message.substr(open_end).starts_with(close) ? close.size() : 0),
+                    .label = message.substr(label, label_end + 1 - label),
+                    .path = message.substr(path, path_end - path)};
+}
+
+std::string textPart(const std::string_view text) { return json::object(R"({"type":"input_text","text":$})", text); }
+
+bool removeImages(const std::span<std::string> items) {
+    bool removed = false;
+    for (std::string& item : items) {
+        for (auto [start, length] = findImage(item, 0); length != 0; std::tie(start, length) = findImage(item, start)) {
+            item.replace(start, length, textPart("[The server refused this image]"));
+            removed = true;
+        }
+    }
+    return removed;
+}
+
 }  // namespace
+
+std::expected<std::string, std::string> imageTag(const std::string& path, const std::size_t number) {
+    if (!io::isRegularFile(path) || imageType(io::readAt(path, 0, 12).value_or("")).empty()) {
+        return std::unexpected(concat({"Not a PNG, JPEG, GIF or WebP file: ", path}));
+    }
+    // Absolute, as a resumed conversation can have another working directory.
+    return concat({"<image name=[Image #", std::to_string(number), "] path=\"",
+                   path.starts_with('/') ? path : io::join(io::currentDirectory(), path), "\"></image>"});
+}
+
+std::string shortenImageTags(std::string message, std::vector<std::pair<std::string, std::string>>* tags) {
+    std::size_t position = 0;
+    while (const auto tag = findImageTag(message, position)) {
+        const std::string label(tag->label);
+        const std::size_t length = tag->end - tag->start;
+        if (tags != nullptr) tags->emplace_back(label, message.substr(tag->start, length));
+        message.replace(tag->start, length, label);
+        position = tag->start + label.size();
+    }
+    return message;
+}
+
+std::string_view imageType(const std::string_view bytes) {
+    if (bytes.starts_with("\x89PNG\r\n\x1a\n")) return "png";
+    if (bytes.starts_with("\xff\xd8\xff")) return "jpeg";
+    if (bytes.starts_with("GIF87a") || bytes.starts_with("GIF89a")) return "gif";
+    if (bytes.starts_with("RIFF") && bytes.size() >= 12 && bytes.substr(8, 4) == "WEBP") return "webp";
+    return {};
+}
+
+std::expected<std::string, std::string> imagePart(const std::string& path) {
+    const std::uint64_t size = io::fileSize(path).value_or(0);
+    std::string bytes;
+    if (size > large_image_bytes) {
+        auto shrunk = runProgram({"/bin/sh", "-c", shrink_command, path}, {}, {}, 30);
+        if (shrunk) bytes = std::move(shrunk->output);
+    }
+    if (imageType(bytes).empty()) {
+        if (size > maximum_image_bytes) return std::unexpected("The image is larger than 16 MiB");
+        bytes = io::readAll(path).value_or("");
+    }
+    const std::string_view type = imageType(bytes);
+    if (type.empty()) return std::unexpected("Could not read the image");
+    return concat({image_start, "data:image/", type, ";base64,", base64Encode(bytes, base64), "\"}"});
+}
+
+bool removeRefusedImages(const std::string_view error, const std::span<std::string> items,
+                         const std::size_t turn_start) {
+    // A damaged image, a model that takes none, or too many of them. An
+    // earlier turn's image is only to blame when this one has none.
+    const bool refused = error.starts_with("Codex API returned HTTP 413") ||
+                         (error.starts_with("Codex API returned HTTP 400") && error.contains("image"));
+    return refused && (removeImages(items.subspan(turn_start)) || removeImages(items));
+}
+
+std::size_t contextBytes(const std::string_view item) {
+    // About 3,000 tokens, the most that an image costs with "detail":"high".
+    constexpr std::size_t image_bytes = 9000;
+    std::size_t bytes = item.size();
+    for (auto [start, length] = findImage(item, 0); length != 0;
+         std::tie(start, length) = findImage(item, start + length)) {
+        bytes = bytes - length + image_bytes;
+    }
+    return bytes;
+}
+
+std::string promptItem(const std::string_view message) {
+    std::string content;
+    std::size_t position = 0;
+    while (const auto tag = findImageTag(message, position)) {
+        content += textPart(message.substr(position, tag->open_end - position)) + ',';
+        const auto image = imagePart(std::string(tag->path));
+        content += (image ? *image : textPart(concat({"[", image.error(), "]"}))) + ',';
+        position = tag->open_end;
+    }
+    if (content.empty()) return userMessageItem(message);
+    return concat(
+        {R"({"type":"message","role":"user","content":[)", content, textPart(message.substr(position)), "]}"});
+}
 
 std::string userMessageItem(const std::string_view message) {
     return json::object(R"({"type":"message","role":"user","content":[{"type":"input_text","text":$}]})", message);
@@ -55,6 +202,10 @@ std::string turnAbortedItem(const std::string_view reason) {
 }
 
 std::string toolOutputItem(const CodexToolOutput& output) {
+    if (!output.image.empty()) {
+        return json::object(R"({"type":"function_call_output","call_id":$,"output":[$,$]})", output.call_id,
+                            json::Raw{textPart(output.output)}, json::Raw{output.image});
+    }
     return json::object(R"({"type":"function_call_output","call_id":$,"output":$})", output.call_id, output.output);
 }
 
@@ -110,7 +261,12 @@ std::expected<std::optional<CodexToolOutput>, std::string> responseToolOutput(co
     if (type != "function_call_output") return std::nullopt;
 
     json::Reader reader(item);
-    CodexToolOutput output{.call_id = reader.string("call_id"), .output = reader.string("output")};
+    const std::string_view value = reader.value("output");
+    CodexToolOutput output{.call_id = reader.string("call_id")};
+    // An output with an image is a list, like the content of a message.
+    auto text = value.starts_with('[') ? joinedText(value) : json::string(value);
+    reader.require(text.has_value(), "Invalid output");
+    output.output = std::move(text).value_or("");
     if (reader.failed()) return std::unexpected("Invalid function_call_output response item");
     return output;
 }

@@ -19,7 +19,7 @@ Usage:
   microcodex [--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]
   microcodex [--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]
   microcodex [--model MODEL] [--effort EFFORT] [--fast]
-  microcodex [--model MODEL] [--effort EFFORT] [--fast] PROMPT
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] [--image FILE]... PROMPT
 
 Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
@@ -70,6 +70,7 @@ The options must come before the prompt:
 | `--model MODEL` | `gpt-6.3-astra` | Any model the account can use. A value that starts with `--` is rejected. |
 | `--effort EFFORT` | `medium` | One of the values below. Overrides `MICROCODEX_EFFORT`. |
 | `--fast` | from the model catalog | Turn [fast mode](#fast-mode) on. Overrides `MICROCODEX_FAST`. |
+| `--image FILE`, `-i FILE` | none | Attaches an [image](#images) to the prompt. Repeat it for more. |
 
 The effort is sent as the request's `reasoning.effort`. In an interactive
 session, `/effort` changes it for the following turns. Two values are renamed
@@ -175,6 +176,7 @@ serves a web page runs `microcodex serve` itself and passes the lines on.
 | Command | Effect |
 |---|---|
 | `{"op":"send","text":"…"}` | Starts a turn. While one runs, [steers](../concepts/turn-lifecycle.md#steering) it instead. The text is always a message, even when it starts with `/`. |
+| `{"op":"send","text":"…","images":["/tmp/a.png"]}` | The same with [images](#images). |
 | `{"op":"command","text":"/effort high"}` | Runs a [slash command](#slash-commands), exactly as typed in the terminal UI. |
 | `{"op":"answer","answers":["…"]}` | Answers the last `questions` event, with one string for each question, and sends the answers as the next message. |
 | `{"op":"interrupt"}` | Interrupts the running turn, which ends with `turn_interrupted`. A steering message it had not read then starts the next turn. Does nothing between turns. |
@@ -186,7 +188,7 @@ Every event has its name under `event`. Empty fields are left out.
 | `commands` | `commands`: `name`, `description`, `arguments`, `during_turn` | The slash commands, for a menu. Printed once, at the start. |
 | `conversation` | `id` | A conversation was opened: at the start, and after `/new`, `/resume`, `/rewind` and `/fork`. Clear the transcript; its history follows. |
 | `status` | `busy`, `model`, `effort`, `fast`, `context_percent`, `background_commands`, `context_tokens`, `context_limit_tokens`, `context_window_tokens` | `context_tokens` estimates current use (as of the last request during a turn). `context_percent` is relative to the usable `context_limit_tokens`, not the configured `context_window_tokens` (0 if unknown). Printed when a value changes. `busy` is true while a turn, `/compact` or the search for conversations runs. |
-| `user_message` | `turn`, `text` | A message was sent, or the running turn read a steering message. |
+| `user_message` | `turn`, `text` | A message was sent, or the running turn read a steering message. Each [image](#images) in it is the tag `<image name=[Image #1] path="/tmp/a.png"></image>`. |
 | `turn_started` | `turn` | |
 | `text_delta` | `turn`, `text` | The next piece of the answer. |
 | `tool_started` | `turn`, `call`, `tool`, `args` | `args` is the arguments as a JSON string. |
@@ -342,6 +344,7 @@ The footer shows the most common keys. All of them:
 | Ctrl-R | Start a new conversation. Refused while a turn is running. The old conversation stays saved. |
 | Ctrl-T | Show or collapse long tool output. |
 | Ctrl-L | Redraw the screen. |
+| Ctrl-V | Attach the [image](#images) on the clipboard. |
 | Ctrl-G | Start [dictating](#dictation), and press again to finish. Esc or Ctrl-C discards the recording. |
 | Left, Right | Move by one character. With Alt or Ctrl, move by one word. |
 | Alt-B, Alt-F | Move one word back or forward. |
@@ -356,6 +359,22 @@ The footer shows the most common keys. All of them:
 
 Large pastes appear as a `[Pasted Content N chars]` label; see
 [terminal UI](../concepts/terminal-ui.md#input).
+
+### Images
+
+PNG, JPEG, GIF and WebP files can go with a message. In the terminal, drop one
+on the window, paste its path, choose it with `@`, or copy an image and press
+Ctrl-V. It appears as `[Image #1]`, which you can move text around and erase
+like one character. The model can also open an image itself, with
+[`read`](built-in-tools.md#read).
+
+An image larger than 1 MiB is shrunk to 2048 pixels a side before it is sent.
+macOS does that with its own `sips`; Linux needs ImageMagick. Without it, the
+image is sent as it is, up to 16 MiB. When the server refuses an image, the
+turn goes on without it.
+
+Ctrl-V reads the clipboard on Linux with `wl-paste` (`wl-clipboard`) on Wayland
+and `xclip` on X11, and keeps the image in the temporary directory.
 
 ### Mentioning files
 
@@ -378,7 +397,7 @@ reached. `~` is replaced with the path of your home folder as you type it. Left 
   about 7,500 files.
 
 The message has only the path, as in `@src/main.cpp` or `@"my file.txt"`. The
-model reads the file when it needs it.
+model reads the file when it needs it. An [image](#images) is attached instead.
 
 ### Dictation
 

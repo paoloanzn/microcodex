@@ -17,6 +17,7 @@
 #include "app/terminal/styled_text.h"
 #include "app/terminal/termbox.h"
 #include "libmicrocodex/join_and_trim.h"
+#include "libmicrocodex/microcodex.h"
 #include "libmicrocodex/size_optimization.h"
 #include "libmicrocodex/text_encoding.h"
 
@@ -244,7 +245,67 @@ void Composer::replaceBeforeCursor(const std::size_t first, const std::string_vi
     insertText(text);
 }
 
+namespace {
+
+// Copies a string of the library and frees it.
+std::string takeString(char* string) {
+    std::string copy = string == nullptr ? "" : string;
+    microcodex_string_free(string);
+    return copy;
+}
+
+}  // namespace
+
+std::string shortenImages(const std::string& message, Labels* tags) {
+    const auto add = [](void* labels, const microcodex_attached_image* image) {
+        if (labels != nullptr) static_cast<Labels*>(labels)->emplace_back(image->label, image->text);
+    };
+    return takeString(microcodex_shorten_images(message.c_str(), add, tags));
+}
+
+bool Composer::attachImage(const std::string& path, const std::size_t first) {
+    std::string tag = takeString(microcodex_image(path.c_str(), images_ + 1, nullptr));
+    if (tag.empty()) return false;
+    ++images_;
+    std::string label = shortenImages(tag);
+    if (input_.contains(label)) return attachImage(path, first);
+    replaceBeforeCursor(first, label);
+    pending_pastes_.emplace_back(std::move(label), std::move(tag));
+    return true;
+}
+
+namespace {
+
+// The path that a terminal pastes for a file that is dropped on it: quoted,
+// with backslashes, as a file:// URL, or as it is.
+std::string pastedPath(std::string_view paste) {
+    paste = trim(paste);
+    if (paste.size() > 1 && (paste.front() == '\'' || paste.front() == '"') && paste.back() == paste.front()) {
+        return std::string(paste.substr(1, paste.size() - 2));
+    }
+    constexpr std::string_view scheme = "file://";
+    const bool url = paste.starts_with(scheme);
+    if (url) paste.remove_prefix(scheme.size());
+    std::string path;
+    for (std::size_t index = 0; index < paste.size(); ++index) {
+        if (url && paste[index] == '%' && index + 2 < paste.size()) {
+            path += static_cast<char>((hexDigit(paste[index + 1]) * 16) + hexDigit(paste[index + 2]));
+            index += 2;
+            continue;
+        }
+        if (paste[index] == '\\' && index + 1 < paste.size()) ++index;
+        path += paste[index];
+    }
+    return path;
+}
+
+}  // namespace
+
 void Composer::insertPaste() {
+    if (attachImage(pastedPath(paste_), cursor_)) {
+        paste_.clear();
+        return;
+    }
     for (std::size_t position = paste_.find('\r'); position != std::string::npos;
          position = paste_.find('\r', position)) {
         if (position + 1 < paste_.size() && paste_[position + 1] == '\n') {
@@ -298,8 +359,9 @@ std::string Composer::message() const {
     return message;
 }
 
-void Composer::setText(std::string text) {
-    input_ = std::move(text);
+void Composer::setText(const std::string& text) {
+    pending_pastes_.clear();
+    input_ = shortenImages(text, &pending_pastes_);
     cursor_ = input_.size();
 }
 

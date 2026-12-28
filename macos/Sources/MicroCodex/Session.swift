@@ -31,6 +31,10 @@ final class Entry: Identifiable {
     var stopped = false
     var edit: Edit?
     var streaming = false
+    // The text with "[Image #1]" in place of the tag that stands for an image.
+    var shown: String {
+        text.replacing(#/<image name=(\[Image #\d+\]) path="[^\n]*?"></image>/#) { $0.output.1 }
+    }
 
     init(_ kind: Kind, _ text: String, tool: String = "") {
         self.kind = kind
@@ -74,6 +78,8 @@ final class Session {
     var draft = "" {
         didSet { if draft != oldValue { picker = nil } }
     }
+    // Files that go with the next message.
+    var images: [URL] = []
     var focusRequest = 0
     var questionsVisible = false
     var ready: Bool { status != nil && failure == nil }
@@ -174,7 +180,8 @@ final class Session {
             run(draft)
         } else {
             guard canChat else { return }
-            server?.send(Request(op: .send, text: draft))
+            server?.send(Request(op: .send, text: draft, images: images.isEmpty ? nil : images.map(\.path)))
+            images = []
         }
         draft = ""
     }
@@ -220,8 +227,9 @@ final class Session {
         case .user(let text):
             questions = []
             questionsVisible = false
-            if title.isEmpty { title = String(text.prefix(90)).components(separatedBy: .newlines)[0] }
-            entries.append(Entry(.user, text))
+            let entry = Entry(.user, text)
+            if title.isEmpty { title = String(entry.shown.prefix(90)).components(separatedBy: .newlines)[0] }
+            entries.append(entry)
         case .started: runningTurn = true
         case .delta(let text):
             if let response, entries.last === response {

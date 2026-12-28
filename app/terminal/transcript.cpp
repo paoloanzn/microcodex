@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "app/terminal/composer.h"
 #include "app/terminal/markdown.h"
 #include "app/terminal/shell_highlight.h"
 #include "app/terminal/styled_text.h"
@@ -335,7 +336,7 @@ std::vector<StyledLine> transcriptLines(Transcript& transcript, const int width,
         after_tool = is_tool;
         switch (entry.kind) {
             case EntryKind::User:
-                appendMessageLines(lines, entry.text,
+                appendMessageLines(lines, ui::shortenImages(entry.text),
                                    {.marker = "› ",
                                     .marker_foreground = TB_DEFAULT | TB_BOLD | TB_DIM,
                                     .background = surface_background},

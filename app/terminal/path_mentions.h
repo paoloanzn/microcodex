@@ -40,8 +40,8 @@ public:
     // The list, with paths shortened to fit a screen of this width. Folders end with '/'.
     [[nodiscard]] Picker list(int width) const;
     // Puts a path in the composer. A finished one gets a blank after it;
-    // otherwise a folder stays open for more typing. Returns false when the
-    // mention to finish is already typed in full.
+    // otherwise a folder stays open for more typing. An image is attached
+    // instead. Returns false when the mention to finish is already typed in full.
     bool insert(ui::Composer& composer, std::size_t index, bool finish) const;
 
 private:

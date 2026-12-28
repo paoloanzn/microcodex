@@ -6,6 +6,7 @@ struct Request: Encodable, Sendable {
     let op: Operation
     var text: String?
     var answers: [String]?
+    var images: [String]?
 }
 
 struct Command: Decodable, Sendable, Identifiable {

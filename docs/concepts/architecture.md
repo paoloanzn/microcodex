@@ -72,7 +72,7 @@ flowchart TB
 | | `denied_commands.cpp` | The commands that are refused before a shell starts. |
 | `login/` | `oauth_sign_in.cpp` | Browser and device-code login. |
 | | `saved_credentials.cpp` | The `auth.json` file, and renewing the access token in it. |
-| `conversations/` | `history_items.cpp` | Builds and inspects Responses API items (messages, function calls, function call outputs). |
+| `conversations/` | `history_items.cpp` | Builds and inspects Responses API items (messages, images, function calls, function call outputs). |
 | | `jsonl_log.cpp` | `ConversationFile`: append-only JSONL storage, resume, forks and history paging. Also the list of saved conversations. See [conversation files](../reference/conversation-files.md). |
 | | `workspace_snapshot.cpp` | The git trees that record the files before each turn, and restoring them for `/rewind` and `/fork`. See [workspace snapshots](conversation-state.md#workspace-snapshots). |
 | `model_requests/` | `request_body.cpp` | The headers and the JSON body of a request. |

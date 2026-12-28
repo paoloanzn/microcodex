@@ -341,6 +341,10 @@ bool PathMentions::insert(ui::Composer& composer, const std::size_t index, const
     const Match& match = std::span(matches_)[index];
     const std::string_view folder = match.folder;
     const std::string_view name = match.name;
+    if (composer.attachImage(concat({folder, name}), start_)) {
+        composer.insertText(" ");
+        return true;
+    }
     const bool quote = folder.contains(' ') || name.contains(' ');
     const std::string_view typed = composer.text().substr(start_ + 1, composer.cursor() - start_ - 1);
     if (finish && typed.size() == folder.size() + name.size() && typed.starts_with(folder) && typed.ends_with(name)) {

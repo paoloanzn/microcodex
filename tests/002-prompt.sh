@@ -285,3 +285,23 @@ STDOUT
 Warning: Models API returned HTTP 401: token expired. Using built-in context limits.
 Agent failed: Codex API returned HTTP 401: token expired. Could not renew the login: OAuth token endpoint returned HTTP 400: Log in again
 STDERR
+
+image_home=$TEST_WORKDIR/image-home
+write_test_credentials "$image_home" || exit 1
+printf 'GIF89a one' > "$TEST_PROJECT/one.gif"
+printf 'RIFF1234WEBP two' > "$TEST_PROJECT/two.webp"
+# shellcheck disable=SC2034 # run.sh runs each case from case_cwd.
+case_cwd=$TEST_PROJECT
+expect_process "T2.27: --image attaches files to the prompt" 0 \
+    run_with_mock image-prompt env CODEX_HOME="$image_home" PATH="$TEST_BIN_DIR:$PATH" \
+        microcodex -i one.gif --image two.webp Compare these <<'STDOUT' 3<<'STDERR'
+Images received
+STDOUT
+STDERR
+
+expect_process "T2.28: --image refuses a file that is not an image" 1 \
+    env CODEX_HOME="$image_home" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -c 'microcodex --image /dev/null Look > /dev/null' <<'STDOUT' 3<<'STDERR'
+STDOUT
+Not a PNG, JPEG, GIF or WebP file: /dev/null
+STDERR

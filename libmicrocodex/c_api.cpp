@@ -27,6 +27,7 @@
 #include <variant>
 #include <vector>
 
+#include "libmicrocodex/command_execution/child_process.h"
 #include "libmicrocodex/conversations/history_items.h"
 #include "libmicrocodex/conversations/jsonl_log.h"
 #include "libmicrocodex/dictation/recording.h"
@@ -705,6 +706,32 @@ void microcodex_status_free(microcodex_status* status) {
 // NOLINTEND(cppcoreguidelines-pro-type-static-cast-downcast)
 microcodex_saved_items* microcodex_saved_items_read(const char* conversation_id, char** error) {
     return valueOrError(error, [conversation_id] { return readSavedItems(text(conversation_id)); }).value_or(nullptr);
+}
+
+char* microcodex_image(const char* path, const unsigned number, char** error) {
+    const auto tag = valueOrError(error, [&] { return imageTag(text(path), number); });
+    return tag ? copyString(*tag) : nullptr;
+}
+char* microcodex_shorten_images(const char* message, const microcodex_image_callback on_image, void* context) {
+    std::vector<std::pair<std::string, std::string>> tags;
+    const std::string shortened = shortenImageTags(text(message), &tags);
+    if (on_image != nullptr) {
+        for (const auto& [label, tag] : tags) {
+            const microcodex_attached_image image{.label = label.c_str(), .text = tag.c_str()};
+            on_image(context, &image);
+        }
+    }
+    return copyString(shortened);
+}
+char* microcodex_clipboard_image() {
+    constexpr const char* paste_command = R"(f=$(mktemp "${TMPDIR:-/tmp}/microcodex-image.XXXXXX") || exit
+{ if command -v osascript; then osascript -e 'set p to the clipboard as «class PNGf»' \
+-e "set f to open for access POSIX file \"$f\" with write permission" -e 'write p to f' -e 'close access f'
+elif [ -n "$WAYLAND_DISPLAY" ] && command -v wl-paste; then wl-paste -t image/png >"$f"
+else xclip -selection clipboard -t image/png -o >"$f"; fi; } >&2
+if [ -s "$f" ]; then printf %s "$f"; else rm "$f"; fi)";
+    const auto result = runProgram({"/bin/sh", "-c", paste_command}, {}, {}, 5);
+    return result && !result->output.empty() ? copyString(result->output) : nullptr;
 }
 
 microcodex_agent* microcodex_agent_new(const microcodex_config* config, const microcodex_event_callback on_event,

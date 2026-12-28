@@ -208,6 +208,17 @@ std::expected<void, std::string> Server::handle(const std::string_view line) {
     std::string text;
     std::vector<std::string> answers;
     if (op == "send" || op == "command") text = command.string("text");
+    if (op == "send" && command.optionalValue("images")) {
+        unsigned number = 0;
+        std::string tags;
+        for (const std::string_view element : command.array("images")) {
+            char* error = nullptr;
+            const std::string path = json::string(element).value_or("");
+            tags += takeString(microcodex_image(path.c_str(), ++number, &error)) + ' ';
+            if (error != nullptr) return std::unexpected(takeString(error));
+        }
+        text.insert(0, tags);
+    }
     if (op == "answer") {
         for (const std::string_view element : command.array("answers")) {
             const auto answer = json::string(element);

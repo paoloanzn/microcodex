@@ -183,6 +183,11 @@ void stopOverdueToolTasks(const std::span<ToolTask> tasks, const Clock::time_poi
     }
 }
 
+CodexToolOutput toolOutput(const std::string& call_id, Result& result) {
+    if (!result) return {.call_id = call_id, .output = "Error: " + result.error(), .image = {}};
+    return {.call_id = call_id, .output = std::move(result->output), .image = std::move(result->image)};
+}
+
 std::vector<CodexToolOutput> collectOutputs(const std::span<ToolTask> tasks, ToolBatchProgress& progress,
                                             const std::span<const CodexToolCall> calls, CodexEventEmitter* events,
                                             const std::string_view turn_id) {
@@ -196,8 +201,7 @@ std::vector<CodexToolOutput> collectOutputs(const std::span<ToolTask> tasks, Too
                             : progress.slots[index].take();
         const auto& call = calls[index];
         auto& output = outputs[index];
-        output.call_id = call.call_id;
-        output.output = result ? std::move(result->output) : "Error: " + result.error();
+        output = toolOutput(call.call_id, result);
         if (events != nullptr) {
             events->emit({.type = CodexEventType::ToolFinished,
                           .turn_id = std::string(turn_id),
@@ -256,9 +260,9 @@ void finishCalls(const std::span<const CodexToolCall> calls, Hooks& hooks, const
     // independently withhold that result from the next model request.
     for (std::size_t index = 0; index < calls.size(); ++index) {
         if (!tasks[index].succeeded) continue;
-        auto& result = outputs[index].output;
-        auto reason = hooks.run(turn, {.name = HookKind::PostToolUse, .tool = &calls[index], .output = result});
-        if (!reason.empty()) result = std::move(reason);
+        auto& result = outputs[index];
+        auto reason = hooks.run(turn, {.name = HookKind::PostToolUse, .tool = &calls[index], .output = result.output});
+        if (!reason.empty()) result = {.call_id = std::move(result.call_id), .output = std::move(reason), .image = {}};
     }
 }
 

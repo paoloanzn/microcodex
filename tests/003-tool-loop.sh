@@ -212,3 +212,45 @@ expect_process "T3.13: a response that does not end the turn is followed by anot
 Still working. Done.
 STDOUT
 STDERR
+
+# Stand-ins for the programs that shrink an image, on Linux and on macOS.
+image_home=$TEST_WORKDIR/image-home
+image_bin=$TEST_WORKDIR/image-bin
+write_test_credentials "$image_home" || exit 1
+mkdir -p "$image_bin" || exit 1
+printf 'GIF89a small' > "$TEST_PROJECT/small.gif"
+{ printf '\211PNG\r\n\032\n' && head -c 1048576 /dev/zero; } > "$TEST_PROJECT/large.png"
+cat > "$image_bin/magick" <<'SCRIPT'
+#!/bin/sh
+cat > /dev/null
+printf '\377\330\377shrunk'
+SCRIPT
+cat > "$image_bin/sips" <<'SCRIPT'
+#!/bin/sh
+for file; do :; done
+printf '\377\330\377shrunk' > "$file"
+SCRIPT
+chmod +x "$image_bin/magick" "$image_bin/sips"
+expect_process "T3.14: the model reads images, and goes on without the ones that the server refuses" 0 \
+    run_with_mock image-read env CODEX_HOME="$image_home" PATH="$image_bin:$TEST_BIN_DIR:$PATH" \
+        sh -c 'microcodex Look at the images 2>/dev/null' <<'STDOUT' 3<<'STDERR'
+Not readable
+STDOUT
+STDERR
+
+# shellcheck disable=SC2016 # The inner sh -c expands its own arguments.
+expect_process "T3.15: a saved tool result with an image is continued and shown" 0 \
+    run_with_mock image-continue env CODEX_HOME="$image_home" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -c 'microcodex --continue Look again &&
+            microcodex show "$(basename "$CODEX_HOME"/conversations/*.jsonl .jsonl)"' <<'STDOUT' 3<<'STDERR'
+Still not readable
+user: Look at the images
+tool read: {"path":"small.gif","offset":0,"limit":4096}
+tool read: {"path":"large.png","offset":0,"limit":4096}
+tool output call_small.gif: The image at small.gif[The server refused this image]
+tool output call_large.png: The image at large.png[The server refused this image]
+assistant: Not readable
+user: Look again
+assistant: Still not readable
+STDOUT
+STDERR

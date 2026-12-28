@@ -220,6 +220,14 @@ such as `[Pasted Content 1200 chars]`, and the real text is kept in
 `Composer::pending_pastes_`. The label is edited as one unit: erasing any part
 of it removes the whole paste. `Composer::message()` replaces each label with its text on submission.
 
+An image works the same way: its label is `[Image #1]`, and its text a tag with
+the file's path, `<image name=[Image #1] path="/tmp/a.png"></image>`. A message
+stays plain text that way until `promptItem()` (`history_items.cpp`) builds its
+item and reads the files, so steering, hooks, saved conversations and `/rewind`
+need nothing for images. `Composer::attachImage()` makes the tag. Its callers
+are a paste that is an image's path, `pasteImage()` for Ctrl-V, which gets the
+file from `microcodex_clipboard_image()`, and `PathMentions::insert()`.
+
 ### Path mentions
 
 `TerminalUi::mentions_` is a `PathMentions` (`path_mentions.cpp`). The main loop

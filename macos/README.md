@@ -17,7 +17,7 @@ microcodex login
 microcodex --ui
 ```
 
-You can also open MicroCodex from Finder. Press ⌘O to choose a trusted folder, then ask a question or type `/` to see the available commands.
+You can also open MicroCodex from Finder. Press ⌘O to choose a trusted folder, then ask a question or type `/` to see the available commands. Use the paperclip, or drop files on the message, to attach images.
 
 ## Building from source
 

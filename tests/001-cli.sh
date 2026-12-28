@@ -16,7 +16,7 @@ Usage:
   microcodex [--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]
   microcodex [--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]
   microcodex [--model MODEL] [--effort EFFORT] [--fast]
-  microcodex [--model MODEL] [--effort EFFORT] [--fast] PROMPT
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] [--image FILE]... PROMPT
 
 Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
@@ -38,7 +38,7 @@ Usage:
   microcodex [--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]
   microcodex [--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]
   microcodex [--model MODEL] [--effort EFFORT] [--fast]
-  microcodex [--model MODEL] [--effort EFFORT] [--fast] PROMPT
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] [--image FILE]... PROMPT
 
 Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
@@ -61,7 +61,7 @@ Usage:
   microcodex [--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]
   microcodex [--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]
   microcodex [--model MODEL] [--effort EFFORT] [--fast]
-  microcodex [--model MODEL] [--effort EFFORT] [--fast] PROMPT
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] [--image FILE]... PROMPT
 
 Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
@@ -103,7 +103,7 @@ Usage:
   microcodex [--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]
   microcodex [--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]
   microcodex [--model MODEL] [--effort EFFORT] [--fast]
-  microcodex [--model MODEL] [--effort EFFORT] [--fast] PROMPT
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] [--image FILE]... PROMPT
 
 Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
@@ -126,7 +126,7 @@ Usage:
   microcodex [--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]
   microcodex [--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]
   microcodex [--model MODEL] [--effort EFFORT] [--fast]
-  microcodex [--model MODEL] [--effort EFFORT] [--fast] PROMPT
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] [--image FILE]... PROMPT
 
 Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
   MICROCODEX_EFFORT selects the effort when --effort is absent.
@@ -149,7 +149,7 @@ Usage:
   microcodex [--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]
   microcodex [--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]
   microcodex [--model MODEL] [--effort EFFORT] [--fast]
-  microcodex [--model MODEL] [--effort EFFORT] [--fast] PROMPT
+  microcodex [--model MODEL] [--effort EFFORT] [--fast] [--image FILE]... PROMPT
 
 Effort values: none, minimal, low, medium, high, xhigh, max, ultra, persistent (default: medium)
   MICROCODEX_EFFORT selects the effort when --effort is absent.

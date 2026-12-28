@@ -79,7 +79,7 @@ void printUsage(const std::string_view executable) {
              "[--model MODEL] [--effort EFFORT] [--fast] --continue [PROMPT]",
              "[--model MODEL] [--effort EFFORT] [--fast] serve [resume ID]",
              "[--model MODEL] [--effort EFFORT] [--fast]",
-             "[--model MODEL] [--effort EFFORT] [--fast] PROMPT",
+             "[--model MODEL] [--effort EFFORT] [--fast] [--image FILE]... PROMPT",
          }) {
         io::out() << "  " << executable << ' ' << arguments << '\n';
     }
@@ -134,8 +134,18 @@ Status setEffort(const Config& config, const std::string& effort, const std::str
                 missing ? "" : "'", " (expected one of: ", microcodex_reasoning_efforts(), ")"}));
 }
 
+// The text that attaches an image to a prompt.
+std::expected<std::string, std::string> attachedImage(const std::string& path, const unsigned number) {
+    char* error = nullptr;
+    char* image = microcodex_image(path.c_str(), number, &error);
+    if (image == nullptr) return std::unexpected(takeString(error));
+    return takeString(image);
+}
+
 std::expected<AgentRequest, std::string> parseAgentRequest(Arguments arguments) {
     AgentRequest request;
+    std::string prompt;
+    unsigned images = 0;
     for (;;) {
         if (arguments.take("--model")) {
             const std::string model(arguments.next());
@@ -149,6 +159,9 @@ std::expected<AgentRequest, std::string> parseAgentRequest(Arguments arguments) 
             request.has_effort = true;
         } else if (arguments.take("--fast")) {
             request.fast = true;
+        } else if (arguments.take("--image") || arguments.take("-i")) {
+            TRY(image, attachedImage(std::string(arguments.next()), ++images));
+            prompt += image + ' ';
         } else if (arguments.take("--continue")) {
             request.resume_id.emplace();
         } else {
@@ -162,10 +175,10 @@ std::expected<AgentRequest, std::string> parseAgentRequest(Arguments arguments) 
         if (request.resume_id->empty()) return std::unexpected("resume requires a conversation ID");
     }
 
-    std::string prompt;
+    if (images != 0 && arguments.size() == 0) return std::unexpected("--image requires a prompt");
     while (arguments.size() != 0) {
-        if (!prompt.empty()) prompt += ' ';
         prompt += arguments.next();
+        if (arguments.size() != 0) prompt += ' ';
     }
     if (request.serve && !prompt.empty()) return std::unexpected("serve does not take a prompt");
     if (!prompt.empty()) request.prompt = std::move(prompt);

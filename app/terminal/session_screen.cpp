@@ -397,6 +397,7 @@ private:
     void handlePickerKey(Picker& picker, const tb_event& event);
     bool handleCommandMenuKey(const tb_event& event);
     bool handleMentionKey(const tb_event& event);
+    void pasteImage();
     bool handleSessionKey(const tb_event& event);
     void handleComposerKey(const tb_event& event);
     void interruptOrClearInput();
@@ -834,7 +835,8 @@ void TerminalUi::submitInput() {
 
 // Runs `line` when it names a slash command, which can fill the composer again.
 bool TerminalUi::runCommand(const std::string& line) {
-    ui::Composer input = std::exchange(composer_, {});
+    ui::Composer input = composer_;
+    composer_.clear();
     if (!microcodex_session_run_command(session_.get(), line.c_str())) {
         composer_ = std::move(input);
         return false;
@@ -1065,6 +1067,11 @@ bool TerminalUi::handleMentionKey(const tb_event& event) {
     return mentions_.insert(composer_, command_selection_, event.key == TB_KEY_ENTER);
 }
 
+void TerminalUi::pasteImage() {
+    const std::string path = takeString(microcodex_clipboard_image());
+    if (!composer_.attachImage(path, composer_.cursor())) status_ = "No image on the clipboard";
+}
+
 // Session shortcuts, sending and scrolling run before ordinary composer edits.
 bool TerminalUi::handleSessionKey(const tb_event& event) {
     // Page keys scroll by a screen, the mouse wheel by three rows.
@@ -1090,6 +1097,7 @@ bool TerminalUi::handleSessionKey(const tb_event& event) {
             refreshAgentStatus();
             return true;
         case TB_KEY_CTRL_L: tb_invalidate(); return true;
+        case TB_KEY_CTRL_V: pasteImage(); return true;
         case TB_KEY_CTRL_T:
             tool_output_expanded_ = !tool_output_expanded_;
             scroll_ = 0;
@@ -1130,7 +1138,7 @@ void TerminalUi::interruptOrClearInput() {
 // nothing the user typed is lost.
 void TerminalUi::recallMessage(const bool older) {
     const auto& entries = transcript_.entries();
-    const std::string_view text = composer_.text();
+    const std::string text = composer_.message();
     std::size_t index = text.empty() ? entries.size() : recalled_;
     if (!text.empty() && (index >= entries.size() || entries[index].text != text)) return;
     // Going below zero wraps around, which ends the search too.

@@ -33,11 +33,15 @@ The output is the raw bytes from `offset` to `offset + limit`, or to the end
 of the file. The range is counted in bytes, so it can start or end inside a
 multi-byte UTF-8 character.
 
+When `offset` is 0 and the file is a PNG, JPEG, GIF or WebP image, the model
+sees the whole [image](cli.md#images) instead, whatever `limit` is.
+
 | Error | Cause |
 |---|---|
 | `Could not open file` | The file does not exist or cannot be opened. |
 | `Offset is beyond file size` | `offset` is larger than the file. An offset equal to the size returns an empty output. |
 | `Could not get file size`, `Could not seek in file`, `Could not read file` | An I/O error. |
+| `The image is larger than 16 MiB` | It could not be shrunk either. |
 
 ## `write`
 
