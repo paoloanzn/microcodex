@@ -19,6 +19,7 @@ struct CodexApiResponse {
     // All tool calls executed across the sampling rounds of this turn.
     std::vector<CodexToolCall> tool_calls;
     std::size_t input_tokens = 0;
+    std::size_t output_tokens = 0;
     // The input that was not in the server's prompt cache, and the output.
     std::size_t new_tokens = 0;
     // The server ended the response but not the turn: it wants another request.

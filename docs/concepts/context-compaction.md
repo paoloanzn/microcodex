@@ -57,17 +57,19 @@ window needs no extra step.
 
 `CompactionConfig::needed()` compares the context size with the threshold,
 which is the smaller of `compact_at_tokens` and `context_limit_tokens`. The
-size is the larger of two numbers:
+size (`CodexApi::contextTokens()`) is the sum of two numbers:
 
-- `usage.input_tokens` reported by the last completed request;
-- an estimate of the current items, plus the
-  [AGENTS.md](turn-lifecycle.md#agentsmd-files) message: their
-  total bytes divided by 3, rounded up (`estimateContextTokens()`). Code and JSON use more tokens per byte than
-  prose, so this is deliberately cautious, and it needs no tokenizer. An image
-  counts as 3,000 tokens instead of its data (`contextBytes()`).
+- `usage.input_tokens` plus `usage.output_tokens` reported by the last
+  completed request, which cover every item up to the end of its answer;
+- an estimate of the items added since, such as tool outputs: their total bytes
+  divided by 3, rounded up (`estimateContextTokens()`). Code and JSON use more
+  tokens per byte than prose, so this is deliberately cautious, and it needs no
+  tokenizer. An image counts as 3,000 tokens instead of its data, and encrypted
+  content counts without its Base64 (`contextBytes()`).
 
-The estimate matters because the reported count is one request old. A large
-tool output appended since then is only seen by the estimate.
+Right after a compaction or a resume, the server has not counted the new
+context yet. Until the next answer, all items and the
+[AGENTS.md](turn-lifecycle.md#agentsmd-files) message are estimated.
 
 `compactContext()` checks at three points in a turn:
 
@@ -89,8 +91,9 @@ to compact and makes no request.
 
 `compactInBackground()` sends the compaction request early, on a thread of its
 own, so that the turn does not have to wait for it. It starts when the context
-reaches 13/18 of `compact_at_tokens`, which is 65% of the window when
-`compact_at_tokens` is 90% of it. It is called after a batch of tool outputs
+reaches 5/6 of `compact_at_tokens`, which is 75% of the window when
+`compact_at_tokens` is 90% of it. Codex starts at 65%, but a later start keeps
+exact details in the context for longer. It is called after a batch of tool outputs
 and after a completed turn, except at the end of a one-shot run, which has no
 next turn.
 

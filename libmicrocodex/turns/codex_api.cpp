@@ -650,10 +650,15 @@ std::expected<void, std::string> CodexApi::requireIdle(const std::string_view ac
 }
 
 std::size_t CodexApi::contextTokens() const {
-    // The reported count is one request old, and only the estimate sees what
-    // was added since.
-    return std::max(context_.reported_input_tokens,
-                    estimateContextTokens(context_.items) + estimateContextTokens({&user_instructions_item_, 1}));
+    // The server's count is exact, so only what was added since is estimated.
+    const std::size_t added = estimateContextTokens(std::span(context_.items).subspan(context_.reported_items));
+    if (context_.reported_tokens != 0) return context_.reported_tokens + added;
+    return added + estimateContextTokens({&user_instructions_item_, 1});
+}
+
+void CodexApi::Context::shorten(const std::size_t count) {
+    items.resize(count);
+    if (reported_items > count) reported_tokens = reported_items = 0;
 }
 
 std::expected<std::string, std::string> CodexApi::buildRequestBody(const std::span<const std::string> items,

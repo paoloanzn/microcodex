@@ -131,13 +131,19 @@ std::expected<CodexApiResponse, std::string> CodexApi::request(const std::stop_t
     }
     // The server names itself once per turn.
     if (context_.turn_state.empty()) context_.turn_state = std::move(received.turn_state);
-    context_.reported_input_tokens = received.response.input_tokens;
     bool has_assistant_message = false;
     for (std::string& item : received.output_items) {
         has_assistant_message = has_assistant_message || responseItemType(item) == "message";
         context_.items.push_back(std::move(item));
     }
-    if (completed) return std::move(received.response);
+    if (completed) {
+        // The output is part of the next input.
+        if (received.response.input_tokens != 0) {
+            context_.reported_tokens = received.response.input_tokens + received.response.output_tokens;
+            context_.reported_items = context_.items.size();
+        }
+        return std::move(received.response);
+    }
     if (!received.response.text.empty() && !has_assistant_message) {
         context_.items.push_back(assistantMessageItem(received.response.text));
     }

@@ -167,6 +167,11 @@ std::size_t contextBytes(const std::string_view item) {
          std::tie(start, length) = findImage(item, start + length)) {
         bytes = bytes - length + image_bytes;
     }
+    // Base64 has four bytes for every three.
+    const std::string type = responseItemType(item).value_or("");
+    if (type == "reasoning" || type == "compaction") {
+        bytes -= json::valueAt(item, {"encrypted_content"}).value_or("").size() / 4;
+    }
     return bytes;
 }
 

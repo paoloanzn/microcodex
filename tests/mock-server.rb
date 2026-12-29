@@ -191,16 +191,25 @@ end
 
 # What each request of these scenarios must have as its input, and its answer.
 # Compaction in the background runs next to the turn, so the order is free. A
-# compacted context starts at 250,000 tokens and in the background at 180,000.
+# compacted context starts at 250,000 tokens and in the background at 204,000.
 COMPACTION_STEPS = {
   # The running turn is compacted, and again in the background.
   "compaction-turn" => {
     "Long task" => [:call, 250_000],
     "Long task,call,output,trigger" => [:compaction, "A"],
-    "Long task,A" => [:call, 180_000],
+    "Long task,A" => [:call, 210_000],
     "Long task,A,call,output,trigger" => [:compaction, "B"],
     "Long task,A,call,output" => [:call, 250_000],
     "Long task,B,call,output" => [:message, "Done"]
+  },
+  # Each output is estimated at 20,000 tokens until the server has counted it. The
+  # test compacts at 40,000, which only the last output reaches.
+  "compaction-count" => {
+    "Count" => [:large_call, 10],
+    "Count,call,output" => [:large_call, 1_000],
+    "Count,call,output,call,output" => [:large_call, 25_000],
+    "Count,call,output,call,output,call,output,trigger" => [:compaction, "A"],
+    "Count,A" => [:message, "Counted"]
   },
   "compaction-recovered" => {
     "Long task,B,call,output,Done,<turn_aborted>,Go on" => [:message, "Went on"]
@@ -217,7 +226,7 @@ COMPACTION_STEPS = {
   # "Second" gets one of its two answers, depending on when B arrives. Either
   # way it fails, like "Third", and both must leave the context they began with.
   "compaction-serve" => {
-    "First" => [:message, "One", 180_000],
+    "First" => [:message, "One", 210_000],
     "First,One,trigger" => [:compaction, "B"],
     "First,One,Second" => [:call, 250_000],
     "First,B,Second" => [:error, "refused"],
@@ -425,7 +434,7 @@ def validate_scenario!(scenario, request_number, payload)
     assert(input_text(payload) == "Say hello from two arguments",
            "CLI prompt arguments were not joined and sent")
     instructions = payload.fetch("instructions")
-    assert(instructions.include?("You are Microcodex, an agent based on GPT-6"),
+    assert(instructions.include?("You are MicroCodex, an agent based on GPT-6"),
            "upgraded coding-agent prompt was not sent")
     assert(!instructions.include?("### Formatting rules"),
            "trimmed formatting-rules section is still present")

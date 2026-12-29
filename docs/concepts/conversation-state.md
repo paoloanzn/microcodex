@@ -117,7 +117,7 @@ for what is kept.
 | `context_.turn_number` | The number of the last turn started. |
 | `context_.head`, `context_.compaction_generation` | How many items at the start stand for compacted ones, and how many compactions have happened. |
 | `context_.skipped_items` | How many items of the first turn after the head are compacted. |
-| `context_.reported_input_tokens` | `usage.input_tokens` from the last completed request, used to decide when to compact. |
+| `context_.reported_tokens`, `context_.reported_items` | The input and output tokens that the last completed request reported, and how many items they cover, used to decide when to compact. |
 | `context_.turn_state` | The `x-codex-turn-state` header value, sent back within one turn. |
 | `conversation_file_` | The open `ConversationFile`, or empty when persistence is off. |
 

@@ -52,7 +52,8 @@ std::expected<std::string, std::string> imagePart(const std::string& path);
 // from `turn_start` on with a note, or all of them when there is none. Returns
 // whether the request can be made again.
 bool removeRefusedImages(std::string_view error, std::span<std::string> items, std::size_t turn_start);
-// The size of an item, with what an image costs the model instead of its data.
+// The size of an item, with what an image costs the model instead of its data,
+// and encrypted content without its Base64.
 std::size_t contextBytes(std::string_view item);
 
 std::string userMessageItem(std::string_view message);
