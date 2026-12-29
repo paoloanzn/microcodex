@@ -27,10 +27,10 @@ struct CompactionConfig {
     [[nodiscard]] bool needed(const std::size_t tokens) const {
         return compact_at_tokens != 0 && tokens >= std::min(compact_at_tokens, context_limit_tokens);
     }
-    // Compaction in the background starts at 65% of the context window, as in
-    // Codex, when compact_at_tokens is its usual 90%.
+    // Compaction in the background starts at 75% of the context window, when
+    // compact_at_tokens is its usual 90%. Codex starts at 65%.
     [[nodiscard]] bool backgroundDue(const std::size_t tokens) const {
-        return compact_at_tokens != 0 && tokens >= compact_at_tokens / 18 * 13;
+        return compact_at_tokens != 0 && tokens >= compact_at_tokens / 6 * 5;
     }
 };
 

@@ -191,13 +191,13 @@ end
 
 # What each request of these scenarios must have as its input, and its answer.
 # Compaction in the background runs next to the turn, so the order is free. A
-# compacted context starts at 250,000 tokens and in the background at 180,000.
+# compacted context starts at 250,000 tokens and in the background at 204,000.
 COMPACTION_STEPS = {
   # The running turn is compacted, and again in the background.
   "compaction-turn" => {
     "Long task" => [:call, 250_000],
     "Long task,call,output,trigger" => [:compaction, "A"],
-    "Long task,A" => [:call, 180_000],
+    "Long task,A" => [:call, 210_000],
     "Long task,A,call,output,trigger" => [:compaction, "B"],
     "Long task,A,call,output" => [:call, 250_000],
     "Long task,B,call,output" => [:message, "Done"]
@@ -226,7 +226,7 @@ COMPACTION_STEPS = {
   # "Second" gets one of its two answers, depending on when B arrives. Either
   # way it fails, like "Third", and both must leave the context they began with.
   "compaction-serve" => {
-    "First" => [:message, "One", 180_000],
+    "First" => [:message, "One", 210_000],
     "First,One,trigger" => [:compaction, "B"],
     "First,One,Second" => [:call, 250_000],
     "First,B,Second" => [:error, "refused"],

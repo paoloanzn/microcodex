@@ -91,8 +91,9 @@ to compact and makes no request.
 
 `compactInBackground()` sends the compaction request early, on a thread of its
 own, so that the turn does not have to wait for it. It starts when the context
-reaches 13/18 of `compact_at_tokens`, which is 65% of the window when
-`compact_at_tokens` is 90% of it. It is called after a batch of tool outputs
+reaches 5/6 of `compact_at_tokens`, which is 75% of the window when
+`compact_at_tokens` is 90% of it. Codex starts at 65%, but a later start keeps
+exact details in the context for longer. It is called after a batch of tool outputs
 and after a completed turn, except at the end of a one-shot run, which has no
 next turn.
 
