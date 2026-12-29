@@ -235,3 +235,10 @@ expect_process "T4.20: a checkpoint with a summary still resumes" 0 \
 Resumed from the summary
 STDOUT
 STDERR
+
+expect_process "T4.21: what the server has counted is not estimated again" 0 \
+    run_with_mock compaction-count env CODEX_HOME="$overflow_home" MICROCODEX_COMPACT_AT_TOKENS=40000 \
+        PATH="$TEST_BIN_DIR:$PATH" sh -c 'microcodex Count 2>/dev/null' <<'STDOUT' 3<<'STDERR'
+Counted
+STDOUT
+STDERR

@@ -90,8 +90,9 @@ std::expected<void, std::string> handleResponseCompleted(const std::string_view 
         return json::unsignedInteger<std::size_t>(json::valueAt(*response, path).value_or("")).value_or(0);
     };
     state.response.input_tokens = tokens({"usage", "input_tokens"});
+    state.response.output_tokens = tokens({"usage", "output_tokens"});
     state.response.new_tokens =
-        state.response.input_tokens + tokens({"usage", "output_tokens"}) -
+        state.response.input_tokens + state.response.output_tokens -
         std::min(state.response.input_tokens, tokens({"usage", "input_tokens_details", "cached_tokens"}));
     state.response.unfinished = json::valueAt(*response, {"end_turn"}) == "false";
     state.completed = true;

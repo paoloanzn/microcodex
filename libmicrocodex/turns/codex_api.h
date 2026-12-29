@@ -118,8 +118,8 @@ struct CodexApiStatus {
     std::string reasoning_effort;
     bool fast_mode = false;
     std::size_t saved_turns = 0;
-    // The larger of the last reported input token count and the byte-based
-    // estimate, the same size compaction compares against its threshold.
+    // What the server last counted plus an estimate of what was added since,
+    // the same size compaction compares against its threshold.
     std::size_t context_tokens = 0;
     std::size_t context_limit_tokens = 0;
     // Zero when automatic compaction is off.
@@ -329,9 +329,16 @@ private:
         std::uint64_t compaction_generation = 0;
         // A context is compacted in the background at most once.
         bool background_tried = false;
-        std::size_t reported_input_tokens = 0;
+        // What the server last counted, and how many of the items that covers.
+        // Both are zero until it counts the current ones.
+        std::size_t reported_tokens = 0;
+        std::size_t reported_items = 0;
         std::string turn_state;
         std::uint64_t turn_number = 0;
+
+        // Keeps only the first `count` items. A report that covers more of them
+        // no longer applies.
+        void shorten(std::size_t count);
     };
     Context context_;
     // Once the running turn itself is compacted: its items that are no longer

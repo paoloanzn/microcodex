@@ -180,8 +180,10 @@ std::expected<void, std::string> CodexApi::compactContext(const std::stop_token 
     std::expected<std::string, std::string> item;
     if (reason != Compaction::Overflow) item = requestCompaction(items, stop_token);
     if (reason == Compaction::Overflow || (!item && isContextLimitError(item.error()))) {
-        // The input is known not to fit, so also allow for a low estimate.
-        const std::size_t limit = std::min(config_.compaction.context_limit_tokens, context_tokens_ / 4 * 3);
+        // The input is known not to fit, so also allow for a low estimate. The
+        // server's count does not help here: what is left out is estimated.
+        const std::size_t limit =
+            std::min(config_.compaction.context_limit_tokens, estimateContextTokens(items) / 4 * 3);
         item = requestCompaction(withoutNewestOutputs(items, limit), stop_token);
     }
     if (!item) return std::unexpected(std::move(item.error()));
@@ -225,8 +227,7 @@ std::expected<void, std::string> CodexApi::installCompaction(std::string item, c
     if (in_running_turn) {
         for (std::string& moved : compacted.subspan(turn_start)) compacted_turn_items_.push_back(std::move(moved));
         if (!context_before_turn_) {
-            context_.items.resize(turn_start);
-            context_.reported_input_tokens = 0;
+            context_.shorten(turn_start);
             context_before_turn_ = std::move(context_);
         }
     }
@@ -246,7 +247,7 @@ void CodexApi::restoreContext(const std::size_t turn_start) {
         context_before_turn_->compaction_generation = context_.compaction_generation;
         context_ = std::move(*context_before_turn_);
     } else {
-        context_.items.resize(turn_start);
+        context_.shorten(turn_start);
     }
     context_.background_tried = background_ != nullptr;
     --context_.turn_number;

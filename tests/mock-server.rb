@@ -202,6 +202,15 @@ COMPACTION_STEPS = {
     "Long task,A,call,output" => [:call, 250_000],
     "Long task,B,call,output" => [:message, "Done"]
   },
+  # Each output is estimated at 20,000 tokens until the server has counted it. The
+  # test compacts at 40,000, which only the last output reaches.
+  "compaction-count" => {
+    "Count" => [:large_call, 10],
+    "Count,call,output" => [:large_call, 1_000],
+    "Count,call,output,call,output" => [:large_call, 25_000],
+    "Count,call,output,call,output,call,output,trigger" => [:compaction, "A"],
+    "Count,A" => [:message, "Counted"]
+  },
   "compaction-recovered" => {
     "Long task,B,call,output,Done,<turn_aborted>,Go on" => [:message, "Went on"]
   },
