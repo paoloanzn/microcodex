@@ -689,6 +689,13 @@ def validate_scenario!(scenario, request_number, payload)
                                          "output" => "Edited edit-target.txt"} },
              "second request did not contain the edit result")
     end
+  when "tool-edit-batch"
+    validate_coding_tools!(payload)
+    unless request_number.zero?
+      outputs = payload.fetch("input").select { |item| item["type"] == "function_call_output" }
+      assert(outputs.map { |item| item["output"] } == ["Edited edit-batch.txt"] * EDIT_BATCH.size,
+             "an edit of the batch failed")
+    end
   when "tool-shell-env"
     validate_coding_tools!(payload)
     if request_number.zero?
@@ -987,6 +994,19 @@ def edit_call_response
   )
 end
 
+# Each call changes its own line of the same file.
+EDIT_BATCH = (1..16).freeze
+
+def edit_batch_response
+  calls = EDIT_BATCH.map do |number|
+    {type: "response.output_item.done",
+     item: {type: "function_call", call_id: "call_edit_#{number}", name: "edit",
+            arguments: JSON.generate(path: "edit-batch.txt", old_content: "line #{number}.",
+                                     new_content: "changed #{number}.")}}
+  end
+  sse(*calls, completed)
+end
+
 def shell_env_call_response
   sse(
     {type: "response.output_item.done",
@@ -1228,6 +1248,9 @@ def response_for(scenario, request_number)
   when "tool-edit"
     [200, "OK", "text/event-stream",
      request_number.zero? ? edit_call_response : message_response("Edited edit-target.txt")]
+  when "tool-edit-batch"
+    [200, "OK", "text/event-stream",
+     request_number.zero? ? edit_batch_response : message_response("Edited every line")]
   when "tool-shell-env"
     [200, "OK", "text/event-stream",
      request_number.zero? ? shell_env_call_response : message_response("Shell environment loaded")]
@@ -1432,7 +1455,7 @@ expected_requests = if COMPACTION_STEPS.key?(scenario)
                       5
                     elsif scenario == "sub-agent-interrupt"
                       2
-                    elsif %w[tool-write tool-edit tool-shell-env tool-bash-denied tool-bash-denied-args tool-timeout tool-timeout-batch tool-finish-order tool-read-binary incomplete-output interrupt-output interrupt-tool unfinished].include?(scenario)
+                    elsif %w[tool-write tool-edit tool-edit-batch tool-shell-env tool-bash-denied tool-bash-denied-args tool-timeout tool-timeout-batch tool-finish-order tool-read-binary incomplete-output interrupt-output interrupt-tool unfinished].include?(scenario)
                       2
                     else
                       1

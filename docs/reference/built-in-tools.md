@@ -17,7 +17,7 @@ These rules apply to every tool:
 - Output longer than 64 KiB is cut in the middle (see
   [tools](../concepts/tools.md#what-a-call-returns)).
 - Calls run in parallel, and nothing orders two calls that touch the same
-  file.
+  file. Two `edit` calls both take effect, but either can come first.
 
 ## `read`
 
@@ -74,7 +74,8 @@ Replaces exact text in an existing file.
 The search is a plain substring search: no patterns and no whitespace
 normalization. Occurrences are found from left to right without overlapping.
 Without `replace_all`, the text must occur exactly once. The whole file is
-then rewritten in place.
+then rewritten in place. The file is locked with `flock(2)` meanwhile, so edits
+by parallel calls, sub-agents and other sessions wait for each other.
 
 The output sent to the model is `Edited PATH`. The UI also receives an
 `EditResult` with the changed lines and one line of context on each side, and
