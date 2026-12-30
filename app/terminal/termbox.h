@@ -14,7 +14,7 @@ int enableBracketedPaste();
 void disableBracketedPaste();
 
 // tb_peek_event, but an Escape byte that ends a read waits briefly for the
-// rest of its sequence, and a partly read sequence is no event yet.
+// rest of its sequence, and a partly read sequence or character is no event yet.
 int peekEvent(tb_event* event, int timeout_ms);
 
 }  // namespace microcodex::terminal

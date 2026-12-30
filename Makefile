@@ -307,6 +307,11 @@ test:
 test-static:
 	@MICROCODEX_TEST_STATIC=1 sh tests/run.sh
 
+# Random sessions against the fake model; see docs/development/fuzzing.md.
+# FUZZ holds the options, as in `make fuzz FUZZ='--seed 7 --runs 1'`.
+fuzz: all
+	@ruby tests/fuzz.rb $(FUZZ)
+
 # The executable releases ship: the static one on Linux, the default on macOS.
 ifeq ($(UNAME_S),Darwin)
 RELEASE_GOAL := $(TARGET)
@@ -332,4 +337,4 @@ FORCE:
 
 -include $(DEPENDENCIES) $(LIB_OBJECTS:.o=.d)
 
-.PHONY: all lib static clean test test-static footprint lint check-app-includes format format-check FORCE
+.PHONY: all lib static clean test test-static fuzz footprint lint check-app-includes format format-check FORCE
