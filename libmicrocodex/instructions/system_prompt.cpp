@@ -87,6 +87,8 @@ Usually skip visuals for single facts, one-step actions, simple edits, basic ins
 
 ## File editing constraints
 
+Use glob and read to inspect relevant files before changing them. Use write only to create a new file and edit for exact replacements in an existing file. Do not create or edit files with shell redirection, `cat`, or other bash write tricks. Formatting commands and bulk mechanical rewrites are acceptable when appropriate.
+
 You may find yourself working in a dirty worktree. Existing or new changes belong to the user unless you know otherwise, so preserve them, ignore unrelated edits, and work carefully with anything that overlaps your task. If you cannot work around them, escalate to the user.
 
 Never use destructive commands like `git reset --hard` or `git checkout --` unless the user has clearly asked for that operation. If the request is ambiguous, ask for approval first. Prefer non-interactive git commands.

@@ -3,8 +3,12 @@
 
 #include "libmicrocodex/tools/edit.h"
 
+#include <fcntl.h>
+#include <sys/file.h>
+
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstddef>
 #include <expected>
 #include <memory>
@@ -167,6 +171,11 @@ std::expected<EditResult, std::string> edit(const std::string& path, const std::
                                             const std::string_view new_content, const bool replace_all) {
     if (!io::canOpen(path)) return std::unexpected("File not found");
     if (old_content.empty()) return std::unexpected("Content to replace cannot be empty");
+    // Keeps out other edits of the file until this one is written. They can come
+    // from a parallel call, or from a sub-agent, which is another process. A file
+    // system without locks still allows the edit.
+    const io::File lock(path, O_RDWR);
+    while (lock && ::flock(lock.get(), LOCK_EX) != 0 && errno == EINTR) {}
     TRY(file_content, read(path, 0, maximum_edit_size));
 
     std::size_t match = file_content.find(old_content);

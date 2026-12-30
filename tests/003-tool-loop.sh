@@ -41,6 +41,19 @@ line three
 STDOUT
 STDERR
 
+# The file is long, so that an edit takes a while.
+"$RUBY" -e 'puts (1..16).map { |number| "line #{number}." }, ["x" * 99] * 20_000' > "$TEST_PROJECT/edit-batch.txt"
+
+expect_process "T3.4b: parallel edits of the same file all stay in it" 0 \
+    run_with_mock tool-edit-batch env CODEX_HOME="$tool_home" PATH="$TEST_BIN_DIR:$PATH" \
+        sh -c 'microcodex Edit every line 2>/dev/null; grep -c "^changed" edit-batch.txt; wc -l < edit-batch.txt | tr -d " "' \
+        <<'STDOUT' 3<<'STDERR'
+Edited every line
+16
+20016
+STDOUT
+STDERR
+
 shell_home=$TEST_WORKDIR/shell-home
 mkdir -p "$shell_home" || exit 1
 printf '%s\n' 'export MICROCODEX_RC_VALUE=loaded-from-bashrc' > "$shell_home/.bashrc" || exit 1
